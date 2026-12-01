@@ -136,7 +136,7 @@ func TestScriptArg(t *testing.T) {
 		{"bash -euo pipefail x.sh", "x.sh"},
 		{"bash +o history x.sh", "x.sh"},
 		{"bash -x x.sh", "x.sh"},
-		{"bash - x.sh", ""},
+		{"bash - x.sh", "x.sh"},
 		{"php -ddisplay_errors=1 x.php", "x.php"},
 		{"php -r 'echo 1;'", ""},
 		{"source ./env.sh", "./env.sh"},

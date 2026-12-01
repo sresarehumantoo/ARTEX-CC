@@ -466,12 +466,14 @@ func scriptArg(prog string, args []string) string {
 		a := args[i]
 		long, _, _ := strings.Cut(a, "=")
 		switch {
-		case a == "--":
+		// A shell takes - as --; other interpreters then read stdin, and
+		// the next argument is read too, to be safe.
+		case a == "--", a == "-":
 			if i+1 < len(args) {
 				return args[i+1]
 			}
 			return ""
-		case a == "-", slices.Contains(in.inlineLong, long):
+		case slices.Contains(in.inlineLong, long):
 			return ""
 		case slices.Contains(in.valueFlags, a):
 			i++
