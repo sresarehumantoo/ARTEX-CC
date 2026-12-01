@@ -1180,19 +1180,36 @@ func setupRunnerShell(runner *api.Runner, listen string) error {
 // re-resolves its domain names.
 const execEgressRefresh = 30 * time.Second
 
+var canLimitExecCaps = tools.CanLimitExecCaps
+
 // setupExecEgress restricts the outbound traffic of the executor uids,
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
 // is none. proxyListen is where the recording proxy listens, empty when it
 // is off. Where the restriction was asked for but cannot apply, it fails
-// rather than let executors out unrestricted.
+// rather than let executors out unrestricted. Without CAP_SETPCAP the
+// executors keep the server's capability bounding set, which would let a
+// setuid or file-capability program hand one of them CAP_NET_ADMIN and
+// undo the restriction, so that fails too; with the mode off it is only
+// warned about, since executors ran with the full bounding set before it
+// was limited.
 func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
-	if err != nil || mode == api.EgressOff {
+	if err != nil {
 		return nil, err
+	}
+	capsLimited := !ec.Drop || canLimitExecCaps()
+	if mode == api.EgressOff {
+		if !capsLimited {
+			slog.Warn("serve lacks CAP_SETPCAP: chat agents' commands and capture_command_output keep the server's full capability bounding set, so a setuid or file-capability program can give them any capability serve holds; grant CAP_SETPCAP to limit it")
+		}
+		return nil, nil
 	}
 	if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: %s; set it to off to run them unrestricted", mode, reason)
+	}
+	if !capsLimited {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: serve lacks CAP_SETPCAP, so it cannot limit their capability bounding set and a setuid or file-capability program could give them CAP_NET_ADMIN; grant CAP_SETPCAP or set ARTEX_EXEC_EGRESS=off", mode)
 	}
 	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
