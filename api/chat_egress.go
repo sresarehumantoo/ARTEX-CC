@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"os/exec"
 	"slices"
@@ -52,19 +53,22 @@ func EgressUnavailable(drop, proxy bool) string {
 // the base id capture_command_output runs as, may send: an OUTPUT jump on
 // the whole uid range into a chain that accepts loopback, where the
 // recording proxy and the hook endpoint listen, replies, DNS to the
-// system's resolvers and the allowed prefixes, and rejects the rest.
+// system's resolvers, the proxy's own address when it listens beyond
+// loopback, and the allowed prefixes, and rejects the rest.
 type ExecFirewall struct {
 	uidFrom, uidTo int
 	nameservers    []netip.Addr
+	proxies        []netip.AddrPort
 	run            func(stdin string, args ...string) error
 	applied        string
 }
 
-func NewExecFirewall(baseUID int, nameservers []netip.Addr) *ExecFirewall {
+func NewExecFirewall(baseUID int, nameservers []netip.Addr, proxies []netip.AddrPort) *ExecFirewall {
 	return &ExecFirewall{
 		uidFrom:     baseUID,
 		uidTo:       baseUID + execIDRange - 1,
 		nameservers: nameservers,
+		proxies:     proxies,
 		run:         runIPTables,
 	}
 }
@@ -100,7 +104,7 @@ func (f *ExecFirewall) Update(allow []netip.Prefix) error {
 	var all string
 	rules := make([]string, len(egressFamilies))
 	for i, fam := range egressFamilies {
-		rules[i] = egressRules(fam.v6, f.nameservers, allow)
+		rules[i] = egressRules(fam.v6, f.nameservers, f.proxies, allow)
 		all += rules[i]
 	}
 	if all == f.applied {
@@ -139,7 +143,7 @@ func (f *ExecFirewall) UIDRange() string {
 
 // egressRules is the iptables-restore input that replaces the chain's rules
 // for one address family, leaving the rest of the filter table alone.
-func egressRules(v6 bool, nameservers []netip.Addr, allow []netip.Prefix) string {
+func egressRules(v6 bool, nameservers []netip.Addr, proxies []netip.AddrPort, allow []netip.Prefix) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "*filter\n:%s - [0:0]\n", egressChain)
 	rule := func(format string, a ...any) {
@@ -154,6 +158,11 @@ func egressRules(v6 bool, nameservers []netip.Addr, allow []netip.Prefix) string
 		}
 		for _, proto := range []string{"udp", "tcp"} {
 			rule("-d %s -p %s --dport 53 -j ACCEPT", netip.PrefixFrom(ns, ns.BitLen()), proto)
+		}
+	}
+	for _, p := range proxies {
+		if p.Addr().Is6() == v6 {
+			rule("-d %s -p tcp --dport %d -j ACCEPT", netip.PrefixFrom(p.Addr(), p.Addr().BitLen()), p.Port())
 		}
 	}
 	for _, p := range allow {
@@ -225,6 +234,39 @@ func ScopeEgress(ctx context.Context, rules []tools.ScopeRule, lookup func(conte
 		return a.Bits() - b.Bits()
 	})
 	return out
+}
+
+// ProxyEgress is where executors reach the recording proxy listening on
+// listen, a host and port, beyond loopback: the addresses its host names.
+// A listener on loopback or on every interface is reached through loopback,
+// which the chain allows anyway, so it adds nothing.
+func ProxyEgress(ctx context.Context, listen string, lookup func(context.Context, string) ([]netip.Addr, error)) ([]netip.AddrPort, error) {
+	host, portStr, err := net.SplitHostPort(listen)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("proxy port %q: %w", portStr, err)
+	}
+	if host == "" || host == "localhost" {
+		return nil, nil
+	}
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		addrs = append(addrs, a)
+	} else if addrs, err = lookup(ctx, host); err != nil {
+		return nil, fmt.Errorf("resolving the proxy address %q: %w", host, err)
+	}
+	var out []netip.AddrPort
+	for _, a := range addrs {
+		a = a.Unmap().WithZone("")
+		if a.IsLoopback() || a.IsUnspecified() {
+			continue
+		}
+		out = append(out, netip.AddrPortFrom(a, uint16(port)))
+	}
+	return out, nil
 }
 
 // Nameservers lists the nameserver addresses in resolv.conf content.

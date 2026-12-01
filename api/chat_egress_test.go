@@ -49,7 +49,7 @@ func TestEgressRules(t *testing.T) {
 -A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
 COMMIT
 `
-	if got := egressRules(false, ns, allow); got != want4 {
+	if got := egressRules(false, ns, nil, allow); got != want4 {
 		t.Errorf("IPv4 rules:\n%s\nwant:\n%s", got, want4)
 	}
 	want6 := `*filter
@@ -63,11 +63,66 @@ COMMIT
 -A ARTEX-EXEC -j REJECT --reject-with icmp6-port-unreachable
 COMMIT
 `
-	if got := egressRules(true, ns, allow); got != want6 {
+	if got := egressRules(true, ns, nil, allow); got != want6 {
 		t.Errorf("IPv6 rules:\n%s\nwant:\n%s", got, want6)
 	}
-	if got := egressRules(false, nil, nil); strings.Contains(got, " -d ") {
+	if got := egressRules(false, nil, nil, nil); strings.Contains(got, " -d ") {
 		t.Errorf("proxy mode without resolvers allows a destination:\n%s", got)
+	}
+}
+
+func TestEgressRulesProxyBeyondLoopback(t *testing.T) {
+	proxies := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.80:8788"), netip.MustParseAddrPort("[2001:db8::80]:8788")}
+	want4 := `*filter
+:ARTEX-EXEC - [0:0]
+-A ARTEX-EXEC -o lo -j ACCEPT
+-A ARTEX-EXEC -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A ARTEX-EXEC -d 192.0.2.80/32 -p tcp --dport 8788 -j ACCEPT
+-A ARTEX-EXEC -p tcp -j REJECT --reject-with tcp-reset
+-A ARTEX-EXEC -j REJECT --reject-with icmp-port-unreachable
+COMMIT
+`
+	if got := egressRules(false, nil, proxies, nil); got != want4 {
+		t.Errorf("IPv4 rules:\n%s\nwant:\n%s", got, want4)
+	}
+	if got := egressRules(true, nil, proxies, nil); !strings.Contains(got, "-A ARTEX-EXEC -d 2001:db8::80/128 -p tcp --dport 8788 -j ACCEPT\n") || strings.Contains(got, "192.0.2.80") {
+		t.Errorf("IPv6 rules:\n%s", got)
+	}
+}
+
+func TestProxyEgress(t *testing.T) {
+	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "proxy.lan":
+			return []netip.Addr{netip.MustParseAddr("::ffff:192.0.2.80"), netip.MustParseAddr("127.0.1.1")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	for listen, want := range map[string][]string{
+		"127.0.0.1:8788":      nil,
+		"localhost:8788":      nil,
+		"[::1]:8788":          nil,
+		"0.0.0.0:8788":        nil,
+		"[::]:8788":           nil,
+		"192.0.2.80:8788":     {"192.0.2.80:8788"},
+		"[2001:db8::80]:8788": {"[2001:db8::80]:8788"},
+		"proxy.lan:8788":      {"192.0.2.80:8788"},
+	} {
+		got, err := ProxyEgress(context.Background(), listen, lookup)
+		if err != nil {
+			t.Errorf("%s: %v", listen, err)
+			continue
+		}
+		var gotS []string
+		for _, a := range got {
+			gotS = append(gotS, a.String())
+		}
+		if !slices.Equal(gotS, want) {
+			t.Errorf("%s: got %v, want %v", listen, gotS, want)
+		}
+	}
+	if _, err := ProxyEgress(context.Background(), "gone.lan:8788", lookup); err == nil {
+		t.Error("an unresolvable proxy host was accepted")
 	}
 }
 
@@ -117,7 +172,7 @@ func TestNameservers(t *testing.T) {
 	if want := []string{"127.0.0.11", "fe80::1%eth0"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	rules := egressRules(true, Nameservers([]byte(conf)), nil)
+	rules := egressRules(true, Nameservers([]byte(conf)), nil, nil)
 	if !strings.Contains(rules, "-d fe80::1/128 -p udp --dport 53") {
 		t.Errorf("zone not stripped:\n%s", rules)
 	}
@@ -126,7 +181,7 @@ func TestNameservers(t *testing.T) {
 func TestExecFirewall(t *testing.T) {
 	var calls []string
 	failing := map[string]bool{}
-	fw := NewExecFirewall(10001, nil)
+	fw := NewExecFirewall(10001, nil, nil)
 	fw.run = func(stdin string, args ...string) error {
 		c := strings.Join(args, " ")
 		if stdin != "" {
@@ -165,7 +220,7 @@ func TestExecFirewall(t *testing.T) {
 
 	calls = nil
 	failing["ip6tables -I"] = true
-	fw2 := NewExecFirewall(10001, nil)
+	fw2 := NewExecFirewall(10001, nil, nil)
 	fw2.run = fw.run
 	if err := fw2.Install(nil); err == nil {
 		t.Fatal("a failed IPv6 jump did not fail the install")

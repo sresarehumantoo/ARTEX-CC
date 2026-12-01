@@ -712,7 +712,11 @@ func cmdServe(args []string) {
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 	}
-	removeEgress, err := setupExecEgress(ctx, execCfg, t != nil, func(ctx context.Context) ([]tools.ScopeRule, error) {
+	proxyListen := ""
+	if t != nil {
+		proxyListen = t.Addr()
+	}
+	removeEgress, err := setupExecEgress(ctx, execCfg, proxyListen, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
 	})
 	if err != nil {
@@ -1179,18 +1183,26 @@ const execEgressRefresh = 30 * time.Second
 // setupExecEgress restricts the outbound traffic of the executor uids,
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
-// is none. Where the restriction was asked for but cannot apply, it fails
+// is none. proxyListen is where the recording proxy listens, empty when it
+// is off. Where the restriction was asked for but cannot apply, it fails
 // rather than let executors out unrestricted.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxy bool, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil || mode == api.EgressOff {
 		return nil, err
 	}
-	if reason := api.EgressUnavailable(ec.Drop, proxy); reason != "" {
+	if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: %s; set it to off to run them unrestricted", mode, reason)
 	}
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
+	if err != nil {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
+	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
-	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv))
+	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)
 	scopeEgress := func() ([]netip.Prefix, error) {
 		rules, err := scope(ctx)
 		if err != nil {
@@ -1198,9 +1210,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxy bool, scope
 		}
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return api.ScopeEgress(lctx, rules, func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		}), nil
+		return api.ScopeEgress(lctx, rules, lookup), nil
 	}
 	var allow []netip.Prefix
 	if mode == api.EgressScope {
