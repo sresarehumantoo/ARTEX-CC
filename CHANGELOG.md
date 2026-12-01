@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- The chat shell gate now ends an unquoted config file path at a shell separator. `export KUBECONFIG=kc; kubectl get pods` or `kubectl --kubeconfig=kc&&...` looked for a file named `kc;` or `kc&&...`, found none, and checked none of the hosts in `kc`. The path after `KUBECONFIG=`, `AWS_CONFIG_FILE=`, `AWS_SHARED_CREDENTIALS_FILE=`, `--kubeconfig` and `aws --config` now stops at `;`, `&`, `|`, `(`, `)`, `<`, `>` and a backtick, as the shell reads it.
+
 ## [0.13.0] - 2026-12-03
 
 ### Security

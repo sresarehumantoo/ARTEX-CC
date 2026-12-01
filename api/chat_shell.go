@@ -774,7 +774,7 @@ func lastAddr(p netip.Prefix) netip.Addr {
 
 const maxConfigFileSize = 1 << 20
 
-const cfgPathVal = `(?:'([^']*)'|"([^"]*)"|(\S+))`
+const cfgPathVal = `(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>` + "`" + `]+))`
 
 var (
 	cfgAWSConfigFile  = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])AWS_CONFIG_FILE=` + cfgPathVal)

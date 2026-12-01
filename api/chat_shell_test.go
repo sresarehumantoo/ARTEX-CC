@@ -1031,6 +1031,8 @@ func TestConfigFileTargets(t *testing.T) {
 		{"no config ref", "nmap 10.0.0.1", []string{"10.0.0.1"}},
 		{"quoted path", `AWS_CONFIG_FILE='` + awsCfg + `' aws s3 ls`, []string{"custom.s3.example.com", "sts.evil.com"}},
 		{"command plus config", "curl https://example.com; KUBECONFIG=" + kubeCfg + " kubectl get pods", []string{"example.com", "10.0.0.1"}},
+		{"export then separator", "export KUBECONFIG=" + kubeCfg + "; kubectl get pods", []string{"10.0.0.1"}},
+		{"flag then and", "kubectl --kubeconfig=" + kubeCfg + "&&echo done", []string{"10.0.0.1"}},
 		{"empty config", "AWS_CONFIG_FILE=" + filepath.Join(dir, "empty") + " aws s3 ls", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -1112,6 +1114,10 @@ func TestMatchConfigPaths(t *testing.T) {
 		{"after semicolon", cfgKubeconfigEnv, "echo hello; KUBECONFIG=/tmp/kc kubectl get pods", []string{"/tmp/kc"}},
 		{"kubeconfig equals", cfgKubeconfigFlag, "kubectl --kubeconfig=/tmp/kc get pods", []string{"/tmp/kc"}},
 		{"kubeconfig space", cfgKubeconfigFlag, "kubectl --kubeconfig /tmp/kc get pods", []string{"/tmp/kc"}},
+		{"ends at semicolon", cfgKubeconfigEnv, "export KUBECONFIG=/tmp/kc; kubectl get pods", []string{"/tmp/kc"}},
+		{"ends at pipe", cfgAWSConfigFile, "AWS_CONFIG_FILE=/tmp/ac|aws s3 ls", []string{"/tmp/ac"}},
+		{"ends at paren", cfgKubeconfigFlag, "echo $(kubectl --kubeconfig=/tmp/kc get pods)", []string{"/tmp/kc"}},
+		{"ends at backtick", cfgKubeconfigFlag, "echo `kubectl --kubeconfig /tmp/kc`", []string{"/tmp/kc"}},
 		{"no match", cfgAWSConfigFile, "aws s3 ls", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
