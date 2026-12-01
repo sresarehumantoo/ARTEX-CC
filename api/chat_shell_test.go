@@ -104,6 +104,8 @@ func TestCommandTargetsBareHosts(t *testing.T) {
 		{"ssh -o proxyjump=none in.htb", []string{"in.htb"}},
 		{"ssh -o ProxyCommand='nc evil.com 22' in.htb", []string{"evil.com", "in.htb"}},
 		{"ssh -o 'ProxyCommand nc %h %p' in.htb", []string{"in.htb"}},
+		{"ssh -o HostName=%h.evil.com in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand nc %h.evil.com %p' in.htb", []string{"x.evil.com", "in.htb"}},
 		{"ssh -o 'ProxyCommand=ssh -W %h:%p jump.evil.com' in.htb", []string{"jump.evil.com", "in.htb"}},
 		{"ssh -o 'ProxyCommand exec ncat --proxy proxy.example.net:3128 %h %p' in.htb", []string{"proxy.example.net", "in.htb"}},
 		{"ssh -o PermitLocalCommand=yes -o 'LocalCommand nmap evil.com' in.htb", []string{"evil.com", "in.htb"}},

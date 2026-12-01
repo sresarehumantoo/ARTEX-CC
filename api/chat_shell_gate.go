@@ -238,7 +238,10 @@ var hostTools = map[string]hostTool{
 // networks use for hosts.
 var labTLDs = []string{"test", "example", "invalid", "localhost", "local", "localdomain", "internal", "intranet", "lan", "corp", "home", "private", "htb", "thm"}
 
-var hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
+var (
+	hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
+	sshToken = regexp.MustCompile(`%.`)
+)
 
 // hostWordTargets calls add for the bare host names the network tools in
 // cmd are given as arguments.
@@ -292,9 +295,10 @@ func hostWordTargets(cmd string, add func(string)) {
 // sshOption calls add for the hosts an ssh_config option, given as
 // "Key value" or "Key=value", connects to: HostName, each ProxyJump hop, and
 // the host words of the ProxyCommand and LocalCommand commands, where the
-// %h and %p tokens name no host.
+// %h and %p tokens name no host. A token is read as a label, so
+// %h.evil.com still names a host below evil.com.
 func sshOption(opt string, add func(string)) {
-	opt = strings.TrimSpace(opt)
+	opt = strings.TrimSpace(sshToken.ReplaceAllString(opt, "x"))
 	i := strings.IndexAny(opt, "= \t")
 	if i < 0 {
 		return
