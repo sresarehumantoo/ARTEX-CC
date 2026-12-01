@@ -173,7 +173,8 @@ func (f *ExecFirewall) Remove() {
 // owner is gone: those without an owner, from before chains were per
 // serve or left without a jump, and those whose owner shares this pid
 // namespace and no longer runs. A live chain whose uids overlap this one's
-// is reported, since the most recently installed jump decides for both.
+// is reported, once for both families, since the most recently installed
+// jump decides for both.
 func (f *ExecFirewall) removeStale(fam egressFamily) {
 	listing, err := f.run("", fam.iptables, "-S")
 	if err != nil {
@@ -181,7 +182,7 @@ func (f *ExecFirewall) removeStale(fam egressFamily) {
 	}
 	for _, c := range parseEgressChains(listing) {
 		if c.pid != 0 && (c.pidNS == "" || c.pidNS != f.pidNS || f.alive(c.pid)) {
-			if c.uidFrom <= f.uidTo && f.uidFrom <= c.uidTo {
+			if !fam.v6 && c.uidFrom <= f.uidTo && f.uidFrom <= c.uidTo {
 				f.warn("another serve's executor egress chain covers some of the same uids; the most recently started serve's rules apply to them, so give each serve its own ARTEX_EXEC_UID range", "chain", c.name, "pid", c.pid)
 			}
 			continue

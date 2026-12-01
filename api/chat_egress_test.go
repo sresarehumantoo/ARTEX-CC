@@ -324,6 +324,7 @@ func TestExecFirewallRemovesStaleChains(t *testing.T) {
 -A OUTPUT -j DOCKER
 -A ARTEX-EXEC-dead0001 -o lo -j ACCEPT
 `
+	ff.listing["ip6tables"] = ff.listing["iptables"]
 	if err := ff.Install(nil); err != nil {
 		t.Fatal(err)
 	}
