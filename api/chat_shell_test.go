@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -287,6 +288,35 @@ func TestSSHConfigReadsAreCapped(t *testing.T) {
 	s.command("ssh -F 00.conf -F a.conf -F b.conf -F c.conf x.htb; scp -F d.conf f x.htb:")
 	if len(reads) != maxSSHConfigFiles {
 		t.Errorf("read %d files, want %d: %v", len(reads), maxSSHConfigFiles, reads)
+	}
+}
+
+func TestSSHConfigTildePaths(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "c.conf"), []byte("HostName evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: dir, Cwd: sub}
+	for _, cmd := range []string{"ssh -F ~/c.conf x.htb", "ssh -F ~+/c.conf x.htb", "ssh -F c.conf x.htb"} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Equal(got, []string{"evil.com", "x.htb"}) {
+			t.Errorf("%q: got %v", cmd, got)
+		}
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	if got, want := userHome("~"+u.Username+"/.ssh/x"), filepath.Join(u.HomeDir, ".ssh/x"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, p := range []string{"~/x", "~+/x", "~-/x", "x", "~no-such-user-qa/x"} {
+		if got := userHome(p); got != p {
+			t.Errorf("%q: got %q", p, got)
+		}
 	}
 }
 

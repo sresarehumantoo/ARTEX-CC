@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -306,7 +307,7 @@ func (s *hostScan) command(cmd string) {
 	for _, seg := range shellSegments(cmd) {
 		for _, w := range seg {
 			if v, ok := strings.CutPrefix(w, "SSH_CONFIG="); ok {
-				s.config(s.cmdPath(v), 0)
+				s.cmdConfig(v)
 			}
 			for _, env := range rshEnv {
 				if v, ok := strings.CutPrefix(w, env); ok {
@@ -343,7 +344,7 @@ func (s *hostScan) command(cmd string) {
 				case ssh && flag == "-o":
 					s.sshOption(val, 0)
 				case ssh && val != "none":
-					s.config(s.cmdPath(val), 0)
+					s.cmdConfig(val)
 				case host:
 					for _, h := range strings.Split(val, ",") {
 						hostWord(h, s.add)
@@ -371,13 +372,39 @@ func (s *hostScan) command(cmd string) {
 	}
 }
 
-// cmdPath is a file a command names, as the shell gives it: a leading ~/
-// is the workspace, the command's HOME, and a relative path is below Cwd.
-func (s *hostScan) cmdPath(p string) string {
-	if rest, ok := strings.CutPrefix(p, "~/"); ok && s.ws.Root != "" {
-		return filepath.Join(s.ws.Root, rest)
+// cmdConfig reads the ssh config file a command names, as the shell expands
+// its path: a relative path or a leading ~+/ is below Cwd, a leading ~/ is
+// below the command's HOME, the directory it starts in, so both Cwd and
+// Root are read, and ~user/ is below that account's home.
+func (s *hostScan) cmdConfig(p string) {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		s.config(s.ws.path(rest), 0)
+		if s.ws.Root != "" {
+			s.config(filepath.Join(s.ws.Root, rest), 0)
+		}
+		return
 	}
-	return s.ws.path(p)
+	if rest, ok := strings.CutPrefix(p, "~+/"); ok {
+		p = rest
+	}
+	s.config(s.ws.path(userHome(p)), 0)
+}
+
+// userHome expands a leading ~user/ to that account's home directory, as
+// the shell and ssh do.
+func userHome(p string) string {
+	if !strings.HasPrefix(p, "~") {
+		return p
+	}
+	name, rest, _ := strings.Cut(p[1:], "/")
+	if name == "" || name == "+" || name == "-" {
+		return p
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		return p
+	}
+	return filepath.Join(u.HomeDir, rest)
 }
 
 // sshOption calls add for the hosts an ssh_config option, given as
@@ -427,9 +454,9 @@ func (s *hostScan) sshOption(opt string, depth int) {
 // include reads the files an Include pattern matches, in lexical order. As
 // ssh does in a user config, which -F and -o are, a relative pattern is
 // below ~/.ssh, where ~ is the home directory ssh looks up: the workspace,
-// the executor account's home, under Drop, else the server user's. Only
-// the last path element may hold a wildcard, so expanding one is a single
-// directory read.
+// the executor account's home, under Drop, else the server user's, and
+// ~user/ is that account's home. Only the last path element may hold a
+// wildcard, so expanding one is a single directory read.
 func (s *hostScan) include(pattern string, depth int) {
 	if s.files >= maxSSHConfigFiles || s.includes >= maxSSHConfigFiles {
 		return
@@ -439,6 +466,7 @@ func (s *hostScan) include(pattern string, depth int) {
 	if !s.ws.Drop {
 		home, _ = os.UserHomeDir()
 	}
+	pattern = userHome(pattern)
 	if !filepath.IsAbs(pattern) {
 		if home == "" {
 			return
