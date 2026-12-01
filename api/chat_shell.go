@@ -788,7 +788,6 @@ var (
 	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*=\s*(\S+)`)
 	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*=\s*(.+)`)
 	kubeServerRe  = regexp.MustCompile(`(?i)^\s*server:\s*(\S+)`)
-	kubeCommandRe = regexp.MustCompile(`(?i)^\s*command:\s*(.+)`)
 )
 
 type cfgFilePattern struct {
@@ -862,19 +861,24 @@ func parseAWSConfig(data []byte) []string {
 	return targets
 }
 
+// parseKubeconfig reads every line, not only server and an exec plugin's
+// command: the plugin's args and env, and a cluster's proxy-url, name hosts
+// kubectl reaches too.
 func parseKubeconfig(data []byte) []string {
 	var targets []string
 	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
 		if m := kubeServerRe.FindStringSubmatch(line); m != nil {
 			if u, err := url.Parse(strings.TrimSpace(m[1])); err == nil && u.Hostname() != "" {
 				targets = append(targets, u.Hostname())
 			}
+			continue
 		}
-		if m := kubeCommandRe.FindStringSubmatch(line); m != nil {
-			extractTargets(strings.TrimSpace(m[1]), func(t string) {
-				targets = append(targets, t)
-			})
-		}
+		extractTargets(line, func(t string) {
+			targets = append(targets, t)
+		})
 	}
 	return targets
 }

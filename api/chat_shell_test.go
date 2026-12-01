@@ -1082,6 +1082,16 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 		}
 	})
 
+	t.Run("kubeconfig exec args, env and proxy-url", func(t *testing.T) {
+		data := []byte("clusters:\n- cluster:\n    server: https://k8s.htb\n    proxy-url: http://proxy.evil.com:3128\n" +
+			"users:\n- user:\n    exec:\n      command: curl\n      args: [\"-s\", \"http://args.evil.com/token\"]\n" +
+			"      env:\n      - name: TOKEN_URL\n        value: https://env.evil.com\n# server: https://comment.evil.com\n")
+		want := []string{"k8s.htb", "proxy.evil.com", "args.evil.com", "env.evil.com"}
+		if targets := parseKubeconfig(data); !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
 	t.Run("empty file", func(t *testing.T) {
 		if targets := parseAWSConfig(nil); targets != nil {
 			t.Errorf("got %v", targets)
