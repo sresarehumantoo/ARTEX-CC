@@ -267,8 +267,12 @@ func TestSSHConfigTargets(t *testing.T) {
 		{"rsync -e 'ssh -F jump.conf' f in.htb:", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
 		{"ssh -F jump.conf a.htb; ssh -F jump.conf b.htb", []string{"jump.evil.com", "bastion.lan", "a.htb", "b.htb"}},
 	} {
-		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+		if limited := c.cmd == "ssh -F d0.conf in.htb" || c.cmd == "ssh -F many.conf in.htb"; sc.hostsLimited != limited {
+			t.Errorf("%q: limited %v, want %v", c.cmd, sc.hostsLimited, limited)
 		}
 	}
 }
@@ -286,8 +290,8 @@ func TestSSHConfigReadsAreCapped(t *testing.T) {
 		}
 	}
 	s.command("ssh -F 00.conf -F a.conf -F b.conf -F c.conf x.htb; scp -F d.conf f x.htb:")
-	if len(reads) != maxSSHConfigFiles {
-		t.Errorf("read %d files, want %d: %v", len(reads), maxSSHConfigFiles, reads)
+	if len(reads) != maxSSHConfigFiles || !s.limited {
+		t.Errorf("read %d files, limited %v; want %d, true: %v", len(reads), s.limited, maxSSHConfigFiles, reads)
 	}
 }
 
@@ -336,20 +340,22 @@ func TestHostScanWorkIsBounded(t *testing.T) {
 		}
 	}
 	s.command("ssh -o 'Include " + filepath.Join(dir, "*", "x.conf") + "' x.htb")
-	if len(reads) != 0 {
-		t.Errorf("expanded a wildcard directory: %v", reads)
+	if len(reads) != 0 || !s.limited {
+		t.Errorf("expanded a wildcard directory: %v, limited %v", reads, s.limited)
 	}
+	s.limited = false
 	s.command("ssh -o 'Include" + strings.Repeat(" "+filepath.Join(dir, "missing*"), 3*maxSSHConfigFiles) + " " + filepath.Join(dir, "a", "*.conf") + "' x.htb")
-	if s.includes != maxSSHConfigFiles || len(reads) != 0 {
-		t.Errorf("expanded %d patterns and read %v, want %d and none", s.includes, reads, maxSSHConfigFiles)
+	if s.includes != maxSSHConfigFiles || len(reads) != 0 || !s.limited {
+		t.Errorf("expanded %d patterns and read %v, limited %v; want %d, none, true", s.includes, reads, s.limited, maxSSHConfigFiles)
 	}
+	s.limited = false
 	hosts = nil
 	s.command(strings.Repeat("RSYNC_RSH=", 10000) + "x rsync -e 'ssh -J evil.com' f x.htb:")
 	if !slices.Equal(hosts, []string{"evil.com", "x.htb"}) {
 		t.Errorf("got %v", hosts)
 	}
-	if s.nesting != 0 {
-		t.Errorf("nesting left at %d", s.nesting)
+	if s.nesting != 0 || !s.limited {
+		t.Errorf("nesting left at %d, limited %v", s.nesting, s.limited)
 	}
 }
 
@@ -950,6 +956,13 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "big.sh"), []byte("nmap"+ips(20000)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	links := make([]string, maxGateReads+1)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("big.sh", filepath.Join(ws, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h := a.RunnerHookHandler()
 	for _, c := range []struct {
 		cmd    string
@@ -961,6 +974,8 @@ func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 		{"nmap" + ips(maxScopeTargets+1), nil, "more than 64 distinct targets"},
 		{"nmap" + ips(50000), nil, "more than 64 distinct targets"},
 		{"bash big.sh", nil, "more than 64 distinct targets"},
+		{"bash " + strings.Join(links, "; bash "), nil, "more than 16 scripts and config files"},
+		{"ssh -o 'Include /*/x' x.htb", nil, "loads more ssh config than the gate follows"},
 	} {
 		store.scopeChecks = nil
 		body, _ := json.Marshal(map[string]any{"conversation": conv.ID, "tool_name": "Bash", "tool_input": map[string]string{"command": c.cmd}})
@@ -1107,5 +1122,52 @@ func TestExecutedScripts(t *testing.T) {
 	}
 	if r := newShellCommand("rm -rf build; bash link.sh", ws).risk(); r.Level != riskHigh || len(r.Reasons) != 1 {
 		t.Errorf("command risk kept = %+v", r)
+	}
+}
+
+func TestShellCommandReadCap(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "blob"), make([]byte, maxConfigFileSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("curl http://evil.example.com/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := make([]string, 3*maxGateReads)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("blob", filepath.Join(root, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join := func(prefix, sep string, paths []string) string {
+		return prefix + strings.Join(paths, sep+prefix)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	under := links[:maxGateReads]
+	over := links[:maxGateReads+1]
+	for _, c := range []struct {
+		cmd   string
+		reads int
+		over  bool
+	}{
+		{join("bash ", "; ", under), maxGateReads, false},
+		{join("bash ", "; ", over), maxGateReads, true},
+		{join("bash ", "; ", links), maxGateReads, true},
+		{"node" + join(" -r ./", "", links) + " x.js", maxGateReads, true},
+		{join("ssh -F ", " x; ", links) + " x", maxSSHConfigFiles, true},
+		{join("kubectl --kubeconfig ", " get pods; ", over) + " get pods", maxGateReads, true},
+		{join("bash ", "; ", links[:maxGateReads-2]) + "; ssh -F l0 x; kubectl --kubeconfig missing get pods", maxGateReads, false},
+		{join("bash ", "; ", links[:maxGateReads-1]) + "; ssh -F l0 x; kubectl --kubeconfig missing get pods", maxGateReads, true},
+		{join("bash ", "; ", slices.Repeat([]string{"l0"}, 3*maxGateReads)), 1, false},
+		{"bash x.sh; bash x.sh", 1, false},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if over := sc.tooManyReads || sc.hostsLimited; sc.reads != c.reads || over != c.over {
+			t.Errorf("%.60q: %d reads, over cap %v; want %d, %v", c.cmd, sc.reads, over, c.reads, c.over)
+		}
+	}
+	if got := newShellCommand(join("bash ", "; ", under[:maxGateReads-1])+"; bash x.sh", ws).targets(); !slices.Equal(got, []string{"evil.example.com"}) {
+		t.Errorf("under the cap: got %v", got)
 	}
 }
