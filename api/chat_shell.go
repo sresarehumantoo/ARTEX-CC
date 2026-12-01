@@ -803,28 +803,73 @@ var cfgFilePatterns = []cfgFilePattern{
 	{cfgKubeconfigFlag, parseKubeconfig},
 }
 
-// configFileTargets reads config files referenced by cmd and the command
-// lines nested in it, a relative path resolved against the workspace's Cwd,
-// and extracts their network targets.
-// It is best-effort: a file that does not exist or cannot be read, as the
-// conversation's executor when the runner drops privileges, is silently
-// skipped, so the deny reason never shows what the agent could not read.
+type defaultConfig struct {
+	path     string
+	parse    func([]byte) []string
+	override []*regexp.Regexp
+}
+
+// defaultConfigs are the files below HOME that a tool reads when override
+// names no other file.
+var defaultConfigs = map[string][]defaultConfig{
+	"kubectl": {{".kube/config", parseKubeconfig, kubeconfigOverride}},
+	"helm":    {{".kube/config", parseKubeconfig, kubeconfigOverride}},
+	"aws": {
+		{".aws/config", parseAWSConfig, []*regexp.Regexp{cfgAWSConfigFile, cfgAWSConfigFlag}},
+		{".aws/credentials", parseAWSConfig, []*regexp.Regexp{cfgAWSCredsFile}},
+	},
+}
+
+var kubeconfigOverride = []*regexp.Regexp{cfgKubeconfigEnv, cfgKubeconfigFlag}
+
+// configFileTargets reads the config files referenced by the command and the
+// command lines nested in it, a relative path resolved against the
+// workspace's Cwd, and the default config files of the tools they and the
+// scripts they run use, and extracts their network targets. A default is
+// below HOME, the directory the command starts in, so below both Cwd and
+// Root, which the agent and whatever it unpacks there can write; one that
+// does not exist does not count against the read cap. It is best-effort: a
+// file that cannot be read, as the conversation's executor when the runner
+// drops privileges, is silently skipped, so the deny reason never shows what
+// the agent could not read.
 func (c *shellCommand) configFileTargets() []string {
 	var targets []string
 	seen := map[string]bool{}
+	read := func(path string, parse func([]byte) []string) {
+		if seen[path] {
+			return
+		}
+		seen[path] = true
+		if data, ok := c.readFile(path, false); ok {
+			targets = append(targets, parse(data)...)
+		}
+	}
 	for _, p := range cfgFilePatterns {
 		for _, line := range c.lines {
 			for _, path := range matchConfigPaths(p.re, line) {
-				path = c.ws.path(path)
-				if seen[path] {
+				read(c.ws.path(path), p.parse)
+			}
+		}
+	}
+	if c.ws.Root == "" {
+		return targets
+	}
+	texts := slices.Clone(c.lines)
+	for _, s := range c.scripts {
+		texts = append(texts, s.text)
+	}
+	for _, text := range texts {
+		for _, seg := range shellSegments(text) {
+			prog, _ := simpleCommand(seg)
+			for _, d := range defaultConfigs[filepath.Base(prog)] {
+				if slices.ContainsFunc(d.override, func(re *regexp.Regexp) bool { return re.MatchString(text) }) {
 					continue
 				}
-				seen[path] = true
-				data, ok := c.readFile(path, false)
-				if !ok {
-					continue
+				for _, home := range []string{c.ws.Cwd, c.ws.Root} {
+					if p := filepath.Join(home, d.path); exists(p) {
+						read(p, d.parse)
+					}
 				}
-				targets = append(targets, p.parse(data)...)
 			}
 		}
 	}

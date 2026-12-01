@@ -1044,6 +1044,53 @@ func TestConfigFileTargets(t *testing.T) {
 	}
 }
 
+func TestDefaultConfigFileTargets(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, ".kube/config"), "clusters:\n- cluster:\n    server: https://kube.evil.com\n")
+	write(filepath.Join(sub, ".kube/config"), "clusters:\n- cluster:\n    server: https://subkube.evil.com\n")
+	write(filepath.Join(root, ".aws/config"), "[default]\nendpoint_url = https://awscfg.evil.com\n")
+	write(filepath.Join(root, ".aws/credentials"), "[default]\ncredential_process = curl http://awscred.evil.com/c\n")
+	write(filepath.Join(root, "named.yml"), "clusters:\n- cluster:\n    server: https://named.htb\n")
+	write(filepath.Join(root, "run.sh"), "kubectl get pods\n")
+
+	ws := Workspace{Root: root, Cwd: root}
+	for _, c := range []struct {
+		cmd  string
+		ws   Workspace
+		want []string
+	}{
+		{"kubectl get pods", ws, []string{"kube.evil.com"}},
+		{"sudo helm list", ws, []string{"kube.evil.com"}},
+		{"sh -c 'kubectl get pods'", ws, []string{"kube.evil.com"}},
+		{"kubectl get pods", Workspace{Root: root, Cwd: sub}, []string{"subkube.evil.com", "kube.evil.com"}},
+		{"KUBECONFIG=named.yml kubectl get pods", ws, []string{"named.htb"}},
+		{"kubectl --kubeconfig named.yml get pods", ws, []string{"named.htb"}},
+		{"aws s3 ls", ws, []string{"awscfg.evil.com", "awscred.evil.com"}},
+		{"AWS_CONFIG_FILE=none aws s3 ls", ws, []string{"awscred.evil.com"}},
+		{"bash run.sh", ws, []string{"kube.evil.com"}},
+		{"echo kubectl", ws, nil},
+		{"kubectl get pods", Workspace{}, nil},
+	} {
+		if got := newShellCommand(c.cmd, c.ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q in %q: got %v, want %v", c.cmd, c.ws.Cwd, got, c.want)
+		}
+	}
+	empty := t.TempDir()
+	if sc := newShellCommand("kubectl get pods; aws s3 ls", Workspace{Root: empty, Cwd: empty}); sc.reads != 0 {
+		t.Errorf("missing defaults counted %d reads", sc.reads)
+	}
+}
+
 func TestConfigFileTargetsParsers(t *testing.T) {
 	t.Run("aws multiple endpoints", func(t *testing.T) {
 		data := []byte("[default]\nendpoint_url = https://s3.us-west-2.amazonaws.com\n\n[profile staging]\nendpoint_url = https://staging.internal.corp:4566\n")
