@@ -516,12 +516,14 @@ func TestTrafficClearKeepsEvidenceAndLogs(t *testing.T) {
 		t.Fatalf("audit events = %d; want 1", len(auditor.events))
 	}
 	ev := auditor.events[0]
-	if ev.Name != "audit.tamper" || ev.Severity != audit.SeverityWarn {
-		t.Errorf("event = %q severity %d; want audit.tamper warn", ev.Name, ev.Severity)
+	if ev.Name != "artex.alert" || ev.Severity != audit.SeverityError {
+		t.Errorf("event = %q severity %d; want artex.alert error", ev.Name, ev.Severity)
 	}
 	want := map[string]any{
+		"security_rule.name": "audit.tamper", "artex.alert.severity": "high",
 		"artex.traffic.host": "app.example.com", "artex.traffic.deleted": int64(2),
-		"artex.traffic.kept": int64(1), "artex.caller.identity": "alice",
+		"artex.traffic.kept": int64(1), "artex.identity": "alice",
+		"artex.attribution.identity_trust": "verified",
 	}
 	for k, v := range want {
 		if ev.Attrs[k] != v {
@@ -549,8 +551,11 @@ func TestTrafficClearLogsFailure(t *testing.T) {
 	if len(store.logged) != 1 || !store.logged[0].IsError {
 		t.Fatalf("activity = %+v; want one failed traffic_clear entry", store.logged)
 	}
-	if len(auditor.events) != 1 || auditor.events[0].Name != "audit.tamper" || auditor.events[0].Severity != audit.SeverityError {
-		t.Fatalf("audit events = %+v; want one audit.tamper error event", auditor.events)
+	if len(auditor.events) != 1 || auditor.events[0].Attrs["security_rule.name"] != "audit.tamper" {
+		t.Fatalf("audit events = %+v; want one audit.tamper alert", auditor.events)
+	}
+	if _, ok := auditor.events[0].Attrs["artex.identity"]; ok {
+		t.Error("artex.identity set for a caller with no identity")
 	}
 	if got := auditor.events[0].Attrs["error.message"]; got != "db down" {
 		t.Errorf("error.message = %v; want db down", got)

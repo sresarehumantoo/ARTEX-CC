@@ -532,7 +532,7 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 		Name:     "traffic_clear",
 		Category: CategoryTraffic,
 		Description: "Delete captured traffic for a given host substring. Exchanges a finding cites as evidence (bind_finding_traffic) are kept. " +
-			"Every call is recorded in the activity log and emits an audit.tamper event to the agent audit stream, with the host pattern, what was deleted and kept, and the caller identity, whether or not it succeeds. " +
+			"Every call is recorded in the activity log and emits an audit.tamper alert to the agent audit stream, with the host pattern, what was deleted and kept, and the caller identity, whether or not it succeeds. " +
 			"Returns the number of deleted and kept exchanges.",
 		Schema: obj(map[string]any{
 			"host": str("host substring to match for deletion"),
@@ -592,20 +592,27 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		return
 	}
 	body := fmt.Sprintf("traffic_clear %q: deleted %d exchanges, kept %d cited by findings", host, deleted, kept)
-	sev := audit.SeverityWarn
 	attrs := map[string]any{
-		"artex.tool":            "traffic_clear",
-		"artex.traffic.host":    host,
-		"artex.traffic.deleted": deleted,
-		"artex.traffic.kept":    kept,
-		"artex.caller.identity": IdentityName(ctx),
+		"security_rule.name":               "audit.tamper",
+		"security_rule.description":        "Tool call removed recorded traffic",
+		"security_rule.category":           "audit",
+		"artex.alert.severity":             "high",
+		"gen_ai.tool.name":                 "traffic_clear",
+		"artex.traffic.host":               host,
+		"artex.traffic.deleted":            deleted,
+		"artex.traffic.kept":               kept,
+		"artex.attribution.identity_trust": "none",
+	}
+	if name := IdentityName(ctx); name != "" {
+		attrs["artex.identity"] = name
+		attrs["artex.attribution.identity_trust"] = "verified"
 	}
 	if clearErr != nil {
 		body = fmt.Sprintf("traffic_clear %q failed: %s", host, clearErr)
-		sev = audit.SeverityError
+		attrs["error.type"] = "_OTHER"
 		attrs["error.message"] = clearErr.Error()
 	}
-	ev := audit.Event{Time: time.Now(), Severity: sev, Name: "audit.tamper", Body: body, Attrs: attrs}
+	ev := audit.Event{Time: time.Now(), Severity: audit.SeverityError, Name: "artex.alert", Body: body, Attrs: attrs}
 	if err := auditor.Emit(audit.StreamAgent, ev); err != nil {
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
