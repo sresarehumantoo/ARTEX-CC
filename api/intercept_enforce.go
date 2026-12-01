@@ -105,9 +105,11 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\bgit\s+clone\s+[^;&|]*(github\.com|gitlab\.com|bitbucket\.org)`)},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil},
+	// -i is pip's short --index-url; matching is case-sensitive, since -I is
+	// --ignore-installed.
 	{"pip install from a custom package index (native extensions execute on import)", 30,
-		regexp.MustCompile(`\bpip3?\s+install\b[^;&|]*--(index-url|extra-index-url)\b`),
-		regexp.MustCompile(`--(index-url|extra-index-url)\s*[= ]?\s*['"]?https?://(pypi\.org|files\.pythonhosted\.org)`)},
+		regexp.MustCompile(`\bpip3?\s+install\b[^;&|\n]*?\s(--(index-url|extra-index-url|find-links)|-[if])[\s=]*['"]?[^\s'"]*|\bpip3?\s+install\b[^;&|\n]*\sgit\+\S+|\bPIP_(EXTRA_)?INDEX_URL=['"]?[^\s'"]*|\bPIP_FIND_LINKS=`),
+		regexp.MustCompile(`(--(index-url|extra-index-url)|-i|INDEX_URL=)[\s=]*['"]?https://(pypi\.org|files\.pythonhosted\.org)(/|['"]?$)`)},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
