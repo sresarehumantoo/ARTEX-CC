@@ -122,10 +122,11 @@ var (
 	redirectWord = regexp.MustCompile(`^[0-9]*(>>?|<<?<?|>&|<&)`)
 )
 
-// commandWrappers run the command after their own options; wrapperValues are
-// those options that take a value.
+// commandWrappers run the command after their own options, as do the shell
+// reserved words that can start a segment; wrapperValues are those options
+// that take a value.
 var (
-	commandWrappers = []string{"sudo", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "proxychains", "proxychains4"}
+	commandWrappers = []string{"sudo", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "proxychains", "proxychains4", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
 	wrapperValues   = []string{"-u", "-g", "-n", "-f", "-s", "-k", "-C", "-h", "-p", "-U", "-D"}
 )
 
