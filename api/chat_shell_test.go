@@ -201,6 +201,22 @@ func TestReadGateFileAsExecutor(t *testing.T) {
 			}
 		})
 	}
+	// The server's cwd link must not carry the executor past a directory it
+	// cannot search.
+	inner := filepath.Join(top, "closed", "inner")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(inner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inner, "ssh_config"), []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(inner)
+	if _, ok := readGateFile("/proc/self/cwd/ssh_config", Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+		t.Error("read a file below an unsearchable directory through /proc/self/cwd")
+	}
 	// The server's own reads keep root's credentials.
 	secret := filepath.Join(top, "root-only")
 	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {

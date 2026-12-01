@@ -308,9 +308,11 @@ func hostWord(w string, add func(string)) {
 
 // readGateFile reads a regular file of at most maxConfigFileSize for the
 // gate, which runs as the server's user: never a device, FIFO or symlink,
-// with ws.Drop only one the executor could open itself, and with confine,
-// only a file below ws.Root, checked again on the opened file so a path
-// swapped after the check is not read.
+// with ws.Drop only one the executor could open itself, by a path free of
+// symlinks, since a /proc/self link would let the server's thread past a
+// directory the executor cannot search, and with confine, only a file below
+// ws.Root, both checked again on the opened file so a path swapped after
+// the check is not read.
 func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 	root := ""
 	if confine {
@@ -322,9 +324,9 @@ func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 	if ws.Drop && (ws.UID <= 0 || ws.GID <= 0) {
 		return nil, false
 	}
-	if root != "" {
+	if root != "" || ws.Drop {
 		real, err := filepath.EvalSymlinks(path)
-		if err != nil || !within(real, root) {
+		if err != nil || root != "" && !within(real, root) {
 			return nil, false
 		}
 		path = real
@@ -346,8 +348,9 @@ func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 	if st, err := f.Stat(); err != nil || !os.SameFile(fi, st) {
 		return nil, false
 	}
-	if root != "" {
-		if p, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil && !within(p, root) {
+	if root != "" || ws.Drop {
+		p, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
+		if err == nil && root != "" && !within(p, root) || ws.Drop && (err != nil || p != path) {
 			return nil, false
 		}
 	}
