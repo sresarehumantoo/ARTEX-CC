@@ -102,6 +102,10 @@ var shellRiskSignals = []riskSignal{
 	{"pip install from a custom package index (native extensions execute on import)", 30,
 		regexp.MustCompile(`\bpip3?\s+install\b[^;&|]*--(index-url|extra-index-url)\b`),
 		regexp.MustCompile(`--(index-url|extra-index-url)\s*[= ]?\s*['"]?https?://(pypi\.org|files\.pythonhosted\.org)`)},
+	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
+	{"nuclei loading templates from a remote URL (templates can run code)", 30,
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.
@@ -130,6 +134,7 @@ type toolCall struct {
 	Conversation string          `json:"conversation"`
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
+	Cwd          string          `json:"cwd,omitempty"`
 }
 
 func (c toolCall) command() string {
@@ -244,11 +249,11 @@ type hookDecision struct {
 func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Reason: reason} }
 
 // RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
-// {"conversation", "tool_name", "tool_input"} with the runner token returns
-// {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX tool call
-// that is not read-only, must pass the usage gate, and a Bash call must name
-// only in-scope targets; then the intercept rules apply, and a call they
-// mark ask waits for the operator's decision.
+// {"conversation", "tool_name", "tool_input", "cwd"} with the runner token
+// returns {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX
+// tool call that is not read-only, must pass the usage gate, and a Bash call
+// must name only in-scope targets; then the intercept rules apply, and a
+// call they mark ask waits for the operator's decision.
 func (a *API) RunnerHookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runner, ok := a.runner.(*Runner)
@@ -289,8 +294,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	}
 	if call.ToolName == "Bash" {
 		cmd := call.command()
+		ws := runner.commandWorkspace(call.Conversation, call.Cwd)
 		var denied []string
-		for _, t := range CommandTargets(cmd) {
+		for _, t := range CommandTargets(cmd, ws) {
 			ok, reason, _, err := a.store.IsInScope(ctx, a.taskID, t)
 			if err != nil {
 				return hookDecision{}, err
@@ -303,7 +309,7 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny("Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
 				". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval."), nil
 		}
-		rr := ShellRisk(cmd)
+		rr := CommandRisk(cmd, ws)
 		risk = &rr
 	}
 	interceptMu.Lock()
@@ -334,6 +340,9 @@ func (a *API) changesState(tool string) bool {
 		if t.Name == name {
 			return !t.ReadOnly
 		}
+	}
+	if readOnly, ok := a.gateTools[name]; ok {
+		return !readOnly
 	}
 	return true
 }

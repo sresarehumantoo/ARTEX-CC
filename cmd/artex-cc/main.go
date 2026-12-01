@@ -239,7 +239,7 @@ func webAPIOptions(dataDir string, authFlag bool, listen string, hosts []string,
 	if authReason != "" {
 		slog.Info("web UI password login required", "reason", authReason)
 	}
-	opts := []api.Option{api.WithDataDir(dataDir), api.WithAuthRequired(authReason != ""), api.WithAllowedHosts(hosts), api.WithToolList(toolList)}
+	opts := []api.Option{api.WithDataDir(dataDir), api.WithAuthRequired(authReason != ""), api.WithAllowedHosts(hosts), api.WithToolList(toolList), api.WithGateTools(mcpserver.SessionTools())}
 	if claudeBin != "" {
 		opts = append(opts, api.WithClaudeBin(claudeBin))
 	}
@@ -616,7 +616,7 @@ func cmdServe(args []string) {
 			t.SetProxyAuth(proxyUser, proxyPass)
 		}
 		go runProxy(t.Start, &proxyFailed, cancel)
-		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID)
+		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
 
@@ -654,6 +654,7 @@ func cmdServe(args []string) {
 	var srvOpts []mcpserver.Option
 	srvOpts = append(srvOpts, mcpserver.WithEngagement(s, engCfg.TaskID, engCfg.ExplorationID))
 	srvOpts = append(srvOpts, mcpserver.WithEvidence(evStore))
+	srvOpts = append(srvOpts, mcpserver.WithAudit(auditLog))
 	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
 	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
 	if t != nil {
