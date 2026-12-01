@@ -119,9 +119,12 @@ func (f *ExecFirewall) Install(allow []netip.Prefix) error {
 		rules := egressRules(fam.v6, f.chain, f.nameservers, f.proxies, allow)
 		hooked := strings.TrimSuffix(rules, "COMMIT\n") + "-I OUTPUT 1 " + strings.Join(f.jumpArgs(), " ") + "\nCOMMIT\n"
 		if _, err := f.run(hooked, fam.iptables+"-restore", "--noflush"); err != nil {
-			if fam.v6 && !f.ipv6InUse() {
-				f.warn("ip6tables is unusable and the host has no IPv6 beyond loopback; executors' egress is restricted for IPv4 only", "err", err)
-				continue
+			if fam.v6 {
+				if !f.ipv6InUse() {
+					f.warn("ip6tables is unusable and the host has no IPv6 beyond loopback; executors' egress is restricted for IPv4 only", "err", err)
+					continue
+				}
+				err = fmt.Errorf("IPv6 is configured beyond lo, so ip6tables must work: %w", err)
 			}
 			f.Remove()
 			return err
