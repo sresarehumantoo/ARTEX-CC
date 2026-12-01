@@ -265,10 +265,13 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			defer cancel()
 
 			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
+			var output []byte
+			var execErr error
 			if ec.Drop {
-				setCredential(cmd, ec.UID, ec.GID)
+				output, execErr = runDropped(cmd, ec.UID, ec.GID)
+			} else {
+				output, execErr = cmd.CombinedOutput()
 			}
-			output, execErr := cmd.CombinedOutput()
 
 			exitCode := 0
 			if execErr != nil {
