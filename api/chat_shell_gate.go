@@ -453,11 +453,11 @@ func scriptText(data []byte) string {
 	return b.String()
 }
 
-// CommandRisk scores cmd with ShellRisk, and the workspace scripts it runs
+// risk scores the command with ShellRisk, and the workspace scripts it runs
 // too, keeping the highest score and naming each script's reasons after it.
-func CommandRisk(cmd string, ws Workspace) RiskReport {
-	r := ShellRisk(cmd)
-	for _, s := range executedScripts(cmd, ws) {
+func (c shellCommand) risk() RiskReport {
+	r := ShellRisk(c.cmd)
+	for _, s := range c.scripts {
 		sr := ShellRisk(s.text)
 		if sr.Score > r.Score {
 			r.Score, r.Level = sr.Score, sr.Level
