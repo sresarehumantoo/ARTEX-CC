@@ -23,15 +23,95 @@ func TestCommandTargets(t *testing.T) {
 		{"ip -br addr; ip route; cat /proc/net/route", nil},
 		{"nmap -sn -n 10.0.20.0/24", []string{"10.0.20.0", "10.0.20.255"}},
 		{"nmap -p 22 10.0.20.1-50 192.168.1.7", []string{"10.0.20.1", "10.0.20.50", "192.168.1.7"}},
-		{"curl -s 'https://App.Example.com:8443/login?x=1' && nc db.internal.lan 5432", []string{"app.example.com"}},
+		{"curl -s 'https://App.Example.com:8443/login?x=1' && nc db.internal.lan 5432", []string{"app.example.com", "db.internal.lan"}},
 		{"nc -zv db.internal.lan:5432", []string{"db.internal.lan"}},
 		{"python3 -m http.server --bind 0.0.0.0 8000", nil},
 		{"cat notes.txt run.py", nil},
 		{"nmap 10.1.0.0/16", []string{"10.1.0.0", "10.1.255.255"}},
 		{"ping -c1 1.2.3.4 1.2.3.4", []string{"1.2.3.4"}},
 	} {
-		if got := CommandTargets(c.cmd); !slices.Equal(got, c.want) {
+		if got := CommandTargets(c.cmd, Workspace{}); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsBareHosts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.io"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Cwd: dir}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"nmap -sV -p 80,443 internal.example", []string{"internal.example"}},
+		{"dig internal.example ANY +short", []string{"internal.example"}},
+		{"dig @ns1.corp.example.com www.example.com", []string{"ns1.corp.example.com", "www.example.com"}},
+		{"host -t mx example.org", []string{"example.org"}},
+		{"nslookup -type=ns box.htb", []string{"box.htb"}},
+		{"nc -zv db.corp 5432", []string{"db.corp"}},
+		{"ncat --proxy proxy.example.net:3128 app.example.com 80", []string{"proxy.example.net", "app.example.com"}},
+		{"ssh -i id.pem -p 2222 root@box.htb cat /etc/hosts other.example.com", []string{"box.htb"}},
+		{"ssh -J admin@jump.example.com:22,bastion.lan dc01.corp", []string{"jump.example.com", "bastion.lan", "dc01.corp"}},
+		{"sudo -u kali ping -c 1 Gateway.Example.COM.", []string{"gateway.example.com"}},
+		{"timeout 30 traceroute -m 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"whois -h whois.example.net example.io", []string{"whois.example.net", "example.io"}},
+		{"nuclei -u app.example.com -t cves/ -o out.json", []string{"app.example.com"}},
+		{"nuclei -target=app.example.com", []string{"app.example.com"}},
+		{"cd /tmp && nmap -Pn site.github.io; echo done", []string{"site.github.io"}},
+		{"echo $(dig +short internal.example)", []string{"internal.example"}},
+		{"ping6 fe80::1", []string{"fe80::1"}},
+		{"nmap -oN scan.xml -iL hosts.txt 10.0.0.1", []string{"10.0.0.1"}},
+		{"nmap -oN out.sh -oX scan.io 10.0.0.2", []string{"10.0.0.2"}},
+		{"nmap --script http-title.nse --script-args x.y=1 10.0.0.3", []string{"10.0.0.3"}},
+		{"ping notes.io", nil},
+		{"cat out.txt example.com > list.txt", nil},
+		{"echo nmap example.com", nil},
+		{"python3 run.py example.com", nil},
+		{"dig +short version.bind", nil},
+		{"nc -lvnp 4444", nil},
+		{"ssh -o StrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"nuclei -l targets.txt -t cves/", nil},
+	} {
+		if got := CommandTargets(c.cmd, ws); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestConfigFileTargetsRelativeToCwd(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kc"), []byte("clusters:\n- cluster:\n    server: https://k8s.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CommandTargets("kubectl --kubeconfig kc get pods", Workspace{Root: dir, Cwd: dir}); !slices.Equal(got, []string{"k8s.example.com"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestCommandWorkspace(t *testing.T) {
+	dataDir := t.TempDir()
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	id := "0b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c"
+	root := filepath.Join(dataDir, chatWorkspacesDir, id)
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, _ = filepath.EvalSymlinks(root)
+	for _, c := range []struct {
+		id, cwd string
+		want    Workspace
+	}{
+		{id, "", Workspace{root, root}},
+		{id, filepath.Join(root, "sub"), Workspace{root, filepath.Join(root, "sub")}},
+		{id, t.TempDir(), Workspace{root, root}},
+		{"../../etc", "", Workspace{}},
+		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", "", Workspace{}},
+	} {
+		if got := r.commandWorkspace(c.id, c.cwd); got != c.want {
+			t.Errorf("%s %q: got %+v, want %+v", c.id, c.cwd, got, c.want)
 		}
 	}
 }
@@ -74,7 +154,7 @@ func TestConfigFileTargets(t *testing.T) {
 		{"empty config", "AWS_CONFIG_FILE=" + filepath.Join(dir, "empty") + " aws s3 ls", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := CommandTargets(c.cmd)
+			got := CommandTargets(c.cmd, Workspace{})
 			if !slices.Equal(got, c.want) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}

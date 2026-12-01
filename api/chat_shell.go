@@ -531,11 +531,12 @@ var (
 
 // CommandTargets lists the network targets a shell command names: the host
 // of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
-// ranges (10.0.0.1-50), and the host of host:port. A bare host name is not
+// ranges (10.0.0.1-50), the host of host:port, and the bare host names given
+// to network tools such as nmap, dig and ssh. A bare word elsewhere is not
 // read as a target, since a file name such as x.py is a valid one. This
 // sees only what the command declares; a program can still connect to a
 // host it was not given.
-func CommandTargets(cmd string) []string {
+func CommandTargets(cmd string, ws Workspace) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
@@ -550,7 +551,8 @@ func CommandTargets(cmd string) []string {
 		out = append(out, t)
 	}
 	extractTargets(cmd, add)
-	for _, t := range configFileTargets(cmd) {
+	hostWordTargets(cmd, ws, add)
+	for _, t := range configFileTargets(cmd, ws) {
 		add(t)
 	}
 	return out
@@ -662,14 +664,16 @@ var cfgFilePatterns = []cfgFilePattern{
 	{cfgSSHConfigEnv, parseSSHConfig},
 }
 
-// configFileTargets reads config files referenced by cmd and extracts their
-// network targets. It is best-effort: a file that does not exist or cannot be
-// read is silently skipped.
-func configFileTargets(cmd string) []string {
+// configFileTargets reads config files referenced by cmd, a relative path
+// resolved against the workspace's Cwd, and extracts their network targets.
+// It is best-effort: a file that does not exist or cannot be read is
+// silently skipped.
+func configFileTargets(cmd string, ws Workspace) []string {
 	var targets []string
 	seen := map[string]bool{}
 	for _, p := range cfgFilePatterns {
 		for _, path := range matchConfigPaths(p.re, cmd) {
+			path = ws.path(path)
 			if seen[path] {
 				continue
 			}

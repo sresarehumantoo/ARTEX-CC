@@ -130,6 +130,7 @@ type toolCall struct {
 	Conversation string          `json:"conversation"`
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
+	Cwd          string          `json:"cwd,omitempty"`
 }
 
 func (c toolCall) command() string {
@@ -244,11 +245,11 @@ type hookDecision struct {
 func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Reason: reason} }
 
 // RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
-// {"conversation", "tool_name", "tool_input"} with the runner token returns
-// {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX tool call
-// that is not read-only, must pass the usage gate, and a Bash call must name
-// only in-scope targets; then the intercept rules apply, and a call they
-// mark ask waits for the operator's decision.
+// {"conversation", "tool_name", "tool_input", "cwd"} with the runner token
+// returns {"decision": "allow"|"deny", "reason"}. A Bash call, or an ARTEX
+// tool call that is not read-only, must pass the usage gate, and a Bash call
+// must name only in-scope targets; then the intercept rules apply, and a
+// call they mark ask waits for the operator's decision.
 func (a *API) RunnerHookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runner, ok := a.runner.(*Runner)
@@ -289,8 +290,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	}
 	if call.ToolName == "Bash" {
 		cmd := call.command()
+		ws := runner.commandWorkspace(call.Conversation, call.Cwd)
 		var denied []string
-		for _, t := range CommandTargets(cmd) {
+		for _, t := range CommandTargets(cmd, ws) {
 			ok, reason, _, err := a.store.IsInScope(ctx, a.taskID, t)
 			if err != nil {
 				return hookDecision{}, err
