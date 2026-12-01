@@ -103,8 +103,6 @@ const (
 	shellScriptFile = "shell-prefix.sh"
 	execIDsFile     = "exec-ids.json"
 	shellEnvFile    = "shell-env"
-	proxyCAFile     = "runner-proxy-ca.pem"
-	proxyCABundle   = "runner-proxy-ca-bundle.pem"
 	scopeTokenHdr   = "X-Artex-Runner-Token"
 	maxScopeTargets = 64
 )
@@ -157,45 +155,15 @@ func (r *Runner) shellScriptPath(id string) string {
 	return r.shellScript
 }
 
-// SetProxy routes the chat shell's traffic through the recording proxy at
-// proxyURL: Bash commands get the proxy variables and trust the proxy's CA,
-// caCert, on top of the system's, so HTTPS through it verifies. Only the
-// commands get them, through the shell env file, not claude itself, whose
-// own API traffic must not pass the MITM proxy. Without the shell it does
-// nothing.
-func (r *Runner) SetProxy(proxyURL, caCert string) error {
-	if !r.shell.Enabled || proxyURL == "" {
+// SetProxy routes the chat shell's traffic through the recording proxy:
+// Bash commands get proxyEnv, from tools.ProxyEnv. Only the commands get
+// it, through the shell env file, not claude itself, whose own API traffic
+// must not pass the MITM proxy. Without the shell it does nothing.
+func (r *Runner) SetProxy(proxyEnv []string) error {
+	if !r.shell.Enabled || len(proxyEnv) == 0 {
 		return nil
 	}
-	ca, err := os.ReadFile(caCert) //nolint:gosec // the recording proxy's own CA certificate
-	if err != nil {
-		return fmt.Errorf("read the proxy CA: %w", err)
-	}
-	caPath := filepath.Join(r.dataDir, proxyCAFile)
-	if err := os.WriteFile(caPath, ca, 0o644); err != nil { //nolint:gosec // a CA certificate is public; the shell must read it
-		return err
-	}
-	bundle := append([]byte(nil), ca...)
-	for _, sys := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
-		if b, err := os.ReadFile(sys); err == nil { //nolint:gosec // fixed system paths
-			bundle = append(append(bundle, '\n'), b...)
-			break
-		}
-	}
-	bundlePath := filepath.Join(r.dataDir, proxyCABundle)
-	if err := os.WriteFile(bundlePath, bundle, 0o644); err != nil { //nolint:gosec // public certificates
-		return err
-	}
-	var env []string
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
-		env = append(env, name+"="+proxyURL)
-	}
-	env = append(env, "NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1", "NODE_USE_ENV_PROXY=1")
-	for _, name := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
-		env = append(env, name+"="+bundlePath)
-	}
-	env = append(env, "NODE_EXTRA_CA_CERTS="+caPath)
-	return os.WriteFile(r.shellEnvPath, []byte(strings.Join(env, "\n")+"\n"), 0o600)
+	return os.WriteFile(r.shellEnvPath, []byte(strings.Join(proxyEnv, "\n")+"\n"), 0o600)
 }
 
 // SetHooks gives every conversation a PreToolUse hook on all tools that asks
@@ -411,6 +379,25 @@ func (r *Runner) execOffset(id string) (int, error) {
 	return t.IDs[id], nil
 }
 
+// execIDsOf is conversation id's executor uid and gid, or zeros when it has
+// none.
+func (r *Runner) execIDsOf(id string) (int, int) {
+	r.execMu.Lock()
+	defer r.execMu.Unlock()
+	if r.execIDs == nil {
+		t, err := r.loadExecIDs()
+		if err != nil {
+			return 0, 0
+		}
+		r.execIDs = t
+	}
+	off, ok := r.execIDs.IDs[id]
+	if !ok {
+		return 0, 0
+	}
+	return r.shell.UID + off, r.shell.GID + off
+}
+
 // loadExecIDs reads the table. A workspace it has no record of that an
 // executor id in the range already owns keeps that id, so a lost or
 // restored table neither hands a live workspace's id to a new conversation
@@ -529,20 +516,33 @@ var (
 	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]):(\d{1,5})\b`)
 )
 
-// CommandTargets lists the network targets a shell command names: the host
-// of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
+// shellCommand is a Bash command the gate checks, with the workspace scripts
+// it runs, read once for both the target and the risk check.
+type shellCommand struct {
+	cmd     string
+	ws      Workspace
+	scripts []gateScript
+}
+
+func newShellCommand(cmd string, ws Workspace) shellCommand {
+	return shellCommand{cmd: cmd, ws: ws, scripts: executedScripts(cmd, ws)}
+}
+
+// targets lists the distinct network targets a shell command names: the
+// host of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
 // ranges (10.0.0.1-50), the host of host:port, and the bare host names given
 // to network tools such as nmap, dig and ssh, in the command and in the
 // workspace scripts it runs. A bare word elsewhere is not read as a target,
 // since a file name such as x.py is a valid one. This sees only what the
 // command and its scripts declare; a program can still connect to a host it
-// was not given.
-func CommandTargets(cmd string, ws Workspace) []string {
+// was not given. It stops collecting past maxScopeTargets, so a longer list
+// means more than the gate checks.
+func (c shellCommand) targets() []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
 		t = strings.ToLower(strings.TrimSuffix(t, "."))
-		if t == "" || seen[t] {
+		if t == "" || seen[t] || len(out) > maxScopeTargets {
 			return
 		}
 		if a, err := netip.ParseAddr(t); err == nil && a.IsUnspecified() {
@@ -551,12 +551,12 @@ func CommandTargets(cmd string, ws Workspace) []string {
 		seen[t] = true
 		out = append(out, t)
 	}
-	extractTargets(cmd, add)
-	hostWordTargets(cmd, add)
-	for _, t := range configFileTargets(cmd, ws) {
+	extractTargets(c.cmd, add)
+	hostWordTargets(c.cmd, add)
+	for _, t := range configFileTargets(c.cmd, c.ws) {
 		add(t)
 	}
-	for _, s := range executedScripts(cmd, ws) {
+	for _, s := range c.scripts {
 		extractTargets(s.text, add)
 		hostWordTargets(s.text, add)
 	}
@@ -669,8 +669,9 @@ var cfgFilePatterns = []cfgFilePattern{
 
 // configFileTargets reads config files referenced by cmd, a relative path
 // resolved against the workspace's Cwd, and extracts their network targets.
-// It is best-effort: a file that does not exist or cannot be read is
-// silently skipped.
+// It is best-effort: a file that does not exist or cannot be read, as the
+// conversation's executor when the runner drops privileges, is silently
+// skipped, so the deny reason never shows what the agent could not read.
 func configFileTargets(cmd string, ws Workspace) []string {
 	var targets []string
 	seen := map[string]bool{}
@@ -681,7 +682,7 @@ func configFileTargets(cmd string, ws Workspace) []string {
 				continue
 			}
 			seen[path] = true
-			data, ok := readGateFile(path, "")
+			data, ok := readGateFile(path, ws, false)
 			if !ok {
 				continue
 			}

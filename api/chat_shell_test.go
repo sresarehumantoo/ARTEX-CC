@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,7 +31,7 @@ func TestCommandTargets(t *testing.T) {
 		{"nmap 10.1.0.0/16", []string{"10.1.0.0", "10.1.255.255"}},
 		{"ping -c1 1.2.3.4 1.2.3.4", []string{"1.2.3.4"}},
 	} {
-		if got := CommandTargets(c.cmd, Workspace{}); !slices.Equal(got, c.want) {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
 		}
 	}
@@ -76,10 +77,119 @@ func TestCommandTargetsBareHosts(t *testing.T) {
 		{"dig +short version.bind", nil},
 		{"nc -lvnp 4444", nil},
 		{"ssh -o StrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"ssh -vp 2222 user@x.com", []string{"x.com"}},
+		{"ssh -p2222 -vvv user@x.com uptime", []string{"x.com"}},
+		{"ssh -oStrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"ssh -vi id.pem box.htb", []string{"box.htb"}},
+		{"ssh -AJ admin@jump.example.com dc01.corp", []string{"jump.example.com", "dc01.corp"}},
+		{"ssh -Jjump.example.com dc01.corp", []string{"jump.example.com", "dc01.corp"}},
+		{"ping -nc 3 gw.lan", []string{"gw.lan"}},
+		{"ping -c3 gw.lan", []string{"gw.lan"}},
+		{"nc -vnw 2 db.corp 5432", []string{"db.corp"}},
+		{"ncat -xproxy.example.net:3128 app.example.com 80", []string{"proxy.example.net", "app.example.com"}},
+		{"traceroute -nm 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"mtr -rw edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"mtr -rwc 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"host -at mx example.org", []string{"example.org"}},
+		{"whois -Hh whois.example.net example.io", []string{"whois.example.net", "example.io"}},
+		{"nmap -sV -Pn -oN scan.txt box.htb", []string{"box.htb"}},
 		{"nuclei -l targets.txt -t cves/", nil},
+		{"ssh -o HostName=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -oHostName=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'HostName evil.com' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'hostname = Evil.COM' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -vo HOSTNAME=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o ProxyJump=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'ProxyJump admin@jump.example.com:2222,bastion.lan' in.htb", []string{"jump.example.com", "bastion.lan", "in.htb"}},
+		{"ssh -o proxyjump=none in.htb", []string{"in.htb"}},
+		{"ssh -o ProxyCommand='nc evil.com 22' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand nc %h %p' in.htb", []string{"in.htb"}},
+		{"ssh -o HostName=%h.evil.com in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand nc %h.evil.com %p' in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand=ssh -W %h:%p jump.evil.com' in.htb", []string{"jump.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand exec ncat --proxy proxy.example.net:3128 %h %p' in.htb", []string{"proxy.example.net", "in.htb"}},
+		{"ssh -o PermitLocalCommand=yes -o 'LocalCommand nmap evil.com' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o RemoteCommand='nmap internal.lan' in.htb", []string{"in.htb"}},
+		{"ssh -o ServerAliveInterval=30 -o User=root in.htb", []string{"in.htb"}},
+		{"ssh -P tag x.com", []string{"x.com"}},
+		{"ssh -vP tag x.com", []string{"x.com"}},
+		{"ssh -Ptag x.com", []string{"x.com"}},
+		{"ssh -B eth0 -b 10.0.0.9 -c aes128-ctr -D 1080 -E log -e none -F cfg -I lib.so -L 8080:127.0.0.1:80 -l root -m hmac-sha2-256 -O check -R 9000:127.0.0.1:22 -S ctl -w 0:1 x.com", []string{"10.0.0.9", "127.0.0.1", "x.com"}},
 	} {
-		if got := CommandTargets(c.cmd, ws); !slices.Equal(got, c.want) {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestScriptArgs(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"perl -I/home/x s.pl", []string{"s.pl"}},
+		{"perl -I /home/x s.pl", []string{"s.pl"}},
+		{"perl -Mstrict -w s.pl", []string{"s.pl"}},
+		{"perl -CSDE s.pl", []string{"s.pl"}},
+		{"perl -i.bak s.pl", []string{"s.pl"}},
+		{"perl -e 'print 1' s.pl", nil},
+		{"perl -lne 'print' s.pl", nil},
+		{"perl -I/lib -E 'say 1'", nil},
+		{"python3 -W ignore x.py", []string{"x.py"}},
+		{"python3 -Wignore x.py", []string{"x.py"}},
+		{"python3 -Werror::DeprecationWarning x.py", []string{"x.py"}},
+		{"python3 -Xfrozen_modules=off x.py", []string{"x.py"}},
+		{"python3 -u -X importtime x.py", []string{"x.py"}},
+		{"python3 -c 'import x' x.py", nil},
+		{"python3 -uc 'import x'", nil},
+		{"python3 -m http.server", nil},
+		{"ruby -I lib x.rb", []string{"x.rb"}},
+		{"ruby -Ilib -rjson x.rb", []string{"json", "x.rb"}},
+		{"ruby -W:no-deprecated x.rb", []string{"x.rb"}},
+		{"ruby -Ke x.rb", []string{"x.rb"}},
+		{"ruby -e 'puts 1'", nil},
+		{"node --require ./a x.js", []string{"./a", "x.js"}},
+		{"node --require=./a x.js", []string{"./a", "x.js"}},
+		{"node -r ./a x.js", []string{"./a", "x.js"}},
+		{"node -e 'x()'", nil},
+		{"node --eval='x()' x.js", nil},
+		{"node -pe 1", nil},
+		{"bash -c 'echo hi' x.sh", nil},
+		{"bash -xc 'echo hi'", nil},
+		{"bash -euo pipefail x.sh", []string{"x.sh"}},
+		{"bash +o history x.sh", []string{"x.sh"}},
+		{"bash -x x.sh", []string{"x.sh"}},
+		{"bash - x.sh", []string{"x.sh"}},
+		{"php -ddisplay_errors=1 x.php", []string{"x.php"}},
+		{"php -r 'echo 1;'", nil},
+		{"source ./env.sh", []string{"./env.sh"}},
+		{"./run.sh -x", []string{"./run.sh"}},
+		{"cat x.sh", nil},
+		{"bash --rcfile decoy.sh real.sh", []string{"decoy.sh", "real.sh"}},
+		{"bash --init-file=decoy.sh real.sh", []string{"decoy.sh", "real.sh"}},
+		{"bash --norc --noprofile real.sh", []string{"real.sh"}},
+		{"bash --rcfile decoy.sh -c 'echo hi'", []string{"decoy.sh"}},
+		{"node --env-file .env x.js", []string{"x.js"}},
+		{"node --env-file=.env x.js", []string{"x.js"}},
+		{"node --input-type module x.js", []string{"x.js"}},
+		{"node --title t --inspect-port 9300 --max-http-header-size 9000 x.js", []string{"x.js"}},
+		{"node --watch-path src --disable-warning ExperimentalWarning x.js", []string{"x.js"}},
+		{"node --conditions dev -C prod x.js", []string{"x.js"}},
+		{"node --require ./a.js --import ./b.mjs --loader ./c.mjs x.js", []string{"./a.js", "./b.mjs", "./c.mjs", "x.js"}},
+		{"node --experimental-loader=./c.mjs x.js", []string{"./c.mjs", "x.js"}},
+		{"node -r ./a.js -e 'x()'", []string{"./a.js"}},
+		{"node --run build", nil},
+		{"node --inspect x.js", []string{"x.js"}},
+		{"python3 --check-hash-based-pycs always x.py", []string{"x.py"}},
+		{"python3 --check-hash-based-pycs=never x.py", []string{"x.py"}},
+		{"ruby --encoding UTF-8 x.rb", []string{"x.rb"}},
+		{"ruby --external-encoding UTF-8 --internal-encoding=UTF-8 x.rb", []string{"x.rb"}},
+		{"ruby --disable gems --enable frozen-string-literal --parser prism x.rb", []string{"x.rb"}},
+		{"ruby --backtrace-limit 3 --dump insns x.rb", []string{"x.rb"}},
+		{"ruby -r ./pre.rb x.rb", []string{"./pre.rb", "x.rb"}},
+	} {
+		if got := scriptArgs(simpleCommand(shellSegments(c.cmd)[0])); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.cmd, got, c.want)
 		}
 	}
 }
@@ -89,7 +199,7 @@ func TestConfigFileTargetsRelativeToCwd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "kc"), []byte("clusters:\n- cluster:\n    server: https://k8s.example.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := CommandTargets("kubectl --kubeconfig kc get pods", Workspace{Root: dir, Cwd: dir}); !slices.Equal(got, []string{"k8s.example.com"}) {
+	if got := newShellCommand("kubectl --kubeconfig kc get pods", Workspace{Root: dir, Cwd: dir}).targets(); !slices.Equal(got, []string{"k8s.example.com"}) {
 		t.Errorf("got %v", got)
 	}
 }
@@ -107,14 +217,127 @@ func TestCommandWorkspace(t *testing.T) {
 		id, cwd string
 		want    Workspace
 	}{
-		{id, "", Workspace{root, root}},
-		{id, filepath.Join(root, "sub"), Workspace{root, filepath.Join(root, "sub")}},
-		{id, t.TempDir(), Workspace{root, root}},
+		{id, "", Workspace{Root: root, Cwd: root}},
+		{id, filepath.Join(root, "sub"), Workspace{Root: root, Cwd: filepath.Join(root, "sub")}},
+		{id, t.TempDir(), Workspace{Root: root, Cwd: root}},
 		{"../../etc", "", Workspace{}},
 		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", "", Workspace{}},
 	} {
 		if got := r.commandWorkspace(c.id, c.cwd); got != c.want {
 			t.Errorf("%s %q: got %+v, want %+v", c.id, c.cwd, got, c.want)
+		}
+	}
+
+	r.shell = ShellConfig{Enabled: true, Drop: true, UID: 10001, GID: 20001}
+	r.execIDs = &execIDTable{Next: 4, IDs: map[string]int{id: 3}}
+	for _, c := range []struct {
+		id   string
+		want Workspace
+	}{
+		{id, Workspace{Root: root, Cwd: root, Drop: true, UID: 10004, GID: 20004}},
+		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", Workspace{Drop: true}},
+		{"../../etc", Workspace{Drop: true}},
+	} {
+		if got := r.commandWorkspace(c.id, ""); got != c.want {
+			t.Errorf("drop %s: got %+v, want %+v", c.id, got, c.want)
+		}
+	}
+}
+
+func TestReadGateFileWithoutExecutorIDs(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "ssh_config")
+	if err := os.WriteFile(cfg, []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readGateFile(cfg, Workspace{Root: dir, Cwd: dir, Drop: true}, false); ok {
+		t.Error("read a config file with Drop and no executor ids")
+	}
+	if got := newShellCommand("ssh -F "+cfg+" x", Workspace{Drop: true}).targets(); slices.Contains(got, "secret.example.com") {
+		t.Errorf("got %v, want no hosts from the config file", got)
+	}
+}
+
+// TestReadGateFileAsExecutor needs root on Linux, as in the Docker image,
+// since only root can take on another uid.
+func TestReadGateFileAsExecutor(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("needs root on Linux")
+	}
+	const uid, gid = 10007, 20007
+	top := t.TempDir()
+	for _, d := range []string{filepath.Dir(top), top} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name              string
+		dirMode, fileMode os.FileMode
+		dirOwner, fileUID int
+		fileGID           int
+		want              bool
+	}{
+		{"world-readable", 0o755, 0o644, 0, 0, 0, true},
+		{"root-only file", 0o755, 0o600, 0, 0, 0, false},
+		{"root's group", 0o755, 0o640, 0, 0, 0, false},
+		{"untraversable dir", 0o700, 0o644, 0, 0, 0, false},
+		{"executor's own file", 0o755, 0o600, 0, uid, gid, true},
+		{"executor's group", 0o755, 0o640, 0, 0, gid, true},
+		{"executor's own dir", 0o700, 0o644, uid, 0, 0, true},
+		{"owner without read", 0o755, 0o044, 0, uid, gid, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(top, strings.ReplaceAll(c.name, " ", "-"))
+			if err := os.Mkdir(dir, c.dirMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(dir, c.dirOwner, 0); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(dir, "ssh_config")
+			if err := os.WriteFile(cfg, []byte("Host x\n  HostName secret.example.com\n"), c.fileMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(cfg, c.fileUID, c.fileGID); err != nil {
+				t.Fatal(err)
+			}
+			ws := Workspace{Drop: true, UID: uid, GID: gid}
+			if _, ok := readGateFile(cfg, ws, false); ok != c.want {
+				t.Errorf("read: got %v, want %v", ok, c.want)
+			}
+			if got := slices.Contains(newShellCommand("ssh -F "+cfg+" x", ws).targets(), "secret.example.com"); got != c.want {
+				t.Errorf("host from the config file: got %v, want %v", got, c.want)
+			}
+		})
+	}
+	// The server's cwd link must not carry the executor past a directory it
+	// cannot search.
+	inner := filepath.Join(top, "closed", "inner")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(inner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inner, "ssh_config"), []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(inner)
+	if _, ok := readGateFile("/proc/self/cwd/ssh_config", Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+		t.Error("read a file below an unsearchable directory through /proc/self/cwd")
+	}
+	// The server's own reads keep root's credentials.
+	secret := filepath.Join(top, "root-only")
+	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if _, ok := readGateFile(secret, Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+			t.Fatal("the executor read a root-only file")
+		}
+		if _, err := os.ReadFile(secret); err != nil { //nolint:gosec // test file
+			t.Fatalf("the server lost its credentials: %v", err)
 		}
 	}
 }
@@ -157,7 +380,7 @@ func TestConfigFileTargets(t *testing.T) {
 		{"empty config", "AWS_CONFIG_FILE=" + filepath.Join(dir, "empty") + " aws s3 ls", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := CommandTargets(c.cmd, Workspace{})
+			got := newShellCommand(c.cmd, Workspace{}).targets()
 			if !slices.Equal(got, c.want) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
@@ -178,7 +401,7 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 	t.Run("aws credential_process with IP", func(t *testing.T) {
 		data := []byte("[profile prod]\ncredential_process = curl http://169.254.170.2/creds\n")
 		targets := parseAWSConfig(data)
-		// The URL and IPv4 regexes both match the IP; CommandTargets deduplicates.
+		// The URL and IPv4 regexes both match the IP; shellCommand.targets deduplicates.
 		want := []string{"169.254.170.2", "169.254.170.2"}
 		if !slices.Equal(targets, want) {
 			t.Errorf("got %v, want %v", targets, want)
@@ -375,7 +598,7 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dataDir, chatWorkspacesDir, conv.ID, "x.sh"), []byte("dig internal.example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := CommandTargets("bash x.sh", r.commandWorkspace(conv.ID, "")); !slices.Equal(got, []string{"internal.example"}) {
+	if got := newShellCommand("bash x.sh", r.commandWorkspace(conv.ID, "")).targets(); !slices.Equal(got, []string{"internal.example"}) {
 		t.Errorf("targets of a workspace script = %v", got)
 	}
 }
@@ -492,6 +715,76 @@ func TestRunnerHookApprovals(t *testing.T) {
 	}
 }
 
+func TestRunnerHookBoundsScopeChecks(t *testing.T) {
+	dataDir := t.TempDir()
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	store := &mockStore{}
+	a := New(store, nil, 1, 1, WithDataDir(dataDir), WithRunner(r))
+	conv, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(dataDir, chatWorkspacesDir, conv.ID)
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ips := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, " 10.%d.%d.%d", i>>16&255, i>>8&255, i&255)
+		}
+		return b.String()
+	}
+	if err := os.WriteFile(filepath.Join(ws, "big.sh"), []byte("nmap"+ips(20000)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := a.RunnerHookHandler()
+	for _, c := range []struct {
+		cmd    string
+		checks [][]string
+		reason string
+	}{
+		{"nmap 10.0.0.1 10.0.0.1 db.corp; ping -c1 10.0.0.1", [][]string{{"10.0.0.1", "db.corp"}}, "db.corp"},
+		{"nmap" + ips(maxScopeTargets), [][]string{nil}, "10.0.0.63"},
+		{"nmap" + ips(maxScopeTargets+1), nil, "more than 64 distinct targets"},
+		{"nmap" + ips(50000), nil, "more than 64 distinct targets"},
+		{"bash big.sh", nil, "more than 64 distinct targets"},
+	} {
+		store.scopeChecks = nil
+		body, _ := json.Marshal(map[string]any{"conversation": conv.ID, "tool_name": "Bash", "tool_input": map[string]string{"command": c.cmd}})
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(string(body)))
+		req.Header.Set("X-Artex-Runner-Token", r.ScopeToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var d hookDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		name := c.cmd[:min(len(c.cmd), 40)]
+		if d.Decision != "deny" || !strings.Contains(d.Reason, c.reason) {
+			t.Errorf("%q: %+v, want a deny naming %q", name, d, c.reason)
+		}
+		if len(store.scopeChecks) != len(c.checks) {
+			t.Errorf("%q: %d CheckScope calls, want %d", name, len(store.scopeChecks), len(c.checks))
+			continue
+		}
+		for i, want := range c.checks {
+			if want == nil {
+				want = store.scopeChecks[i]
+				if len(want) != maxScopeTargets {
+					t.Errorf("%q: checked %d targets, want %d", name, len(want), maxScopeTargets)
+				}
+			}
+			if !slices.Equal(store.scopeChecks[i], want) {
+				t.Errorf("%q: checked %v, want %v", name, store.scopeChecks[i], want)
+			}
+		}
+	}
+}
+
 func TestRunnerShellProxy(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "env")
@@ -503,25 +796,15 @@ func TestRunnerShellProxy(t *testing.T) {
 	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	ca := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.SetProxy("http://127.0.0.1:8788", ca); err != nil {
+	if err := r.SetProxy([]string{"HTTPS_PROXY=http://127.0.0.1:8788", "SSL_CERT_FILE=/data/bundle.pem"}); err != nil {
 		t.Fatal(err)
 	}
 	script, _ := os.ReadFile(r.shellScript)
 	if !strings.Contains(string(script), "exec-shell --env") || strings.Contains(string(script), "--drop") {
 		t.Errorf("script without the drop = %s", script)
 	}
-	envFile, _ := os.ReadFile(r.shellEnvPath)
-	for _, want := range []string{"HTTPS_PROXY=http://127.0.0.1:8788", "NO_PROXY=localhost,127.0.0.1,::1", "SSL_CERT_FILE=" + filepath.Join(dir, proxyCABundle), "NODE_EXTRA_CA_CERTS=" + filepath.Join(dir, proxyCAFile)} {
-		if !strings.Contains(string(envFile), want+"\n") {
-			t.Errorf("shell env lacks %q:\n%s", want, envFile)
-		}
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, proxyCABundle)); !strings.HasPrefix(string(b), "-----BEGIN CERTIFICATE-----\nproxy") {
-		t.Errorf("bundle does not start with the proxy CA")
+	if envFile, _ := os.ReadFile(r.shellEnvPath); string(envFile) != "HTTPS_PROXY=http://127.0.0.1:8788\nSSL_CERT_FILE=/data/bundle.pem\n" {
+		t.Errorf("shell env = %q", envFile)
 	}
 
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
@@ -555,6 +838,7 @@ func TestExecutedScripts(t *testing.T) {
 	write(filepath.Join(root, "x.sh"), "#!/bin/sh\n# docs: https://docs.example.net/howto\ncurl -s http://evil.example.com/a\nnmap internal.example\nrm -rf /tmp/work\n")
 	write(filepath.Join(root, "scan.py"), "import requests, pickle\nrequests.get('https://api.example.org/v1')\npickle.loads(b'')\n")
 	write(filepath.Join(root, "bin.elf"), "\x7fELF\x00http://elf.example.com/")
+	write(filepath.Join(root, "pre.js"), "fetch('https://pre.example.net/')\n")
 	write(filepath.Join(outside, "y.sh"), "curl http://outside.example.com/\n")
 	if err := os.Symlink(filepath.Join(outside, "y.sh"), filepath.Join(root, "link.sh")); err != nil {
 		t.Fatal(err)
@@ -583,6 +867,12 @@ func TestExecutedScripts(t *testing.T) {
 		{"python3 -u scan.py", ws, []string{"api.example.org"}},
 		{"/usr/bin/python3.12 scan.py", ws, []string{"api.example.org"}},
 		{"python3 -m http.server", ws, nil},
+		{"perl -I/home/x x.sh", ws, sh},
+		{"python3 -Wignore scan.py", ws, []string{"api.example.org"}},
+		{"python3 --check-hash-based-pycs always scan.py", ws, []string{"api.example.org"}},
+		{"bash --rcfile pre.js x.sh", ws, append([]string{"pre.example.net"}, sh...)},
+		{"node --env-file pre.js scan.py", ws, []string{"api.example.org"}},
+		{"node -r ./pre.js -e 1", ws, []string{"pre.example.net"}},
 		{"bash -c 'echo hi' x.sh", ws, nil},
 		{"./bin.elf", ws, nil},
 		{"bash " + filepath.Join(outside, "y.sh"), ws, nil},
@@ -591,22 +881,22 @@ func TestExecutedScripts(t *testing.T) {
 		{"bash x.sh", Workspace{}, nil},
 		{"cat x.sh", ws, nil},
 	} {
-		if got := CommandTargets(c.cmd, c.ws); !slices.Equal(got, c.want) {
+		if got := newShellCommand(c.cmd, c.ws).targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
 		}
 	}
 
-	r := CommandRisk("bash x.sh", ws)
+	r := newShellCommand("bash x.sh", ws).risk()
 	if r.Level != riskHigh || !slices.Contains(r.Reasons, "x.sh: "+shellRiskSignals[0].reason) {
 		t.Errorf("bash x.sh risk = %+v", r)
 	}
-	if r := CommandRisk("python3 scan.py", ws); r.Level != riskMedium || len(r.Reasons) != 1 || !strings.HasPrefix(r.Reasons[0], "scan.py: Python deserialization") {
+	if r := newShellCommand("python3 scan.py", ws).risk(); r.Level != riskMedium || len(r.Reasons) != 1 || !strings.HasPrefix(r.Reasons[0], "scan.py: Python deserialization") {
 		t.Errorf("python3 scan.py risk = %+v", r)
 	}
-	if r := CommandRisk("bash x.sh", Workspace{}); r.Level != riskLow {
+	if r := newShellCommand("bash x.sh", Workspace{}).risk(); r.Level != riskLow {
 		t.Errorf("without a workspace = %+v", r)
 	}
-	if r := CommandRisk("rm -rf build; bash link.sh", ws); r.Level != riskHigh || len(r.Reasons) != 1 {
+	if r := newShellCommand("rm -rf build; bash link.sh", ws).risk(); r.Level != riskHigh || len(r.Reasons) != 1 {
 		t.Errorf("command risk kept = %+v", r)
 	}
 }
