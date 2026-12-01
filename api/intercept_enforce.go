@@ -106,6 +106,10 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil},
+	{"nuclei exposing environment variables to templates (-env-vars)", 20,
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil},
+	{"nuclei allowing templates to read local files (-allow-local-file-access)", 20,
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.
@@ -293,23 +297,26 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 		}
 	}
 	if call.ToolName == "Bash" {
-		cmd := call.command()
-		ws := runner.commandWorkspace(call.Conversation, call.Cwd)
+		sc := newShellCommand(call.command(), runner.commandWorkspace(call.Conversation, call.Cwd))
+		targets := sc.targets()
+		if len(targets) > maxScopeTargets {
+			return deny(fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets)), nil
+		}
+		checks, err := a.store.CheckScope(ctx, a.taskID, targets)
+		if err != nil {
+			return hookDecision{}, err
+		}
 		var denied []string
-		for _, t := range CommandTargets(cmd, ws) {
-			ok, reason, _, err := a.store.IsInScope(ctx, a.taskID, t)
-			if err != nil {
-				return hookDecision{}, err
-			}
-			if !ok {
-				denied = append(denied, fmt.Sprintf("%s (%s)", t, reason))
+		for i, c := range checks {
+			if !c.InScope {
+				denied = append(denied, fmt.Sprintf("%s (%s)", targets[i], c.Reason))
 			}
 		}
 		if len(denied) > 0 {
 			return deny("Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
 				". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval."), nil
 		}
-		rr := CommandRisk(cmd, ws)
+		rr := sc.risk()
 		risk = &rr
 	}
 	interceptMu.Lock()
