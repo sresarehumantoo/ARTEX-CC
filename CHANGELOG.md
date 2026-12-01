@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- Every `traffic_clear` call now emits an `audit.tamper` event to the agent audit stream (#369), carrying the host pattern, the deleted and kept counts and the caller's verified identity. The event is emitted even when the deletion fails, with the error attached, and the tool description says so.
+
 ## [0.10.1] - 2026-12-01
 
 ### Fixed
