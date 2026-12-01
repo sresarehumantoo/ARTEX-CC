@@ -270,11 +270,13 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 
 			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
 			cmd.Env = ExecEnv(os.Environ(), ec.Env)
-			if wd, err := os.Getwd(); err == nil {
-				cmd.Env = append(cmd.Env, "HOME="+wd)
-			}
 			if ec.Drop {
+				if wd, err := os.Getwd(); err == nil {
+					cmd.Env = append(cmd.Env, "HOME="+wd)
+				}
 				setCredential(cmd, ec.UID, ec.GID)
+			} else if home, ok := os.LookupEnv("HOME"); ok {
+				cmd.Env = append(cmd.Env, "HOME="+home)
 			}
 			output, execErr := cmd.CombinedOutput()
 

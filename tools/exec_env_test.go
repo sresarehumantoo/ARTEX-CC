@@ -56,6 +56,7 @@ func TestCaptureCommandOutputEnv(t *testing.T) {
 	for k, v := range secrets {
 		t.Setenv(k, v)
 	}
+	t.Setenv("HOME", "/home/operator")
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true, inScope: true}
 	reg := NewRegistry()
@@ -88,7 +89,7 @@ func TestCaptureCommandOutputEnv(t *testing.T) {
 			t.Errorf("the command saw %s", k)
 		}
 	}
-	for _, want := range append(proxy, "PYTHONSAFEPATH=1") {
+	for _, want := range append(proxy, "PYTHONSAFEPATH=1", "HOME=/home/operator") {
 		if !strings.Contains(out, want+"\n") {
 			t.Errorf("the command lacks %q:\n%s", want, out)
 		}
