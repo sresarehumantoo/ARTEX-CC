@@ -69,7 +69,7 @@ func TestCommandTargetsBareHosts(t *testing.T) {
 		{"nmap -oN scan.xml -iL hosts.txt 10.0.0.1", []string{"10.0.0.1"}},
 		{"nmap -oN out.sh -oX scan.io 10.0.0.2", []string{"10.0.0.2"}},
 		{"nmap --script http-title.nse --script-args x.y=1 10.0.0.3", []string{"10.0.0.3"}},
-		{"ping notes.io", nil},
+		{"ping notes.io", []string{"notes.io"}},
 		{"cat out.txt example.com > list.txt", nil},
 		{"echo nmap example.com", nil},
 		{"python3 run.py example.com", nil},

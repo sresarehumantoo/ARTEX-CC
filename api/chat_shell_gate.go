@@ -229,7 +229,7 @@ var hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+
 
 // hostWordTargets calls add for the bare host names the network tools in
 // cmd are given as arguments.
-func hostWordTargets(cmd string, ws Workspace, add func(string)) {
+func hostWordTargets(cmd string, add func(string)) {
 	for _, seg := range shellSegments(cmd) {
 		prog, args := simpleCommand(seg)
 		tool, ok := hostTools[filepath.Base(prog)]
@@ -248,7 +248,7 @@ func hostWordTargets(cmd string, ws Workspace, add func(string)) {
 					}
 					if hasVal {
 						for _, h := range strings.Split(val, ",") {
-							hostWord(h, ws, add)
+							hostWord(h, add)
 						}
 					}
 				case !hasVal && slices.Contains(tool.valueFlags, flag):
@@ -259,7 +259,7 @@ func hostWordTargets(cmd string, ws Workspace, add func(string)) {
 			if !tool.positional || strings.HasPrefix(a, "+") {
 				continue
 			}
-			hostWord(strings.TrimPrefix(a, "@"), ws, add)
+			hostWord(strings.TrimPrefix(a, "@"), add)
 			if tool.firstOnly {
 				break
 			}
@@ -268,9 +268,8 @@ func hostWordTargets(cmd string, ws Workspace, add func(string)) {
 }
 
 // hostWord adds w, minus a user@ prefix and a :port suffix, when it is an IP
-// address or a name that ends in a public suffix or a lab TLD and is not a
-// file in the workspace.
-func hostWord(w string, ws Workspace, add func(string)) {
+// address or a name that ends in a public suffix or a lab TLD.
+func hostWord(w string, add func(string)) {
 	if strings.Contains(w, "://") {
 		return
 	}
@@ -294,9 +293,6 @@ func hostWord(w string, ws Workspace, add func(string)) {
 	}
 	suffix, icann := publicsuffix.PublicSuffix(h)
 	if !icann && !strings.Contains(suffix, ".") && !slices.Contains(labTLDs, h[strings.LastIndexByte(h, '.')+1:]) {
-		return
-	}
-	if _, err := os.Lstat(ws.path(w)); err == nil {
 		return
 	}
 	add(h)

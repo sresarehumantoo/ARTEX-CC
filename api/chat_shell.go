@@ -552,13 +552,13 @@ func CommandTargets(cmd string, ws Workspace) []string {
 		out = append(out, t)
 	}
 	extractTargets(cmd, add)
-	hostWordTargets(cmd, ws, add)
+	hostWordTargets(cmd, add)
 	for _, t := range configFileTargets(cmd, ws) {
 		add(t)
 	}
 	for _, s := range executedScripts(cmd, ws) {
 		extractTargets(s.text, add)
-		hostWordTargets(s.text, ws, add)
+		hostWordTargets(s.text, add)
 	}
 	return out
 }
