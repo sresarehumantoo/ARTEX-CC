@@ -532,10 +532,11 @@ var (
 // CommandTargets lists the network targets a shell command names: the host
 // of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
 // ranges (10.0.0.1-50), the host of host:port, and the bare host names given
-// to network tools such as nmap, dig and ssh. A bare word elsewhere is not
-// read as a target, since a file name such as x.py is a valid one. This
-// sees only what the command declares; a program can still connect to a
-// host it was not given.
+// to network tools such as nmap, dig and ssh, in the command and in the
+// workspace scripts it runs. A bare word elsewhere is not read as a target,
+// since a file name such as x.py is a valid one. This sees only what the
+// command and its scripts declare; a program can still connect to a host it
+// was not given.
 func CommandTargets(cmd string, ws Workspace) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -554,6 +555,10 @@ func CommandTargets(cmd string, ws Workspace) []string {
 	hostWordTargets(cmd, ws, add)
 	for _, t := range configFileTargets(cmd, ws) {
 		add(t)
+	}
+	for _, s := range executedScripts(cmd, ws) {
+		extractTargets(s.text, add)
+		hostWordTargets(s.text, ws, add)
 	}
 	return out
 }
@@ -624,8 +629,6 @@ func lastAddr(p netip.Prefix) netip.Addr {
 	return netip.AddrFrom4(b)
 }
 
-var readFile func(string) ([]byte, error) = os.ReadFile
-
 const maxConfigFileSize = 1 << 20
 
 const cfgPathVal = `(?:'([^']*)'|"([^"]*)"|(\S+))`
@@ -678,12 +681,8 @@ func configFileTargets(cmd string, ws Workspace) []string {
 				continue
 			}
 			seen[path] = true
-			fi, err := os.Lstat(path)
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConfigFileSize {
-				continue
-			}
-			data, err := readFile(path)
-			if err != nil || len(data) > maxConfigFileSize {
+			data, ok := readGateFile(path, "")
+			if !ok {
 				continue
 			}
 			targets = append(targets, p.parse(data)...)

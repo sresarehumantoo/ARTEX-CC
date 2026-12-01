@@ -1,12 +1,15 @@
 package api
 
 import (
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/google/uuid"
 	"golang.org/x/net/publicsuffix"
@@ -126,7 +129,7 @@ var (
 	wrapperValues   = []string{"-u", "-g", "-n", "-f", "-s", "-k", "-C", "-h", "-p", "-U", "-D"}
 )
 
-// simpleCommand is the program a segment runs, as a base name, and its
+// simpleCommand is the program a segment runs, as written, and its
 // arguments, past variable assignments, redirections and wrappers such as
 // sudo, env and timeout.
 func simpleCommand(words []string) (string, []string) {
@@ -148,9 +151,10 @@ func simpleCommand(words []string) (string, []string) {
 		if len(ws) == 0 {
 			return "", nil
 		}
-		name := filepath.Base(ws[0])
+		prog := ws[0]
+		name := filepath.Base(prog)
 		if !slices.Contains(commandWrappers, name) {
-			return name, ws[1:]
+			return prog, ws[1:]
 		}
 		ws = ws[1:]
 	opts:
@@ -226,8 +230,8 @@ var hostName = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+
 // cmd are given as arguments.
 func hostWordTargets(cmd string, ws Workspace, add func(string)) {
 	for _, seg := range shellSegments(cmd) {
-		name, args := simpleCommand(seg)
-		tool, ok := hostTools[name]
+		prog, args := simpleCommand(seg)
+		tool, ok := hostTools[filepath.Base(prog)]
 		if !ok {
 			continue
 		}
@@ -295,4 +299,175 @@ func hostWord(w string, ws Workspace, add func(string)) {
 		return
 	}
 	add(h)
+}
+
+// readGateFile reads a regular file of at most maxConfigFileSize for the
+// gate, which runs as the server's user: never a device, FIFO or symlink,
+// and with root set, only a file below root, checked again on the opened
+// file so a path swapped after the check is not read.
+func readGateFile(path, root string) ([]byte, bool) {
+	if root != "" {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil || !within(real, root) {
+			return nil, false
+		}
+		path = real
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConfigFileSize {
+		return nil, false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // checked above, and again on the open file
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !os.SameFile(fi, st) {
+		return nil, false
+	}
+	if root != "" {
+		if p, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(int(f.Fd()))); err == nil && !within(p, root) {
+			return nil, false
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileSize+1))
+	if err != nil || len(data) > maxConfigFileSize {
+		return nil, false
+	}
+	return data, true
+}
+
+// interpreter describes how a script interpreter takes its script: a short
+// option with a letter in inline, or a long option in inlineLong, means the
+// code is on the command line or a module runs, so no script file follows;
+// valueFlags take a value that is not the script.
+type interpreter struct {
+	inline     string
+	inlineLong []string
+	valueFlags []string
+}
+
+var (
+	shellInterpreter  = interpreter{inline: "c", valueFlags: []string{"-o", "-O", "+o", "+O"}}
+	pythonInterpreter = interpreter{inline: "cm", valueFlags: []string{"-W", "-X", "-Q"}}
+	nodeInterpreter   = interpreter{inline: "ep", inlineLong: []string{"--eval", "--print"}, valueFlags: []string{"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}}
+	pythonName        = regexp.MustCompile(`^(python|pypy)[0-9.]*$`)
+)
+
+var interpreters = map[string]interpreter{
+	"bash":   shellInterpreter,
+	"sh":     shellInterpreter,
+	"zsh":    shellInterpreter,
+	"dash":   shellInterpreter,
+	"ksh":    shellInterpreter,
+	"ash":    shellInterpreter,
+	"source": {},
+	".":      {},
+	"perl":   {inline: "eE", valueFlags: []string{"-I", "-M", "-m"}},
+	"ruby":   {inline: "e", valueFlags: []string{"-I", "-r", "-C", "-E"}},
+	"node":   nodeInterpreter,
+	"nodejs": nodeInterpreter,
+	"php":    {inline: "rR", valueFlags: []string{"-c", "-d", "-z"}},
+}
+
+// maxGateScripts bounds how many scripts one command's check reads.
+const maxGateScripts = 8
+
+type gateScript struct {
+	name string
+	text string
+}
+
+// executedScripts reads the scripts cmd runs, by path (./x.sh, tools/scan)
+// or through an interpreter (bash x.sh, python3 x.py, source env.sh), with
+// comment lines left out. Only text files below the workspace's Root are
+// read.
+func executedScripts(cmd string, ws Workspace) []gateScript {
+	if ws.Root == "" {
+		return nil
+	}
+	var out []gateScript
+	seen := map[string]bool{}
+	for _, seg := range shellSegments(cmd) {
+		if len(out) == maxGateScripts {
+			break
+		}
+		script := scriptArg(simpleCommand(seg))
+		if script == "" {
+			continue
+		}
+		path := ws.path(script)
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		data, ok := readGateFile(path, ws.Root)
+		if !ok || slices.Contains(data, 0) {
+			continue
+		}
+		out = append(out, gateScript{name: script, text: scriptText(data)})
+	}
+	return out
+}
+
+// scriptArg is the script file that prog, run with args, executes, or empty.
+func scriptArg(prog string, args []string) string {
+	name := filepath.Base(prog)
+	in, ok := interpreters[name]
+	if !ok && pythonName.MatchString(name) {
+		in, ok = pythonInterpreter, true
+	}
+	if !ok {
+		if strings.Contains(prog, "/") {
+			return prog
+		}
+		return ""
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case slices.Contains(in.inlineLong, a),
+			in.inline != "" && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], in.inline):
+			return ""
+		case slices.Contains(in.valueFlags, a):
+			i++
+		case strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+"):
+		default:
+			return a
+		}
+	}
+	return ""
+}
+
+func scriptText(data []byte) string {
+	var b strings.Builder
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if t := strings.TrimSpace(line); strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
+			continue
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// CommandRisk scores cmd with ShellRisk, and the workspace scripts it runs
+// too, keeping the highest score and naming each script's reasons after it.
+func CommandRisk(cmd string, ws Workspace) RiskReport {
+	r := ShellRisk(cmd)
+	for _, s := range executedScripts(cmd, ws) {
+		sr := ShellRisk(s.text)
+		if sr.Score > r.Score {
+			r.Score, r.Level = sr.Score, sr.Level
+		}
+		for _, reason := range sr.Reasons {
+			r.Reasons = append(r.Reasons, s.name+": "+reason)
+		}
+	}
+	return r
 }

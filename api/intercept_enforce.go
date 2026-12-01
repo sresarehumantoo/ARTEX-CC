@@ -305,7 +305,7 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny("Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
 				". Only targets in the approved engagement scope may be named; ask the operator to approve them on the Scope tab, or add them with add_task_scope and wait for approval."), nil
 		}
-		rr := ShellRisk(cmd)
+		rr := CommandRisk(cmd, ws)
 		risk = &rr
 	}
 	interceptMu.Lock()
