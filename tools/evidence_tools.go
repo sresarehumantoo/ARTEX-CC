@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -21,6 +22,9 @@ type ExecConfig struct {
 	// cleared, instead of the server's own user.
 	Drop     bool
 	UID, GID int
+	// Env is added to the allowlisted environment the command gets, such
+	// as the recording proxy's variables from ProxyEnv.
+	Env []string
 }
 
 // RiskScorer scores a shell command's danger level. The tools package
@@ -265,6 +269,10 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			defer cancel()
 
 			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
+			cmd.Env = ExecEnv(os.Environ(), ec.Env)
+			if wd, err := os.Getwd(); err == nil {
+				cmd.Env = append(cmd.Env, "HOME="+wd)
+			}
 			if ec.Drop {
 				setCredential(cmd, ec.UID, ec.GID)
 			}
