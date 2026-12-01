@@ -24,13 +24,13 @@ func TestResolveEgress(t *testing.T) {
 }
 
 func TestEgressUnavailable(t *testing.T) {
-	if r := EgressUnavailable(ShellConfig{Enabled: true}, true); !strings.Contains(r, "executor uids") {
+	if r := EgressUnavailable(false, true); !strings.Contains(r, "executor uids") {
 		t.Errorf("no drop: %q", r)
 	}
-	if r := EgressUnavailable(ShellConfig{Enabled: true, Drop: true}, false); !strings.Contains(r, "--proxy") {
+	if r := EgressUnavailable(true, false); !strings.Contains(r, "--proxy") {
 		t.Errorf("no proxy: %q", r)
 	}
-	if r := EgressUnavailable(ShellConfig{Enabled: true, Drop: true}, true); r != "" {
+	if r := EgressUnavailable(true, true); r != "" {
 		t.Errorf("available: %q", r)
 	}
 }
@@ -126,7 +126,7 @@ func TestNameservers(t *testing.T) {
 func TestExecFirewall(t *testing.T) {
 	var calls []string
 	failing := map[string]bool{}
-	fw := NewExecFirewall(ShellConfig{UID: 10001}, nil)
+	fw := NewExecFirewall(10001, nil)
 	fw.run = func(stdin string, args ...string) error {
 		c := strings.Join(args, " ")
 		if stdin != "" {
@@ -165,7 +165,7 @@ func TestExecFirewall(t *testing.T) {
 
 	calls = nil
 	failing["ip6tables -I"] = true
-	fw2 := NewExecFirewall(ShellConfig{UID: 10001}, nil)
+	fw2 := NewExecFirewall(10001, nil)
 	fw2.run = fw.run
 	if err := fw2.Install(nil); err == nil {
 		t.Fatal("a failed IPv6 jump did not fail the install")

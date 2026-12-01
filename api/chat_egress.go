@@ -38,10 +38,10 @@ func ResolveEgress(getenv func(string) string) (string, error) {
 // It tells executors apart from the server only by uid, so it needs the
 // privilege drop, and it leaves them the recording proxy as their way out,
 // so it needs the proxy.
-func EgressUnavailable(cfg ShellConfig, proxy bool) string {
+func EgressUnavailable(drop, proxy bool) string {
 	switch {
-	case !cfg.Drop:
-		return "chat agents' commands do not run as executor uids (needs serve as root on Linux)"
+	case !drop:
+		return "commands do not run as executor uids (needs serve as root on Linux)"
 	case !proxy:
 		return "the recording proxy is off (needs --proxy)"
 	}
@@ -60,10 +60,10 @@ type ExecFirewall struct {
 	applied        string
 }
 
-func NewExecFirewall(cfg ShellConfig, nameservers []netip.Addr) *ExecFirewall {
+func NewExecFirewall(baseUID int, nameservers []netip.Addr) *ExecFirewall {
 	return &ExecFirewall{
-		uidFrom:     cfg.UID,
-		uidTo:       cfg.UID + execIDRange - 1,
+		uidFrom:     baseUID,
+		uidTo:       baseUID + execIDRange - 1,
 		nameservers: nameservers,
 		run:         runIPTables,
 	}
