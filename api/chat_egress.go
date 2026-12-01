@@ -204,11 +204,11 @@ func ResolveEgressPin(getenv func(string) string) (bool, error) {
 // refused as too broad, or a name that does not resolve, adds nothing.
 //
 // Whoever runs a name's DNS, often the target, can point it anywhere, so a
-// domain rule is pinned to the addresses its first successful resolution
-// returned. A later address outside the pin and the IP rules is reported
-// once to alert and, while pinning is on, left to the proxy. Pins live in
-// memory: removing a rule drops its pin, and a restart pins every rule
-// afresh. It is not safe for concurrent use.
+// domain rule's name is pinned to the addresses its first successful
+// resolution returned, shared by every rule naming it. A later address
+// outside the pin and the IP rules is reported once to alert and, while
+// pinning is on, left to the proxy. Pins live in memory: removing the last
+// rule naming a name drops its pin, and a restart pins every rule afresh. It is not safe for concurrent use.
 type ScopeEgress struct {
 	pin   bool
 	alert func(DNSMove)
@@ -252,8 +252,6 @@ type domainResolution struct {
 	addrs             []netip.Addr
 }
 
-func (d domainResolution) key() string { return d.kind + " " + d.value }
-
 func hostPrefix(a netip.Addr) netip.Prefix {
 	a = a.Unmap().WithZone("")
 	return netip.PrefixFrom(a, a.BitLen())
@@ -279,16 +277,16 @@ func scopeTargets(ctx context.Context, rules []tools.ScopeRule, lookup func(cont
 				ipScope = append(ipScope, hostPrefix(a))
 			}
 		case "root_domain", "subdomain", "domain":
-			name := strings.TrimSuffix(strings.TrimPrefix(v, "*."), ".")
+			name := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(v, "*."), "."))
 			if a, err := netip.ParseAddr(name); err == nil {
 				ipScope = append(ipScope, hostPrefix(a))
 				continue
 			}
 			d := domainResolution{kind: r.Kind, value: v, name: name}
-			if seen[d.key()] {
+			if seen[name] {
 				continue
 			}
-			seen[d.key()] = true
+			seen[name] = true
 			if addrs, err := lookup(ctx, name); err == nil {
 				for _, a := range addrs {
 					if a = a.Unmap().WithZone(""); a.IsValid() && !a.IsUnspecified() {
@@ -302,12 +300,16 @@ func scopeTargets(ctx context.Context, rules []tools.ScopeRule, lookup func(cont
 	return ipScope, domains
 }
 
+// maxDNSMoveReports bounds the alerts, and the memory, one name whose DNS
+// returns fresh addresses on every refresh can cause.
+const maxDNSMoveReports = 32
+
 // pinDomains decides what executors may reach directly from the IP rules'
 // prefixes and this refresh's domain resolutions, and returns the pins to
-// keep and the addresses to report. A rule's first resolution with
-// addresses becomes its pin, a failed lookup keeps it, and a rule no longer
+// keep and the addresses to report. A name's first resolution with
+// addresses becomes its pin, a failed lookup keeps it, and a name no longer
 // listed loses it. An address in neither the pin nor ipScope is reported
-// once per pin and allowed only when pin is false.
+// once, up to maxDNSMoveReports per pin, and allowed only when pin is false.
 func pinDomains(pins map[string]domainPin, ipScope []netip.Prefix, domains []domainResolution, pin bool) ([]netip.Prefix, map[string]domainPin, []DNSMove) {
 	seen := map[netip.Prefix]bool{}
 	var allow []netip.Prefix
@@ -328,7 +330,7 @@ func pinDomains(pins map[string]domainPin, ipScope []netip.Prefix, domains []dom
 	next := map[string]domainPin{}
 	var moved []DNSMove
 	for _, d := range domains {
-		old, pinned := pins[d.key()]
+		old, pinned := pins[d.name]
 		if !pinned {
 			for _, a := range d.addrs {
 				add(hostPrefix(a))
@@ -336,7 +338,7 @@ func pinDomains(pins map[string]domainPin, ipScope []netip.Prefix, domains []dom
 			if len(d.addrs) > 0 {
 				addrs := slices.Clone(d.addrs)
 				slices.SortFunc(addrs, netip.Addr.Compare)
-				next[d.key()] = domainPin{addrs: slices.Compact(addrs)}
+				next[d.name] = domainPin{addrs: slices.Compact(addrs)}
 			}
 			continue
 		}
@@ -349,7 +351,7 @@ func pinDomains(pins map[string]domainPin, ipScope []netip.Prefix, domains []dom
 			case !pin:
 				add(hostPrefix(a))
 			}
-			if cur.reported[a] {
+			if cur.reported[a] || len(cur.reported) >= maxDNSMoveReports {
 				continue
 			}
 			if cur.reported == nil {
@@ -358,7 +360,7 @@ func pinDomains(pins map[string]domainPin, ipScope []netip.Prefix, domains []dom
 			cur.reported[a] = true
 			moved = append(moved, DNSMove{Kind: d.kind, Value: d.value, Name: d.name, Pinned: old.addrs, Addr: a, Allowed: !pin})
 		}
-		next[d.key()] = cur
+		next[d.name] = cur
 	}
 	slices.SortFunc(allow, func(a, b netip.Prefix) int {
 		if c := a.Addr().Compare(b.Addr()); c != 0 {
@@ -396,8 +398,8 @@ func EgressMoveAlert(auditor tools.AuditEmitter) func(DNSMove) {
 			"security_rule.description":     "In-scope domain resolved outside its pinned addresses and the IP scope",
 			"security_rule.category":        "scope",
 			"artex.alert.severity":          "warning",
-			"artex.scope.rule_kind":         m.Kind,
-			"artex.scope.rule":              m.Value,
+			"artex.scope_rule_kind":         m.Kind,
+			"artex.scope_rule":              m.Value,
 			"server.address":                m.Name,
 			"artex.egress.address":          m.Addr.String(),
 			"artex.egress.pinned_addresses": pinned,

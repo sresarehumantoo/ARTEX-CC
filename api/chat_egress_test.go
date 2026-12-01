@@ -295,7 +295,7 @@ func TestScopeEgressAlertsOnMove(t *testing.T) {
 	for k, want := range map[string]any{
 		"security_rule.name":   "egress.scope_dns_moved",
 		"artex.alert.severity": "warning",
-		"artex.scope.rule":     "target.test",
+		"artex.scope_rule":     "target.test",
 		"server.address":       "target.test",
 		"artex.egress.address": "203.0.113.66",
 		"artex.egress.action":  "proxy_only",
@@ -309,6 +309,43 @@ func TestScopeEgressAlertsOnMove(t *testing.T) {
 	}
 	if !strings.Contains(ev.Body, "recording proxy") {
 		t.Errorf("body %q", ev.Body)
+	}
+}
+
+func TestScopeEgressPinsByName(t *testing.T) {
+	addr := "198.51.100.1"
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(addr)}, nil
+	}
+	fa := &fakeAuditor{}
+	s := NewScopeEgress(true, EgressMoveAlert(fa))
+	s.Allow(context.Background(), []tools.ScopeRule{{Kind: "domain", Value: "a.test"}}, lookup)
+	addr = "203.0.113.66"
+	rules := []tools.ScopeRule{{Kind: "domain", Value: "a.test"}, {Kind: "root_domain", Value: "*.A.test."}}
+	for range 2 {
+		if got := s.Allow(context.Background(), rules, lookup); len(got) != 0 {
+			t.Fatalf("a rule added after the move allowed it: %v", got)
+		}
+	}
+	if len(fa.events) != 1 {
+		t.Errorf("got %d alerts, want 1", len(fa.events))
+	}
+}
+
+func TestScopeEgressBoundsMoveReports(t *testing.T) {
+	n := 0
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		n++
+		return []netip.Addr{netip.AddrFrom4([4]byte{203, 0, byte(n >> 8), byte(n)})}, nil
+	}
+	var moves int
+	s := NewScopeEgress(true, func(DNSMove) { moves++ })
+	rules := []tools.ScopeRule{{Kind: "domain", Value: "a.test"}}
+	for range maxDNSMoveReports * 3 {
+		s.Allow(context.Background(), rules, lookup)
+	}
+	if moves != maxDNSMoveReports || len(s.pins["a.test"].reported) != maxDNSMoveReports {
+		t.Errorf("got %d moves and %d reported, want %d", moves, len(s.pins["a.test"].reported), maxDNSMoveReports)
 	}
 }
 
