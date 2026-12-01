@@ -103,9 +103,9 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\bpip3?\s+install\b[^;&|]*--(index-url|extra-index-url)\b`),
 		regexp.MustCompile(`--(index-url|extra-index-url)\s*[= ]?\s*['"]?https?://(pypi\.org|files\.pythonhosted\.org)`)},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(\s|$)`), nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil},
 }
 
 // ShellRisk scores a shell command against shellRiskSignals.
