@@ -410,7 +410,8 @@ func (s *hostScan) command(cmd string) {
 	}
 }
 
-// dest calls add for an ssh destination, as hostWord does, and keeps its
+// dest calls add for an ssh destination or HostName, which ssh
+// canonicalizes too, as hostWord does, and keeps its
 // name, minus a user@ prefix and a :port suffix, for canonicalHosts: up to
 // one more than maxScopeTargets distinct names, since that many with a
 // valid CanonicalDomains entry already name more targets than the gate
@@ -535,7 +536,7 @@ func (s *hostScan) sshOption(opt string, depth int) {
 	val := sshToken.ReplaceAllString(raw, "x")
 	switch strings.ToLower(opt[:i]) {
 	case "hostname":
-		hostWord(strings.Trim(val, `"'`), s.add)
+		s.dest(strings.Trim(val, `"'`))
 	case "proxyjump":
 		for _, h := range strings.Split(strings.Trim(val, `"'`), ",") {
 			s.dest(strings.TrimSpace(h))
