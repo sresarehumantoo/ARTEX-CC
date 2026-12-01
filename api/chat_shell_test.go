@@ -77,10 +77,72 @@ func TestCommandTargetsBareHosts(t *testing.T) {
 		{"dig +short version.bind", nil},
 		{"nc -lvnp 4444", nil},
 		{"ssh -o StrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"ssh -vp 2222 user@x.com", []string{"x.com"}},
+		{"ssh -p2222 -vvv user@x.com uptime", []string{"x.com"}},
+		{"ssh -oStrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"ssh -vi id.pem box.htb", []string{"box.htb"}},
+		{"ssh -AJ admin@jump.example.com dc01.corp", []string{"jump.example.com", "dc01.corp"}},
+		{"ssh -Jjump.example.com dc01.corp", []string{"jump.example.com", "dc01.corp"}},
+		{"ping -nc 3 gw.lan", []string{"gw.lan"}},
+		{"ping -c3 gw.lan", []string{"gw.lan"}},
+		{"nc -vnw 2 db.corp 5432", []string{"db.corp"}},
+		{"ncat -xproxy.example.net:3128 app.example.com 80", []string{"proxy.example.net", "app.example.com"}},
+		{"traceroute -nm 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"host -at mx example.org", []string{"example.org"}},
+		{"whois -Hh whois.example.net example.io", []string{"whois.example.net", "example.io"}},
+		{"nmap -sV -Pn -oN scan.txt box.htb", []string{"box.htb"}},
 		{"nuclei -l targets.txt -t cves/", nil},
 	} {
 		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestScriptArg(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want string
+	}{
+		{"perl -I/home/x s.pl", "s.pl"},
+		{"perl -I /home/x s.pl", "s.pl"},
+		{"perl -Mstrict -w s.pl", "s.pl"},
+		{"perl -CSDE s.pl", "s.pl"},
+		{"perl -i.bak s.pl", "s.pl"},
+		{"perl -e 'print 1' s.pl", ""},
+		{"perl -lne 'print' s.pl", ""},
+		{"perl -I/lib -E 'say 1'", ""},
+		{"python3 -W ignore x.py", "x.py"},
+		{"python3 -Wignore x.py", "x.py"},
+		{"python3 -Werror::DeprecationWarning x.py", "x.py"},
+		{"python3 -Xfrozen_modules=off x.py", "x.py"},
+		{"python3 -u -X importtime x.py", "x.py"},
+		{"python3 -c 'import x' x.py", ""},
+		{"python3 -uc 'import x'", ""},
+		{"python3 -m http.server", ""},
+		{"ruby -I lib x.rb", "x.rb"},
+		{"ruby -Ilib -rjson x.rb", "x.rb"},
+		{"ruby -W:no-deprecated x.rb", "x.rb"},
+		{"ruby -Ke x.rb", "x.rb"},
+		{"ruby -e 'puts 1'", ""},
+		{"node --require ./a x.js", "x.js"},
+		{"node --require=./a x.js", "x.js"},
+		{"node -r ./a x.js", "x.js"},
+		{"node -e 'x()'", ""},
+		{"node --eval='x()' x.js", ""},
+		{"node -pe 1", ""},
+		{"bash -c 'echo hi' x.sh", ""},
+		{"bash -xc 'echo hi'", ""},
+		{"bash -euo pipefail x.sh", "x.sh"},
+		{"bash +o history x.sh", "x.sh"},
+		{"bash -x x.sh", "x.sh"},
+		{"bash - x.sh", ""},
+		{"php -ddisplay_errors=1 x.php", "x.php"},
+		{"php -r 'echo 1;'", ""},
+		{"source ./env.sh", "./env.sh"},
+	} {
+		if got := scriptArg(simpleCommand(shellSegments(c.cmd)[0])); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.cmd, got, c.want)
 		}
 	}
 }
@@ -654,6 +716,8 @@ func TestExecutedScripts(t *testing.T) {
 		{"python3 -u scan.py", ws, []string{"api.example.org"}},
 		{"/usr/bin/python3.12 scan.py", ws, []string{"api.example.org"}},
 		{"python3 -m http.server", ws, nil},
+		{"perl -I/home/x x.sh", ws, sh},
+		{"python3 -Wignore scan.py", ws, []string{"api.example.org"}},
 		{"bash -c 'echo hi' x.sh", ws, nil},
 		{"./bin.elf", ws, nil},
 		{"bash " + filepath.Join(outside, "y.sh"), ws, nil},

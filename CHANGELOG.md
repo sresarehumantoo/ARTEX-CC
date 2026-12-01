@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - ShellRisk flags nuclei runs that enable code templates (`-code`, 30 pts) or load templates or workflows from a remote URL (`-turl`, `-wurl`, or a URL passed to `-t`/`-w`; 30 pts).
 
 ### Fixed
+- The chat shell gate now reads combined short options the way the tools do (#507). `ssh -vp 2222 user@x.com` took `2222` as the host and missed `x.com`, and `perl -I/home/x s.pl` looked like inline code because the attached value held an `e`, so the script was not read. `ssh`, `ping`, `traceroute`/`tracepath`/`mtr`, `nc`/`ncat`, `host` and `whois` options now combine getopt style, with a value attached or in the next argument, and an interpreter's attached option values (`-I/lib`, `-Wignore`, `-W:no-deprecated`, `-ddisplay_errors=1`) are no longer read as options, while `perl -e`, `perl -lne`, `python3 -c`, `bash -xc`, `node -e` and `node --eval=` still count as inline code.
 - The chat usage gate treated `list_sessions` as state-changing and denied it before the first usage reading, because the server adds it and `switch_engagement` outside the registry list. The gate now knows both, with `list_sessions` read-only and `switch_engagement` gated; `/api/tools` is unchanged.
 
 ## [0.10.1] - 2026-12-01
