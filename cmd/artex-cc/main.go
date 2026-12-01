@@ -1177,7 +1177,7 @@ func setupExecEgress(ctx context.Context, shell api.ShellConfig, proxy bool, sco
 		return nil, err
 	}
 	if reason := api.EgressUnavailable(shell, proxy); reason != "" {
-		slog.Warn("ARTEX_EXEC_EGRESS is set but chat executors' egress is NOT restricted: "+reason, "mode", mode)
+		slog.Warn("ARTEX_EXEC_EGRESS is set but chat executors' egress is NOT restricted", "mode", mode, "reason", reason)
 		return nil, nil
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
