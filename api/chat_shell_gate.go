@@ -64,17 +64,25 @@ func within(p, root string) bool {
 
 // shellSegments splits cmd into the words of its simple commands. It
 // understands quotes, $'...' escapes, backslashes and the separators ; & |
-// ( ) ` $( and newlines, also where a $( or ` command substitution opens
-// inside double quotes, which is enough to find each command's name and
-// arguments; it expands nothing.
+// ( ) and newlines, which is enough to find each command's name and
+// arguments; it expands nothing. A $( or ` command substitution is a
+// segment of its own, and the command it sits in goes on after it.
 func shellSegments(cmd string) [][]string {
 	var segs [][]string
 	var words []string
-	var cur strings.Builder
+	cur := &strings.Builder{}
 	inWord := false
-	// open holds the double quotes and the substitutions inside them still
-	// open, innermost last: " for a quote, ( for $( and ` for a backtick.
+	// open holds the double quotes, substitutions and subshells in a
+	// substitution still open, innermost last: " for a quote, $ for $(, `
+	// for a backtick and ( for a subshell. outer holds the command each
+	// open substitution sits in.
 	var open []byte
+	type frame struct {
+		words  []string
+		cur    *strings.Builder
+		inWord bool
+	}
+	var outer []frame
 	inner := func() byte {
 		if len(open) == 0 {
 			return 0
@@ -95,6 +103,20 @@ func shellSegments(cmd string) [][]string {
 			words = nil
 		}
 	}
+	openSub := func(c byte) {
+		outer = append(outer, frame{words, cur, inWord})
+		words, inWord = nil, false
+		cur = &strings.Builder{}
+		open = append(open, c)
+	}
+	closeSub := func() {
+		endSeg()
+		f := outer[len(outer)-1]
+		outer = outer[:len(outer)-1]
+		open = open[:len(open)-1]
+		words, inWord = f.words, f.inWord
+		cur = f.cur
+	}
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
 		if inner() == '"' {
@@ -109,12 +131,10 @@ func shellSegments(cmd string) [][]string {
 					inWord = true
 				}
 			case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
-				endSeg()
-				open = append(open, '(')
+				openSub('$')
 				i++
 			case c == '`':
-				endSeg()
-				open = append(open, '`')
+				openSub('`')
 			default:
 				cur.WriteByte(c)
 				inWord = true
@@ -132,16 +152,23 @@ func shellSegments(cmd string) [][]string {
 			i += j + 1
 		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
 			inWord = true
-			i = ansiCString(cmd, i+2, &cur)
+			i = ansiCString(cmd, i+2, cur)
 		case c == '"', c == '$' && i+1 < len(cmd) && cmd[i+1] == '"':
 			inWord = true
 			if c == '$' {
 				i++
 			}
 			open = append(open, '"')
-		case c == ')' && inner() == '(', c == '`' && inner() == '`':
+		case c == ')' && inner() == '$', c == '`' && inner() == '`':
+			closeSub()
+		case c == ')' && inner() == '(':
 			endSeg()
 			open = open[:len(open)-1]
+		case c == '`':
+			openSub('`')
+		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
+			openSub('$')
+			i++
 		case c == '(' && len(open) > 0:
 			endSeg()
 			open = append(open, '(')
@@ -153,18 +180,18 @@ func shellSegments(cmd string) [][]string {
 			}
 		case c == ' ' || c == '\t' || c == '\r':
 			endWord()
-		case strings.IndexByte(";&|()`\n", c) >= 0:
+		case strings.IndexByte(";&|()\n", c) >= 0:
 			endSeg()
-		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '(':
-			endSeg()
-			if len(open) > 0 {
-				open = append(open, '(')
-			}
-			i++
 		default:
 			cur.WriteByte(c)
 			inWord = true
 		}
+	}
+	for len(outer) > 0 {
+		for inner() != '$' && inner() != '`' {
+			open = open[:len(open)-1]
+		}
+		closeSub()
 	}
 	endSeg()
 	return segs
