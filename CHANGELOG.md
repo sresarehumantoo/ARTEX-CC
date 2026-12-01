@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- ShellRisk flags more ways Python runs code while loading data. The deserialization signal saw only `pickle.load(s)`, `joblib.load`, `torch.load` and `shelve.open`, so `dill.loads`, `cloudpickle.loads`, `pickle.Unpickler`, `marshal.loads`, `pandas.read_pickle`, `numpy.load(..., allow_pickle=True)`, `python3 -m pickle` and a renamed import (`import pickle as p`) scored nothing. The YAML signal flagged any `yaml.load` unless `safe_load` or `SafeLoader` appeared anywhere in the command, so `yaml.safe_load(a); yaml.load(b)` passed, `yaml.unsafe_load` and `yaml.full_load` were never flagged, and the safe `BaseLoader` was. It now flags `unsafe_load`, `full_load`, `yaml.load` with no Loader, and any Loader other than `SafeLoader`, `CSafeLoader` and `BaseLoader`, by keyword or position.
+
 ## [0.13.0] - 2026-12-03
 
 ### Security

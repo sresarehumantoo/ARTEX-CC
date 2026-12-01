@@ -522,11 +522,25 @@ func TestShellRiskDeserialization(t *testing.T) {
 		{`python3 -c "import joblib; joblib.load('model.pkl')"`, true},
 		{`python3 -c "torch.load('weights.pt')"`, true},
 		{`python3 -c "import shelve; shelve.open('db')"`, true},
+		{`python3 -c 'import dill; dill.loads(b)'`, true},
+		{`python3 -c 'import cloudpickle; cloudpickle.loads(b)'`, true},
+		{`python3 -c 'pickle.Unpickler(f).load()'`, true},
+		{`python3 -c 'import marshal; marshal.loads(b)'`, true},
+		{`python3 -c 'import pandas as pd; pd.read_pickle("x")'`, true},
+		{`python3 -c 'np.load("x.npy", allow_pickle=True)'`, true},
+		{`python3 -c 'import pickle as p; p.loads(b)'`, true},
+		{`python3 -c 'from pickle import loads; loads(b)'`, true},
+		{`python3 -m pickle x.pkl`, true},
+		{"python3 - <<'EOF'\nimport dill\ndill.load(open('x','rb'))\nEOF", true},
 		{`python3 -c "print('hello')"`, false},
 		{`python3 -c "import json; json.load(open('x'))"`, false},
+		{`python3 -c 'pickle.dumps(x)'`, false},
+		{`python3 -m pickletools x.pkl`, false},
+		{`python3 -c 'np.load("x.npy")'`, false},
+		{`git commit -m pickle-fix`, false},
 	} {
 		reasons := ShellRisk(c.cmd).Reasons
-		got := slices.Contains(reasons, "Python deserialization (pickle, joblib, torch, shelve)")
+		got := slices.Contains(reasons, "Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)")
 		if got != c.want {
 			t.Errorf("%s: deserialization signal = %v, want %v (reasons=%v)", c.cmd, got, c.want, reasons)
 		}
@@ -534,15 +548,25 @@ func TestShellRiskDeserialization(t *testing.T) {
 }
 
 func TestShellRiskUnsafeYAML(t *testing.T) {
-	const reason = "unsafe YAML load (yaml.load without SafeLoader)"
+	const reason = "unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)"
 	for _, c := range []struct {
 		cmd  string
 		want bool
 	}{
 		{`python3 -c "yaml.load(data)"`, true},
 		{`python3 -c "yaml.load(open('x'))"`, true},
+		{`python3 -c "yaml.unsafe_load(data)"`, true},
+		{`python3 -c "yaml.full_load(data)"`, true},
+		{`python3 -c "yaml.load_all(data)"`, true},
+		{`python3 -c "yaml.load(data, Loader=yaml.Loader)"`, true},
+		{`python3 -c "yaml.load(data, Loader=yaml.UnsafeLoader)"`, true},
+		{`python3 -c "yaml.load(data, Loader=yaml.CFullLoader)"`, true},
+		{`python3 -c "yaml.load(data, yaml.Loader)"`, true},
 		{`python3 -c "yaml.safe_load(data)"`, false},
 		{`python3 -c "yaml.load(data, Loader=SafeLoader)"`, false},
+		{`python3 -c "yaml.load(open('x'), Loader=yaml.CSafeLoader)"`, false},
+		{`python3 -c "yaml.load(data, Loader=yaml.BaseLoader)"`, false},
+		{`python3 -c "yaml.safe_load_all(data)"`, false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {

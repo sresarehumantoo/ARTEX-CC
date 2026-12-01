@@ -71,11 +71,13 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil},
 	{"pipes a download into a shell", 30,
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil},
-	{"Python deserialization (pickle, joblib, torch, shelve)", 30,
-		regexp.MustCompile(`\b(pickle\.loads?|joblib\.load|torch\.load|shelve\.open)\b`), nil},
-	{"unsafe YAML load (yaml.load without SafeLoader)", 30,
-		regexp.MustCompile(`\byaml\.load\b`),
-		regexp.MustCompile(`\byaml\.safe_load\b|SafeLoader`)},
+	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
+		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil},
+	// PyYAML's safe loaders are SafeLoader, CSafeLoader and BaseLoader; any
+	// other Loader, unsafe_load, full_load, or a yaml.load with no Loader,
+	// which older PyYAML runs unsafely, is flagged.
+	{"unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", 30,
+		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)?C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^(),]|\([^()]*\))*\)|\byaml\.load(_all)?\s*\([^)]*,\s*(\w+\.)?C?(Unsafe|Full)?Loader\s*\)`), nil},
 	{"eval/exec on file or variable data", 20,
 		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil},
 	{"chmod +x (prepares a file for execution)", 20,
