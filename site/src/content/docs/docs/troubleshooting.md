@@ -85,7 +85,7 @@ Do not change it to `:Z`: that labels the directory private to one container, an
 docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d
 ```
 
-Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict chat executors` instead names another missing requirement, such as `--proxy` or running `serve` as root.
+Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict executors` instead names another missing requirement, such as `--proxy` or running `serve` as root.
 
 ## Agents cannot reach a lab on the Docker host
 
