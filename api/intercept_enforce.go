@@ -339,6 +339,9 @@ func (a *API) changesState(tool string) bool {
 			return !t.ReadOnly
 		}
 	}
+	if readOnly, ok := a.gateTools[name]; ok {
+		return !readOnly
+	}
 	return true
 }
 
