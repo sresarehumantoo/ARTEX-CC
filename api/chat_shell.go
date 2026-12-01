@@ -530,9 +530,10 @@ func newShellCommand(cmd string, ws Workspace) shellCommand {
 
 // targets lists the distinct network targets a shell command names: the
 // host of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
-// ranges (10.0.0.1-50), the host of host:port, and the bare host names given
-// to network tools such as nmap, dig and ssh, in the command and in the
-// workspace scripts it runs. A bare word elsewhere is not read as a target,
+// ranges (10.0.0.1-50), the host of host:port, the bare host names given
+// to network tools such as nmap, dig and ssh, and the hosts in the ssh
+// config files they load, in the command and in the workspace scripts it
+// runs. A bare word elsewhere is not read as a target,
 // since a file name such as x.py is a valid one. This sees only what the
 // command and its scripts declare; a program can still connect to a host it
 // was not given. It stops collecting past maxScopeTargets, so a longer list
@@ -551,14 +552,17 @@ func (c shellCommand) targets() []string {
 		seen[t] = true
 		out = append(out, t)
 	}
+	hosts := hostScan{ws: c.ws, add: add, read: func(path string) ([]byte, bool) {
+		return readGateFile(path, c.ws, false)
+	}}
 	extractTargets(c.cmd, add)
-	hostWordTargets(c.cmd, add)
+	hosts.command(c.cmd)
 	for _, t := range configFileTargets(c.cmd, c.ws) {
 		add(t)
 	}
 	for _, s := range c.scripts {
 		extractTargets(s.text, add)
-		hostWordTargets(s.text, add)
+		hosts.command(s.text)
 	}
 	return out
 }
@@ -639,8 +643,6 @@ var (
 	cfgAWSConfigFlag  = regexp.MustCompile(`\baws\b[^;|&]*--config\s+` + cfgPathVal)
 	cfgKubeconfigEnv  = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])KUBECONFIG=` + cfgPathVal)
 	cfgKubeconfigFlag = regexp.MustCompile(`--kubeconfig(?:=|\s+)` + cfgPathVal)
-	cfgSSHConfigFlag  = regexp.MustCompile(`\bssh\b[^;|&]*\s-F\s*` + cfgPathVal)
-	cfgSSHConfigEnv   = regexp.MustCompile(`(?:^|[\s;|&(` + "`" + `])SSH_CONFIG=` + cfgPathVal)
 )
 
 var (
@@ -648,8 +650,6 @@ var (
 	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*=\s*(.+)`)
 	kubeServerRe  = regexp.MustCompile(`(?i)^\s*server:\s*(\S+)`)
 	kubeCommandRe = regexp.MustCompile(`(?i)^\s*command:\s*(.+)`)
-	sshHostnameRe = regexp.MustCompile(`(?i)^\s*hostname\s+(\S+)`)
-	sshProxyCmdRe = regexp.MustCompile(`(?i)^\s*proxycommand\s+(.+)`)
 )
 
 type cfgFilePattern struct {
@@ -663,8 +663,6 @@ var cfgFilePatterns = []cfgFilePattern{
 	{cfgAWSConfigFlag, parseAWSConfig},
 	{cfgKubeconfigEnv, parseKubeconfig},
 	{cfgKubeconfigFlag, parseKubeconfig},
-	{cfgSSHConfigFlag, parseSSHConfig},
-	{cfgSSHConfigEnv, parseSSHConfig},
 }
 
 // configFileTargets reads config files referenced by cmd, a relative path
@@ -731,21 +729,6 @@ func parseKubeconfig(data []byte) []string {
 			}
 		}
 		if m := kubeCommandRe.FindStringSubmatch(line); m != nil {
-			extractTargets(strings.TrimSpace(m[1]), func(t string) {
-				targets = append(targets, t)
-			})
-		}
-	}
-	return targets
-}
-
-func parseSSHConfig(data []byte) []string {
-	var targets []string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if m := sshHostnameRe.FindStringSubmatch(line); m != nil {
-			targets = append(targets, strings.TrimSpace(m[1]))
-		}
-		if m := sshProxyCmdRe.FindStringSubmatch(line); m != nil {
 			extractTargets(strings.TrimSpace(m[1]), func(t string) {
 				targets = append(targets, t)
 			})

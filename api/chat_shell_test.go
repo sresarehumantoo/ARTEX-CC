@@ -122,6 +122,102 @@ func TestCommandTargetsBareHosts(t *testing.T) {
 	}
 }
 
+func TestSSHConfigTargets(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(name string) string { return filepath.Join(dir, name) }
+	write(at("proxy.conf"), "Host *\n  ProxyCommand nc %h.evil.com %p\n")
+	write(at("jump.conf"), "Host x\n  ProxyJump admin@jump.evil.com:2222,bastion.lan\n")
+	write(at("cmd.conf"), "Host x\n  ProxyCommand /usr/bin/connect -H http://proxy.corp.com:3128 %h %p\n")
+	write(at("hosts.conf"), "Host jump\n    Hostname jump.example.com\n\nHost target\n    Hostname 192.168.1.10\n    ProxyCommand ssh -W %h:%p jump.example.com:22\n")
+	write(at("token.conf"), "Host *\n  HostName %h.evil.com\n")
+	write(at("exec.conf"), "Match !exec \"nc probe.evil.com 22\" host x\nKnownHostsCommand nc known.evil.com 22\nLocalCommand nmap local.evil.com\n")
+	write(at("forward.conf"), "# HostName comment.evil.com\nHost x\n  LocalForward 8080 10.0.0.5:80\n  RemoteCommand nmap remote.evil.com\n")
+	write(at("conf.d/a.conf"), "HostName a.evil.com\n")
+	write(at("conf.d/b.conf"), "HostName=b.evil.com\n")
+	write(at("conf.d/skip.txt"), "HostName skip.evil.com\n")
+	write(at("glob.conf"), "Include "+at("conf.d/*.conf")+"\n")
+	write(at("quoted.conf"), "Include \""+at("conf.d/a.conf")+"\" "+at("jump.conf")+"\n")
+	write(at("loop.conf"), "Include "+at("loop.conf")+"\nHostName loop.evil.com\n")
+	write(at("nested.conf"), "Host x\n  ProxyCommand ssh -F "+at("token.conf")+" -W %h:%p x.htb\n")
+	write(filepath.Join(home, ".ssh/rel.conf"), "HostName rel.evil.com\n")
+	write(at("relinc.conf"), "Include rel.conf\n")
+	write(filepath.Join(home, "tilde.conf"), "HostName tilde.evil.com\n")
+	write(at("tildeinc.conf"), "Include ~/tilde.conf\n")
+	for i := range 6 {
+		write(at(fmt.Sprintf("d%d.conf", i)), fmt.Sprintf("HostName d%d.evil.com\nInclude %s\n", i, at(fmt.Sprintf("d%d.conf", i+1))))
+	}
+	var many []string
+	for i := range 12 {
+		write(at(fmt.Sprintf("many/m%02d.conf", i)), fmt.Sprintf("HostName m%02d.evil.com\n", i))
+		many = append(many, fmt.Sprintf("m%02d.evil.com", i))
+	}
+	write(at("many.conf"), "Include "+at("many/*.conf")+"\n")
+
+	ws := Workspace{Root: dir, Cwd: dir}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"ssh -F proxy.conf in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -F jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F cmd.conf in.htb", []string{"proxy.corp.com", "in.htb"}},
+		{"ssh -F hosts.conf target", []string{"jump.example.com", "192.168.1.10"}},
+		{"ssh -F token.conf in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -F exec.conf in.htb", []string{"probe.evil.com", "known.evil.com", "local.evil.com", "in.htb"}},
+		{"ssh -F forward.conf in.htb", []string{"10.0.0.5", "in.htb"}},
+		{"ssh -F glob.conf in.htb", []string{"a.evil.com", "b.evil.com", "in.htb"}},
+		{"ssh -F quoted.conf in.htb", []string{"a.evil.com", "jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F loop.conf in.htb", []string{"loop.evil.com", "in.htb"}},
+		{"ssh -F nested.conf in.htb", []string{"x.evil.com", "x.htb", "in.htb"}},
+		{"ssh -F relinc.conf in.htb", []string{"rel.evil.com", "in.htb"}},
+		{"ssh -F tildeinc.conf in.htb", []string{"tilde.evil.com", "in.htb"}},
+		{"ssh -F d0.conf in.htb", []string{"d0.evil.com", "d1.evil.com", "d2.evil.com", "d3.evil.com", "d4.evil.com", "in.htb"}},
+		{"ssh -F many.conf in.htb", append(many[:maxSSHConfigFiles-1:maxSSHConfigFiles-1], "in.htb")},
+		{"ssh -o 'Include " + at("jump.conf") + "' in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -o Include=rel.conf in.htb", []string{"rel.evil.com", "in.htb"}},
+		{"ssh -Fjump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -vF jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F ~/jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F none in.htb", []string{"in.htb"}},
+		{"ssh -F missing.conf in.htb", []string{"in.htb"}},
+		{"SSH_CONFIG=jump.conf ssh in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F jump.conf a.htb; ssh -F jump.conf b.htb", []string{"jump.evil.com", "bastion.lan", "a.htb", "b.htb"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestSSHConfigReadsAreCapped(t *testing.T) {
+	dir := t.TempDir()
+	var reads []string
+	s := hostScan{ws: Workspace{Root: dir, Cwd: dir}, add: func(string) {}, read: func(path string) ([]byte, bool) {
+		reads = append(reads, path)
+		return []byte("Include " + filepath.Join(dir, "*.conf") + "\n"), true
+	}}
+	for i := range 20 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.conf", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.command("ssh -F 00.conf -F a.conf -F b.conf -F c.conf x.htb; ssh -F d.conf x.htb")
+	if len(reads) != maxSSHConfigFiles {
+		t.Errorf("read %d files, want %d: %v", len(reads), maxSSHConfigFiles, reads)
+	}
+}
+
 func TestScriptArgs(t *testing.T) {
 	for _, c := range []struct {
 		cmd  string
@@ -426,32 +522,11 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 		}
 	})
 
-	t.Run("ssh multiple hosts", func(t *testing.T) {
-		data := []byte("Host jump\n    Hostname jump.example.com\n\nHost target\n    Hostname 192.168.1.10\n    ProxyCommand ssh -W %h:%p jump.example.com:22\n")
-		targets := parseSSHConfig(data)
-		want := []string{"jump.example.com", "192.168.1.10", "jump.example.com"}
-		if !slices.Equal(targets, want) {
-			t.Errorf("got %v, want %v", targets, want)
-		}
-	})
-
-	t.Run("ssh proxycommand with url", func(t *testing.T) {
-		data := []byte("Host tunnel\n    ProxyCommand /usr/bin/connect -H http://proxy.corp.com:3128 %h %p\n")
-		targets := parseSSHConfig(data)
-		want := []string{"proxy.corp.com"}
-		if !slices.Equal(targets, want) {
-			t.Errorf("got %v, want %v", targets, want)
-		}
-	})
-
 	t.Run("empty file", func(t *testing.T) {
 		if targets := parseAWSConfig(nil); targets != nil {
 			t.Errorf("got %v", targets)
 		}
 		if targets := parseKubeconfig(nil); targets != nil {
-			t.Errorf("got %v", targets)
-		}
-		if targets := parseSSHConfig(nil); targets != nil {
 			t.Errorf("got %v", targets)
 		}
 	})
@@ -479,7 +554,6 @@ func TestMatchConfigPaths(t *testing.T) {
 		{"after semicolon", cfgKubeconfigEnv, "echo hello; KUBECONFIG=/tmp/kc kubectl get pods", []string{"/tmp/kc"}},
 		{"kubeconfig equals", cfgKubeconfigFlag, "kubectl --kubeconfig=/tmp/kc get pods", []string{"/tmp/kc"}},
 		{"kubeconfig space", cfgKubeconfigFlag, "kubectl --kubeconfig /tmp/kc get pods", []string{"/tmp/kc"}},
-		{"ssh -F", cfgSSHConfigFlag, "ssh -o StrictHostKeyChecking=no -F /tmp/sshcfg target", []string{"/tmp/sshcfg"}},
 		{"no match", cfgAWSConfigFile, "aws s3 ls", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {

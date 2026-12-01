@@ -188,9 +188,9 @@ func simpleCommand(words []string) (string, []string) {
 // take a host, valueFlags take something else (a port, a file, a count) that
 // must not be read as one. Without positional, only hostFlags name hosts;
 // with firstOnly, only the first positional argument does, as for ssh, where
-// the rest is the remote command. With bundled, short options combine getopt
-// style, as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config
-// option, whose hosts are read too.
+// the rest is the remote command. With bundled, short options combine getopt style,
+// as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config option and
+// -F an ssh_config file, whose hosts are read too.
 type hostTool struct {
 	hostFlags  []string
 	valueFlags []string
@@ -243,10 +243,33 @@ var (
 	sshToken = regexp.MustCompile(`%.`)
 )
 
-// hostWordTargets calls add for the bare host names the network tools in
-// cmd are given as arguments.
-func hostWordTargets(cmd string, add func(string)) {
+// maxSSHConfigFiles bounds how many ssh config files one command's check
+// opens, and maxSSHIncludeDepth how deep Include lines are followed.
+const (
+	maxSSHConfigFiles  = 8
+	maxSSHIncludeDepth = 4
+)
+
+// hostScan finds the bare host names the network tools in commands are
+// given, calling add for each, and reads the ssh config files they load with
+// read, which reads a file for the gate, at most maxSSHConfigFiles of them.
+// A relative path is below ws.Cwd.
+type hostScan struct {
+	ws    Workspace
+	add   func(string)
+	read  func(path string) ([]byte, bool)
+	files int
+	seen  map[string]bool
+}
+
+// command calls add for the hosts the network tools in cmd name.
+func (s *hostScan) command(cmd string) {
 	for _, seg := range shellSegments(cmd) {
+		for _, w := range seg {
+			if v, ok := strings.CutPrefix(w, "SSH_CONFIG="); ok {
+				s.config(s.cmdPath(v), 0)
+			}
+		}
 		prog, args := simpleCommand(seg)
 		tool, ok := hostTools[filepath.Base(prog)]
 		if !ok {
@@ -259,32 +282,34 @@ func hostWordTargets(cmd string, add func(string)) {
 				if tool.bundled && !strings.HasPrefix(a, "--") {
 					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags)
 				}
-				switch {
-				case tool.sshOptions && flag == "-o":
-					if !hasVal && i+1 < len(args) {
-						i++
-						val = args[i]
+				ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
+				host := slices.Contains(tool.hostFlags, flag)
+				if !ssh && !host && !slices.Contains(tool.valueFlags, flag) {
+					continue
+				}
+				if !hasVal {
+					if i+1 == len(args) {
+						continue
 					}
-					sshOption(val, add)
-				case slices.Contains(tool.hostFlags, flag):
-					if !hasVal && i+1 < len(args) {
-						i++
-						val, hasVal = args[i], true
-					}
-					if hasVal {
-						for _, h := range strings.Split(val, ",") {
-							hostWord(h, add)
-						}
-					}
-				case !hasVal && slices.Contains(tool.valueFlags, flag):
 					i++
+					val = args[i]
+				}
+				switch {
+				case ssh && flag == "-o":
+					s.sshOption(val, 0)
+				case ssh && val != "none":
+					s.config(s.cmdPath(val), 0)
+				case host:
+					for _, h := range strings.Split(val, ",") {
+						hostWord(h, s.add)
+					}
 				}
 				continue
 			}
 			if !tool.positional || strings.HasPrefix(a, "+") {
 				continue
 			}
-			hostWord(strings.TrimPrefix(a, "@"), add)
+			hostWord(strings.TrimPrefix(a, "@"), s.add)
 			if tool.firstOnly {
 				break
 			}
@@ -292,27 +317,109 @@ func hostWordTargets(cmd string, add func(string)) {
 	}
 }
 
+// cmdPath is a file a command names, as the shell gives it: a leading ~/
+// is the workspace, the command's HOME, and a relative path is below Cwd.
+func (s *hostScan) cmdPath(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok && s.ws.Root != "" {
+		return filepath.Join(s.ws.Root, rest)
+	}
+	return s.ws.path(p)
+}
+
 // sshOption calls add for the hosts an ssh_config option, given as
 // "Key value" or "Key=value", connects to: HostName, each ProxyJump hop, and
-// the host words of the ProxyCommand and LocalCommand commands, where the
-// %h and %p tokens name no host. A token is read as a label, so
-// %h.evil.com still names a host below evil.com.
-func sshOption(opt string, add func(string)) {
-	opt = strings.TrimSpace(sshToken.ReplaceAllString(opt, "x"))
+// the host words of the commands ProxyCommand, LocalCommand,
+// KnownHostsCommand and Match exec run, where the %h and %p tokens name no
+// host. A token is read as a label, so %h.evil.com still names a host below
+// evil.com. Include reads the files it names, at depth, the levels of
+// Include that led to the option.
+func (s *hostScan) sshOption(opt string, depth int) {
+	opt = strings.TrimSpace(opt)
 	i := strings.IndexAny(opt, "= \t")
 	if i < 0 {
 		return
 	}
-	val := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(opt[i:]), "="))
+	raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(opt[i:]), "="))
+	val := sshToken.ReplaceAllString(raw, "x")
 	switch strings.ToLower(opt[:i]) {
 	case "hostname":
-		hostWord(strings.Trim(val, `"'`), add)
+		hostWord(strings.Trim(val, `"'`), s.add)
 	case "proxyjump":
 		for _, h := range strings.Split(strings.Trim(val, `"'`), ",") {
-			hostWord(strings.TrimSpace(h), add)
+			hostWord(strings.TrimSpace(h), s.add)
 		}
-	case "proxycommand", "localcommand":
-		hostWordTargets(val, add)
+	case "proxycommand", "localcommand", "knownhostscommand":
+		s.command(val)
+	case "match":
+		for _, seg := range shellSegments(val) {
+			for j := 0; j+1 < len(seg); j++ {
+				if strings.EqualFold(strings.TrimPrefix(seg[j], "!"), "exec") {
+					s.command(seg[j+1])
+				}
+			}
+		}
+	case "include":
+		if depth >= maxSSHIncludeDepth {
+			return
+		}
+		for _, seg := range shellSegments(raw) {
+			for _, pattern := range seg {
+				s.include(pattern, depth+1)
+			}
+		}
+	}
+}
+
+// include reads the files an Include pattern matches, in lexical order. As
+// ssh does in a user config, which -F and -o are, a relative pattern is
+// below ~/.ssh, where ~ is the home directory ssh looks up: the workspace,
+// the executor account's home, under Drop, else the server user's.
+func (s *hostScan) include(pattern string, depth int) {
+	home := s.ws.Root
+	if !s.ws.Drop {
+		home, _ = os.UserHomeDir()
+	}
+	if !filepath.IsAbs(pattern) {
+		if home == "" {
+			return
+		}
+		if rest, ok := strings.CutPrefix(pattern, "~/"); ok {
+			pattern = filepath.Join(home, rest)
+		} else {
+			pattern = filepath.Join(home, ".ssh", pattern)
+		}
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		s.config(m, depth)
+	}
+}
+
+// config reads an ssh config file, calling add for the targets its lines
+// name, as on a command line, and for the hosts its options connect to.
+func (s *hostScan) config(path string, depth int) {
+	if s.files >= maxSSHConfigFiles || s.seen[path] {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[path] = true
+	s.files++
+	data, ok := s.read(path)
+	if !ok {
+		return
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		extractTargets(line, s.add)
+		s.sshOption(line, depth)
 	}
 }
 
