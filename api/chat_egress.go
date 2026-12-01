@@ -41,7 +41,7 @@ func ResolveEgress(getenv func(string) string) (string, error) {
 func EgressUnavailable(cfg ShellConfig, proxy bool) string {
 	switch {
 	case !cfg.Drop:
-		return "chat agents' commands do not run as executor uids (needs the chat shell and serve as root on Linux)"
+		return "chat agents' commands do not run as executor uids (needs serve as root on Linux)"
 	case !proxy:
 		return "the recording proxy is off (needs --proxy)"
 	}

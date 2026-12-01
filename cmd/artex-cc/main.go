@@ -1170,15 +1170,19 @@ const execEgressRefresh = 30 * time.Second
 
 // setupExecEgress restricts chat executors' outbound traffic per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
-// is none. Where it cannot apply, it logs why and leaves egress open.
+// is none. Where the restriction was asked for but cannot apply, it fails
+// rather than let executors out unrestricted.
 func setupExecEgress(ctx context.Context, shell api.ShellConfig, proxy bool, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil || mode == api.EgressOff {
 		return nil, err
 	}
-	if reason := api.EgressUnavailable(shell, proxy); reason != "" {
-		slog.Warn("ARTEX_EXEC_EGRESS is set but chat executors' egress is NOT restricted", "mode", mode, "reason", reason)
+	if !shell.Enabled {
+		slog.Info("ARTEX_EXEC_EGRESS has nothing to restrict: chat agents have no shell", "mode", mode)
 		return nil, nil
+	}
+	if reason := api.EgressUnavailable(shell, proxy); reason != "" {
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict chat executors: %s; set it to off to run them unrestricted", mode, reason)
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
 	fw := api.NewExecFirewall(shell, api.Nameservers(resolv))
@@ -1200,8 +1204,7 @@ func setupExecEgress(ctx context.Context, shell api.ShellConfig, proxy bool, sco
 		}
 	}
 	if err := fw.Install(allow); err != nil {
-		slog.Warn("ARTEX_EXEC_EGRESS is set but chat executors' egress is NOT restricted: installing the firewall failed (needs CAP_NET_ADMIN and iptables)", "mode", mode, "err", err)
-		return nil, nil
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.egress.yml grants: %w", mode, err)
 	}
 	slog.Info("chat executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "uids", fw.UIDRange(), "direct_prefixes", len(allow))
 	var mu sync.Mutex
