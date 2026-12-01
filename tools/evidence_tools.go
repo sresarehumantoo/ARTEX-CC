@@ -318,6 +318,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 
 			cmd := exec.CommandContext(cmdCtx, "sh", "-c", a.Command)
 			cmd.Env = ExecEnv(os.Environ(), ec.Env)
+			cmd.WaitDelay = 2 * time.Second
 			var output []byte
 			var execErr error
 			if ec.Drop {
