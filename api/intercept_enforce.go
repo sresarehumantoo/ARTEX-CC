@@ -42,6 +42,9 @@ func riskRank(level string) int {
 	return 0
 }
 
+// riskSignal adds points when re matches a command. exclude, if set, is
+// tried on each match alone, so a safe use elsewhere in the command does not
+// hide an unsafe one.
 type riskSignal struct {
 	reason  string
 	points  int
@@ -85,8 +88,8 @@ var shellRiskSignals = []riskSignal{
 	{"executes a relative path (./)", 20,
 		regexp.MustCompile(`(^|[\s;&|])\./\S`), nil},
 	{"compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
-		regexp.MustCompile(`(^|[\s;&|])(make|gcc|cc|cmake)\b|(^|[\s;&|])g\+\+(\s|$)|(^|[\s;&|])(cargo\s+build|go\s+build)\b`),
-		regexp.MustCompile(`(^|[\s;&|])(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)\b`)},
+		regexp.MustCompile(`(^|[\s;&|])(make|gcc|cc|cmake)\b(\s+[\w-]+)?|(^|[\s;&|])g\+\+(\s|$)|(^|[\s;&|])(cargo\s+build|go\s+build)\b`),
+		regexp.MustCompile(`^.?(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`)},
 	{"repository dumping tool (git-dumper)", 20,
 		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil},
 	{"sets PYTHONPATH (bytecode shadowing risk)", 20,
@@ -96,13 +99,13 @@ var shellRiskSignals = []riskSignal{
 	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil},
 	{"npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", 30,
-		regexp.MustCompile(`\b(npm\s+(install|i|ci)|yarn\s+add|pnpm\s+(install|add|i))\b[^;&|]*--registry\b`),
-		regexp.MustCompile(`--registry\s*[= ]?\s*['"]?https?://(registry\.)?npmjs\.org`)},
+		regexp.MustCompile(`\b(npm\s+(install|i|ci)|yarn\s+add|pnpm\s+(install|add|i))\b[^;&|\n]*--registry\b[\s=]*['"]?[^\s'"]*`),
+		regexp.MustCompile(`--registry[\s=]*['"]?https?://(registry\.)?npmjs\.org(/|$)`)},
 	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil},
 	{"git clone from URL (cloned hooks execute on checkout)", 20,
-		regexp.MustCompile(`\bgit\s+clone\b`),
-		regexp.MustCompile(`\bgit\s+clone\s+[^;&|]*(github\.com|gitlab\.com|bitbucket\.org)`)},
+		regexp.MustCompile(`\bgit\s+clone\b[^;&|\n]*`),
+		regexp.MustCompile(`(https://|git@|ssh://git@)(github\.com|gitlab\.com|bitbucket\.org)[/:]`)},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil},
 	// -i is pip's short --index-url; matching is case-sensitive, since -I is
@@ -121,7 +124,7 @@ var shellRiskSignals = []riskSignal{
 }
 
 // ShellRisk scores shell commands against shellRiskSignals, counting each
-// signal once when any one command matches it and is not excluded. Each
+// signal once when a match in any one command is not excluded. Each
 // command is matched as written and with its words unquoted, so a quoted
 // word such as $'rm' or "sudo" scores as rm or sudo.
 func ShellRisk(cmds ...string) RiskReport {
@@ -134,7 +137,9 @@ func ShellRisk(cmds ...string) RiskReport {
 	}
 	for _, s := range shellRiskSignals {
 		if slices.ContainsFunc(cmds, func(cmd string) bool {
-			return s.re.MatchString(cmd) && (s.exclude == nil || !s.exclude.MatchString(cmd))
+			return slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
+				return s.exclude == nil || !s.exclude.MatchString(m)
+			})
 		}) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)

