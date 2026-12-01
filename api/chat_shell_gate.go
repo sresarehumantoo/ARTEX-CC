@@ -1073,7 +1073,7 @@ func scriptText(data []byte) string {
 // ShellRisk, and the workspace scripts it runs too, keeping the highest score
 // and naming each script's reasons after it.
 func (c shellCommand) risk() RiskReport {
-	r := ShellRisk(strings.Join(c.lines, "\n"))
+	r := ShellRisk(c.lines...)
 	for _, s := range c.scripts {
 		sr := ShellRisk(s.text)
 		if sr.Score > r.Score {

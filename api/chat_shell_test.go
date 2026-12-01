@@ -363,6 +363,11 @@ func TestNestedCommandScriptsAndRisk(t *testing.T) {
 	if r := newShellCommand(`rm -rf x; sh -c 'rm -rf y'`, Workspace{}).risk(); len(r.Reasons) != 1 {
 		t.Errorf("reason counted twice: %+v", r)
 	}
+	for _, cmd := range []string{`make; bash -c $'make\x20test'`, `python3 -c 'yaml.load(f)'; eval $'#\x53afeLoader'`} {
+		if r := newShellCommand(cmd, Workspace{}).risk(); r.Score <= shellRiskBase {
+			t.Errorf("%s: nested string excluded the outer signal: %+v", cmd, r)
+		}
+	}
 
 	links := make([]string, maxGateReads+1)
 	for i := range links {
