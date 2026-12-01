@@ -186,18 +186,24 @@ func simpleCommand(words []string) (string, []string) {
 
 // hostTool describes a network tool whose arguments name hosts: hostFlags
 // take a host, valueFlags take something else (a port, a file, a count) that
-// must not be read as one. Without positional, only hostFlags name hosts;
-// with firstOnly, only the first positional argument does, as for ssh, where
-// the rest is the remote command. With bundled, short options combine getopt style,
+// must not be read as one, and shellFlags take a command line, such as
+// rsync's remote shell, whose hosts are read. Without positional, only flags
+// name hosts; with firstOnly, only the first positional argument does, as
+// for ssh, where the rest is the remote command. With remotePaths,
+// positional arguments are scp and rsync operands, which name a host only
+// when remote, as host:path, unless firstOnly, as for sftp, whose bare
+// destination is a host. With bundled, short options combine getopt style,
 // as in -vp 22 or -p22. With sshOptions, -o takes an ssh_config option and
 // -F an ssh_config file, whose hosts are read too.
 type hostTool struct {
-	hostFlags  []string
-	valueFlags []string
-	positional bool
-	firstOnly  bool
-	bundled    bool
-	sshOptions bool
+	hostFlags   []string
+	valueFlags  []string
+	shellFlags  []string
+	positional  bool
+	firstOnly   bool
+	remotePaths bool
+	bundled     bool
+	sshOptions  bool
 }
 
 var (
@@ -205,6 +211,22 @@ var (
 	traceTool = hostTool{positional: true, bundled: true, valueFlags: []string{"-f", "-m", "-p", "-q", "-w", "-s", "-i", "-z", "-N", "-t", "-g", "-c", "-l", "-P", "-o"}}
 	mtrTool   = hostTool{positional: true, bundled: true, valueFlags: []string{"-F", "-I", "-a", "-f", "-m", "-U", "-P", "-L", "-s", "-B", "-i", "-G", "-Q", "-Z", "-M", "-c", "-o", "-y"}}
 	ncTool    = hostTool{positional: true, bundled: true, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
+	// scp's and sftp's options are OpenSSH 9.9's.
+	scpTool  = hostTool{positional: true, remotePaths: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, valueFlags: []string{"-c", "-F", "-i", "-l", "-o", "-P", "-S", "-X"}}
+	sftpTool = hostTool{positional: true, firstOnly: true, remotePaths: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, valueFlags: []string{"-B", "-b", "-c", "-F", "-i", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}}
+	// rsync's options are rsync 3.x's, with the aliases its manual lists.
+	rsyncTool = hostTool{positional: true, remotePaths: true, bundled: true, shellFlags: []string{"-e", "--rsh"}, valueFlags: []string{
+		"-B", "-f", "-T", "-M", "-@",
+		"--info", "--debug", "--stderr", "--backup-dir", "--suffix", "--confine-root", "--chmod", "--checksum-choice", "--cc",
+		"--block-size", "--rsync-path", "--max-delete", "--max-size", "--min-size", "--max-alloc", "--partial-dir",
+		"--usermap", "--groupmap", "--chown", "--timeout", "--contimeout", "--modify-window", "--temp-dir",
+		"--compare-dest", "--copy-dest", "--link-dest", "--compress-choice", "--zc", "--compress-level", "--zl",
+		"--compress-threads", "--zt", "--skip-compress", "--filter", "--exclude", "--exclude-from", "--include",
+		"--include-from", "--files-from", "--copy-as", "--address", "--port", "--sockopts", "--outbuf",
+		"--remote-option", "--out-format", "--log-format", "--log-file", "--log-file-format", "--password-file",
+		"--early-input", "--bwlimit", "--stop-after", "--time-limit", "--stop-at", "--write-batch",
+		"--only-write-batch", "--read-batch", "--protocol", "--iconv", "--checksum-seed",
+	}}
 )
 
 var hostTools = map[string]hostTool{
@@ -224,6 +246,9 @@ var hostTools = map[string]hostTool{
 	"ncat":       ncTool,
 	"netcat":     ncTool,
 	"ssh":        {positional: true, firstOnly: true, bundled: true, sshOptions: true, hostFlags: []string{"-J"}, valueFlags: []string{"-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-L", "-l", "-m", "-O", "-o", "-P", "-p", "-Q", "-R", "-S", "-W", "-w"}},
+	"scp":        scpTool,
+	"sftp":       sftpTool,
+	"rsync":      rsyncTool,
 	"ping":       pingTool,
 	"ping6":      pingTool,
 	"traceroute": traceTool,
@@ -250,6 +275,10 @@ const (
 	maxSSHIncludeDepth = 4
 )
 
+// rshEnv are the variables whose value rsync runs as a command line to reach
+// the remote host.
+var rshEnv = []string{"RSYNC_RSH=", "RSYNC_CONNECT_PROG="}
+
 // hostScan finds the bare host names the network tools in commands are
 // given, calling add for each, and reads the ssh config files they load with
 // read, which reads a file for the gate, at most maxSSHConfigFiles of them.
@@ -269,6 +298,11 @@ func (s *hostScan) command(cmd string) {
 			if v, ok := strings.CutPrefix(w, "SSH_CONFIG="); ok {
 				s.config(s.cmdPath(v), 0)
 			}
+			for _, env := range rshEnv {
+				if v, ok := strings.CutPrefix(w, env); ok {
+					s.command(v)
+				}
+			}
 		}
 		prog, args := simpleCommand(seg)
 		tool, ok := hostTools[filepath.Base(prog)]
@@ -280,11 +314,12 @@ func (s *hostScan) command(cmd string) {
 			if strings.HasPrefix(a, "-") {
 				flag, val, hasVal := strings.Cut(a, "=")
 				if tool.bundled && !strings.HasPrefix(a, "--") {
-					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags)
+					flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags)
 				}
 				ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
 				host := slices.Contains(tool.hostFlags, flag)
-				if !ssh && !host && !slices.Contains(tool.valueFlags, flag) {
+				shell := slices.Contains(tool.shellFlags, flag)
+				if !ssh && !host && !shell && !slices.Contains(tool.valueFlags, flag) {
 					continue
 				}
 				if !hasVal {
@@ -303,11 +338,20 @@ func (s *hostScan) command(cmd string) {
 					for _, h := range strings.Split(val, ",") {
 						hostWord(h, s.add)
 					}
+				case shell:
+					s.command(val)
 				}
 				continue
 			}
 			if !tool.positional || strings.HasPrefix(a, "+") {
 				continue
+			}
+			if tool.remotePaths {
+				if h, ok := remoteHost(a); ok {
+					a = h
+				} else if !tool.firstOnly {
+					continue
+				}
 			}
 			hostWord(strings.TrimPrefix(a, "@"), s.add)
 			if tool.firstOnly {
@@ -423,6 +467,27 @@ func (s *hostScan) config(path string, depth int) {
 	}
 }
 
+// remoteHost is the [user@]host part of an scp or rsync operand, such as
+// user@host:path, [v6]:path or host::module, and false for a local path:
+// as scp and rsync read it, an operand is remote when a colon comes before
+// any slash.
+func remoteHost(w string) (string, bool) {
+	bracket := strings.HasPrefix(w, "[")
+	for i := 0; i < len(w); i++ {
+		switch {
+		case w[i] == '@' && strings.HasPrefix(w[i+1:], "["):
+			bracket = true
+		case w[i] == ']' && bracket && strings.HasPrefix(w[i+1:], ":"):
+			return w[:i+1], true
+		case w[i] == ':' && !bracket:
+			return w[:i], i > 0
+		case w[i] == '/':
+			return "", false
+		}
+	}
+	return "", false
+}
+
 // shortFlag splits a bundle of short options, such as -vp or -p2222, at the
 // first one in flags: that option, and the rest of the word as its value.
 // Without one, it returns a whole and no value.
@@ -446,6 +511,9 @@ func hostWord(w string, add func(string)) {
 	}
 	if i := strings.LastIndexByte(w, '@'); i >= 0 {
 		w = w[i+1:]
+	}
+	if v6, _, ok := strings.Cut(w, "]"); ok && strings.HasPrefix(v6, "[") {
+		w = v6[1:]
 	}
 	if a, err := netip.ParseAddr(strings.Trim(w, "[]")); err == nil {
 		add(a.String())

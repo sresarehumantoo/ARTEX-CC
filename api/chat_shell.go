@@ -531,13 +531,13 @@ func newShellCommand(cmd string, ws Workspace) shellCommand {
 // targets lists the distinct network targets a shell command names: the
 // host of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
 // ranges (10.0.0.1-50), the host of host:port, the bare host names given
-// to network tools such as nmap, dig and ssh, and the hosts in the ssh
-// config files they load, in the command and in the workspace scripts it
-// runs. A bare word elsewhere is not read as a target,
-// since a file name such as x.py is a valid one. This sees only what the
-// command and its scripts declare; a program can still connect to a host it
-// was not given. It stops collecting past maxScopeTargets, so a longer list
-// means more than the gate checks.
+// to network tools such as nmap, dig and ssh, the remote operands of scp,
+// sftp and rsync, and the hosts in the ssh config files they load, in the
+// command and in the workspace scripts it runs. A bare word elsewhere is not
+// read as a target, since a file name such as x.py is a valid one. This sees
+// only what the command and its scripts declare; a program can still connect
+// to a host it was not given. It stops collecting past maxScopeTargets, so a
+// longer list means more than the gate checks.
 func (c shellCommand) targets() []string {
 	var out []string
 	seen := map[string]bool{}
