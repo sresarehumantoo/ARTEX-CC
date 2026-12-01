@@ -674,6 +674,7 @@ func cmdServe(args []string) {
 	var runner *api.Runner
 	var mcpToken string
 	var webIdentity *identity.Signer
+	var setupToken string
 	if *webUI {
 		apiOpts := webAPIOptions(*dataDir, *authFlag || envEnabled("ARTEX_AUTH"), *listen, hosts, reg.Tools(), *claudeBin)
 		if secureCookie != nil {
@@ -711,6 +712,10 @@ func cmdServe(args []string) {
 		apiOpts = append(apiOpts, api.WithRunner(runner))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
+		if setupToken, err = restAPI.IssueSetupToken(); err != nil {
+			slog.Error("generating setup token failed", "err", err)
+			os.Exit(1)
+		}
 	}
 	proxyListen := ""
 	if t != nil {
@@ -765,21 +770,19 @@ func cmdServe(args []string) {
 	if watchesUnowned(restAPI, *stdio) {
 		go restAPI.WatchUnownedChanges(ctx)
 	}
+	// Past this point a failure falls through to the shutdown below, so the
+	// executors stop before their egress restriction is lifted.
+	failed := false
 	if *stdio {
 		slog.Info("serving", "transport", "stdio")
 		if err := srv.ServeStdio(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("stdio server failed", "err", err)
-			os.Exit(1)
+			failed = true
 		}
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
 		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
 		httpServer := &http.Server{Addr: *listen, Handler: handler}
-		setupToken, err := restAPI.IssueSetupToken()
-		if err != nil {
-			slog.Error("generating setup token failed", "err", err)
-			os.Exit(1)
-		}
 		proxyShown := ""
 		if t != nil {
 			proxyShown = publicProxy(t.Addr())
@@ -803,30 +806,31 @@ func cmdServe(args []string) {
 		case err := <-errCh:
 			if err != nil && ctx.Err() == nil {
 				slog.Error("http server failed", "err", err)
-				os.Exit(1)
+				failed = true
 			}
 		case <-ctx.Done():
-			sdCtx, sdCancel := context.WithTimeout(context.Background(), time.Duration(*shutdownSecs)*time.Second)
-			defer sdCancel()
-			// Conversations wrap up through /mcp, so stop them before the HTTP server.
-			runner.StopAll(sdCtx)
-			httpServer.Shutdown(sdCtx)
 		}
+		sdCtx, sdCancel := context.WithTimeout(context.Background(), time.Duration(*shutdownSecs)*time.Second)
+		defer sdCancel()
+		// Conversations wrap up through /mcp, so stop them before the HTTP server.
+		runner.StopAll(sdCtx)
+		httpServer.Shutdown(sdCtx)
 	} else {
 		middleware := listenMiddleware(srv, loadIdentitySigner(*dataDir), listenToken)
 		middleware = append(middleware, loopbackHostOnly(hosts), api.SecurityHeaders)
 		slog.Info("serving", "addr", *listen, "mcp_auth", listenToken != "", "allowed_hosts", hosts)
 		if err := srv.ServeHTTP(ctx, *listen, middleware...); err != nil && ctx.Err() == nil {
 			slog.Error("http server failed", "err", err)
-			os.Exit(1)
+			failed = true
 		}
 	}
 
+	tools.StopExecs()
+	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
 	if removeEgress != nil {
 		removeEgress()
 	}
-	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
-	if proxyFailed.Load() {
+	if failed || proxyFailed.Load() {
 		os.Exit(1)
 	}
 }
@@ -1238,7 +1242,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	if err := fw.Install(allow); err != nil {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.egress.yml grants: %w", mode, err)
 	}
-	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "uids", fw.UIDRange(), "direct_prefixes", len(allow))
+	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "chain", fw.Chain(), "uids", fw.UIDRange(), "ipv4_only", fw.IPv4Only(), "direct_prefixes", len(allow))
 	var mu sync.Mutex
 	removed := false
 	if mode == api.EgressScope {

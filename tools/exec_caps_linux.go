@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -62,11 +64,15 @@ func holdsSetpcap() bool {
 }
 
 // runDropped runs cmd as uid and gid with the bounding set LimitExecCaps
-// leaves, and returns its combined output. It starts cmd from a thread of
+// leaves, in a process group of its own that is killed when cmd's context
+// ends, and returns its combined output. It starts cmd from a thread of
 // its own that is never unlocked, so the runtime discards the thread and
 // its reduced bounding set once the goroutine ends.
 func runDropped(cmd *exec.Cmd, uid, gid int) ([]byte, error) {
 	setCredential(cmd, uid, gid)
+	cmd.SysProcAttr.Setpgid = true
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	started := make(chan error, 1)
