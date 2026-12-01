@@ -290,6 +290,39 @@ func TestSSHConfigReadsAreCapped(t *testing.T) {
 	}
 }
 
+func TestHostScanWorkIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	var reads, hosts []string
+	s := hostScan{ws: Workspace{Root: dir, Cwd: dir}, add: func(h string) { hosts = append(hosts, h) }, read: func(path string) ([]byte, bool) {
+		reads = append(reads, path)
+		return nil, true
+	}}
+	for _, d := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, d, "x.conf"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.command("ssh -o 'Include " + filepath.Join(dir, "*", "x.conf") + "' x.htb")
+	if len(reads) != 0 {
+		t.Errorf("expanded a wildcard directory: %v", reads)
+	}
+	s.command("ssh -o 'Include" + strings.Repeat(" "+filepath.Join(dir, "missing*"), 3*maxSSHConfigFiles) + " " + filepath.Join(dir, "a", "*.conf") + "' x.htb")
+	if s.includes != maxSSHConfigFiles || len(reads) != 0 {
+		t.Errorf("expanded %d patterns and read %v, want %d and none", s.includes, reads, maxSSHConfigFiles)
+	}
+	hosts = nil
+	s.command(strings.Repeat("RSYNC_RSH=", 10000) + "x rsync -e 'ssh -J evil.com' f x.htb:")
+	if !slices.Equal(hosts, []string{"evil.com", "x.htb"}) {
+		t.Errorf("got %v", hosts)
+	}
+	if s.nesting != 0 {
+		t.Errorf("nesting left at %d", s.nesting)
+	}
+}
+
 func TestScriptArgs(t *testing.T) {
 	for _, c := range []struct {
 		cmd  string

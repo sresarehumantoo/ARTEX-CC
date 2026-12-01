@@ -269,10 +269,13 @@ var (
 )
 
 // maxSSHConfigFiles bounds how many ssh config files one command's check
-// opens, and maxSSHIncludeDepth how deep Include lines are followed.
+// opens and how many Include patterns it expands, maxSSHIncludeDepth how
+// deep Include lines are followed, and maxHostScanNesting how deep it reads
+// command lines inside command lines, such as a ProxyCommand in rsync -e.
 const (
 	maxSSHConfigFiles  = 8
 	maxSSHIncludeDepth = 4
+	maxHostScanNesting = 8
 )
 
 // rshEnv are the variables whose value rsync runs as a command line to reach
@@ -284,15 +287,22 @@ var rshEnv = []string{"RSYNC_RSH=", "RSYNC_CONNECT_PROG="}
 // read, which reads a file for the gate, at most maxSSHConfigFiles of them.
 // A relative path is below ws.Cwd.
 type hostScan struct {
-	ws    Workspace
-	add   func(string)
-	read  func(path string) ([]byte, bool)
-	files int
-	seen  map[string]bool
+	ws       Workspace
+	add      func(string)
+	read     func(path string) ([]byte, bool)
+	files    int
+	includes int
+	nesting  int
+	seen     map[string]bool
 }
 
 // command calls add for the hosts the network tools in cmd name.
 func (s *hostScan) command(cmd string) {
+	if s.nesting == maxHostScanNesting {
+		return
+	}
+	s.nesting++
+	defer func() { s.nesting-- }()
 	for _, seg := range shellSegments(cmd) {
 		for _, w := range seg {
 			if v, ok := strings.CutPrefix(w, "SSH_CONFIG="); ok {
@@ -417,8 +427,14 @@ func (s *hostScan) sshOption(opt string, depth int) {
 // include reads the files an Include pattern matches, in lexical order. As
 // ssh does in a user config, which -F and -o are, a relative pattern is
 // below ~/.ssh, where ~ is the home directory ssh looks up: the workspace,
-// the executor account's home, under Drop, else the server user's.
+// the executor account's home, under Drop, else the server user's. Only
+// the last path element may hold a wildcard, so expanding one is a single
+// directory read.
 func (s *hostScan) include(pattern string, depth int) {
+	if s.files >= maxSSHConfigFiles || s.includes >= maxSSHConfigFiles {
+		return
+	}
+	s.includes++
 	home := s.ws.Root
 	if !s.ws.Drop {
 		home, _ = os.UserHomeDir()
@@ -432,6 +448,9 @@ func (s *hostScan) include(pattern string, depth int) {
 		} else {
 			pattern = filepath.Join(home, ".ssh", pattern)
 		}
+	}
+	if strings.ContainsAny(filepath.Dir(pattern), `*?[\`) {
+		return
 	}
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
