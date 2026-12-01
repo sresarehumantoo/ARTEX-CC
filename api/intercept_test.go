@@ -486,6 +486,32 @@ func TestEvaluateRules(t *testing.T) {
 	}
 }
 
+func TestInputRuleMatchesDecodedStrings(t *testing.T) {
+	rule := func(p string) InterceptRule {
+		return InterceptRule{Pattern: p, Scope: "input", Action: "deny", Enabled: true}
+	}
+	write := func(content string) toolCall {
+		in, _ := json.Marshal(map[string]string{"file_path": `C:\loot\x.py`, "content": content})
+		return toolCall{ToolName: "Write", ToolInput: in}
+	}
+	for _, c := range []struct {
+		pattern string
+		call    toolCall
+		want    bool
+	}{
+		{`pickle.loads(open("`, write(`data = pickle.loads(open("x.pkl", "rb").read())`), true},
+		{"import pickle\npickle", write("import pickle\npickle.loads(b)"), true},
+		{`C:\loot`, write("x"), true},
+		{`"file_path"`, write("x"), true},
+		{"pickle", write("import json"), false},
+		{`"x.pkl"`, toolCall{ToolName: "Write", ToolInput: json.RawMessage(`{"content":`)}, false},
+	} {
+		if got := ruleMatches(rule(c.pattern), c.call, nil); got != c.want {
+			t.Errorf("%q on %s: %v, want %v", c.pattern, c.call.ToolInput, got, c.want)
+		}
+	}
+}
+
 func TestOldBashSeedMigrates(t *testing.T) {
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
 	old := []InterceptRule{

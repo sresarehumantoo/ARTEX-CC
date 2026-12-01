@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -212,8 +213,10 @@ func (c toolCall) ambiguousCommand() bool {
 
 // ruleMatches reports whether an enabled rule applies to the call. A
 // tool_name pattern is a glob on the tool name; an input pattern is a
-// substring of a shell command, or of any other tool's JSON input; a risk
-// pattern is the lowest shell risk level it covers.
+// substring of a shell command, or of any other tool's JSON input or one of
+// the decoded strings in it, since JSON escapes a quote, backslash or
+// newline the pattern holds as written; a risk pattern is the lowest shell
+// risk level it covers.
 func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 	if !rule.Enabled {
 		return false
@@ -226,11 +229,26 @@ func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 		if cmd := call.command(); cmd != "" {
 			return strings.Contains(cmd, rule.Pattern)
 		}
-		return strings.Contains(string(call.ToolInput), rule.Pattern)
+		return strings.Contains(string(call.ToolInput), rule.Pattern) || inputStringContains(call.ToolInput, rule.Pattern)
 	case "risk":
 		return risk != nil && riskRank(risk.Level) >= riskRank(rule.Pattern)
 	}
 	return false
+}
+
+// inputStringContains reports whether a string anywhere in the JSON input,
+// a key or a value, contains pattern.
+func inputStringContains(input json.RawMessage, pattern string) bool {
+	dec := json.NewDecoder(bytes.NewReader(input))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if s, ok := tok.(string); ok && strings.Contains(s, pattern) {
+			return true
+		}
+	}
 }
 
 // evaluateRules returns the strictest action of the rules that match, deny

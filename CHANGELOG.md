@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- An Intercept `input` rule now also matches the decoded strings of a tool's JSON input, not only the raw JSON. For tools other than `Bash` it searched the JSON text, where a quote, backslash or newline is escaped, so a rule such as `pickle.loads(open("` or `C:\loot` never matched a `Write` or `Edit` call that held exactly that text.
+
 ## [0.13.0] - 2026-12-03
 
 ### Security
