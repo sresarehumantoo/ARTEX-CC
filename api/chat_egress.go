@@ -243,7 +243,8 @@ func parseEgressChains(listing string) []egressChainInfo {
 		return &out[i]
 	}
 	isEgress := func(name string) bool {
-		return name == egressChain || strings.HasPrefix(name, egressChain+"-")
+		suffix, ok := strings.CutPrefix(name, egressChain+"-")
+		return name == egressChain || ok && len(suffix) == 8 && strings.Trim(suffix, "0123456789abcdef") == ""
 	}
 	for line := range strings.SplitSeq(listing, "\n") {
 		line = strings.TrimSpace(line)

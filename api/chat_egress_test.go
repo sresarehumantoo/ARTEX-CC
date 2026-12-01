@@ -311,16 +311,16 @@ func TestExecFirewallRemovesStaleChains(t *testing.T) {
 -P OUTPUT ACCEPT
 -N ARTEX-EXEC
 -N ARTEX-EXEC-dead0001
--N ARTEX-EXEC-live0002
--N ARTEX-EXEC-orphan03
--N ARTEX-EXEC-other004
--N ARTEX-EXEC-nolap005
+-N ARTEX-EXEC-a11e0002
+-N ARTEX-EXEC-0f9a0003
+-N ARTEX-EXEC-0de40004
+-N ARTEX-EXEC-0dd10005
 -N DOCKER
--A OUTPUT -m owner --uid-owner 20001-70000 -m comment --comment "artex-cc:pid=200:pidns=4026531836" -j ARTEX-EXEC-live0002
+-A OUTPUT -m owner --uid-owner 20001-70000 -m comment --comment "artex-cc:pid=200:pidns=4026531836" -j ARTEX-EXEC-a11e0002
 -A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-dead0001
 -A OUTPUT -m owner --uid-owner 30001-80000 -j ARTEX-EXEC
--A OUTPUT -m owner --uid-owner 70000 -m comment --comment "artex-cc:pid=300:pidns=9999" -j ARTEX-EXEC-other004
--A OUTPUT -m owner --uid-owner 90000-99999 -m comment --comment "artex-cc:pid=400:pidns=4026531836" -j ARTEX-EXEC-nolap005
+-A OUTPUT -m owner --uid-owner 70000 -m comment --comment "artex-cc:pid=300:pidns=9999" -j ARTEX-EXEC-0de40004
+-A OUTPUT -m owner --uid-owner 90000-99999 -m comment --comment "artex-cc:pid=400:pidns=4026531836" -j ARTEX-EXEC-0dd10005
 -A OUTPUT -j DOCKER
 -A ARTEX-EXEC-dead0001 -o lo -j ACCEPT
 `
@@ -337,7 +337,7 @@ func TestExecFirewallRemovesStaleChains(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ARTEX-EXEC", "ARTEX-EXEC-dead0001", "ARTEX-EXEC-orphan03"}; !slices.Equal(removed, want) {
+	if want := []string{"ARTEX-EXEC", "ARTEX-EXEC-dead0001", "ARTEX-EXEC-0f9a0003"}; !slices.Equal(removed, want) {
 		t.Errorf("removed %v, want %v\n%s", removed, want, strings.Join(got, "\n"))
 	}
 	if !slices.Contains(got, `iptables-restore --noflush <*filter | -D OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=4026531836" -j ARTEX-EXEC-dead0001 | -F ARTEX-EXEC-dead0001 | -X ARTEX-EXEC-dead0001 | COMMIT`) {
@@ -349,18 +349,21 @@ func TestExecFirewallRemovesStaleChains(t *testing.T) {
 }
 
 func TestParseEgressChains(t *testing.T) {
-	got := parseEgressChains(`-N ARTEX-EXEC-a
+	got := parseEgressChains(`-N ARTEX-EXEC-0000000a
 -N ARTEX-EXECUTOR
--A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=7:pidns=12 -j ARTEX-EXEC-a
--A OUTPUT -m owner --uid-owner 5 -m comment --comment "artex-cc:pid=8:pidns=12" -j ARTEX-EXEC-b
+-N ARTEX-EXEC-custom
+-N ARTEX-EXEC-0000000A
+-A OUTPUT -m comment --comment "artex-cc:pid=9" -j ARTEX-EXEC-custom
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=7:pidns=12 -j ARTEX-EXEC-0000000a
+-A OUTPUT -m owner --uid-owner 5 -m comment --comment "artex-cc:pid=8:pidns=12" -j ARTEX-EXEC-0000000b
 `)
 	if len(got) != 2 {
 		t.Fatalf("got %+v", got)
 	}
-	if a := got[0]; a.name != "ARTEX-EXEC-a" || a.pid != 7 || a.pidNS != "12" || a.uidFrom != 10001 || a.uidTo != 60000 || len(a.jumps) != 1 {
+	if a := got[0]; a.name != "ARTEX-EXEC-0000000a" || a.pid != 7 || a.pidNS != "12" || a.uidFrom != 10001 || a.uidTo != 60000 || len(a.jumps) != 1 {
 		t.Errorf("a: %+v", a)
 	}
-	if b := got[1]; b.name != "ARTEX-EXEC-b" || b.pid != 8 || b.uidFrom != 5 || b.uidTo != 5 {
+	if b := got[1]; b.name != "ARTEX-EXEC-0000000b" || b.pid != 8 || b.uidFrom != 5 || b.uidTo != 5 {
 		t.Errorf("b: %+v", b)
 	}
 }
