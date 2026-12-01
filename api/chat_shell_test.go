@@ -88,6 +88,8 @@ func TestCommandTargetsBareHosts(t *testing.T) {
 		{"nc -vnw 2 db.corp 5432", []string{"db.corp"}},
 		{"ncat -xproxy.example.net:3128 app.example.com 80", []string{"proxy.example.net", "app.example.com"}},
 		{"traceroute -nm 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"mtr -rw edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"mtr -rwc 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
 		{"host -at mx example.org", []string{"example.org"}},
 		{"whois -Hh whois.example.net example.io", []string{"whois.example.net", "example.io"}},
 		{"nmap -sV -Pn -oN scan.txt box.htb", []string{"box.htb"}},
