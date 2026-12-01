@@ -723,7 +723,7 @@ func cmdServe(args []string) {
 	}
 	removeEgress, err := setupExecEgress(ctx, execCfg, proxyListen, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
-	})
+	}, auditLog)
 	if err != nil {
 		slog.Error("restricting executors' egress failed", "err", err)
 		os.Exit(1)
@@ -1197,7 +1197,7 @@ var canLimitExecCaps = tools.CanLimitExecCaps
 // undo the restriction, so that fails too; with the mode off it is only
 // warned about, since executors ran with the full bounding set before it
 // was limited.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error)) (func(), error) {
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -1208,6 +1208,10 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 			slog.Warn("serve lacks CAP_SETPCAP: chat agents' commands and capture_command_output keep the server's full capability bounding set, so a setuid or file-capability program can give them any capability serve holds; grant CAP_SETPCAP to limit it")
 		}
 		return nil, nil
+	}
+	pin, err := api.ResolveEgressPin(os.Getenv)
+	if err != nil {
+		return nil, err
 	}
 	if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s cannot restrict executors: %s; set it to off to run them unrestricted", mode, reason)
@@ -1224,6 +1228,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
 	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)
+	pins := api.NewScopeEgress(pin, api.EgressMoveAlert(auditor))
 	scopeEgress := func() ([]netip.Prefix, error) {
 		rules, err := scope(ctx)
 		if err != nil {
@@ -1231,7 +1236,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 		}
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return api.ScopeEgress(lctx, rules, lookup), nil
+		return pins.Allow(lctx, rules, lookup), nil
 	}
 	var allow []netip.Prefix
 	if mode == api.EgressScope {
