@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- The Docker image now pins nuclei 3.11.1 (was 3.3.7), which fixes the template injection and signature bypass advisories where a scanned target could reach code execution in the agent container (CVE-2024-43405, CVE-2026-41645, CVE-2026-76802, among others in the 3.10.0 and earlier range).
+- ShellRisk flags nuclei runs that enable code templates (`-code`, 30 pts) or load templates from a remote URL (`-turl`, `-template-url`, or a URL passed to `-t`/`-templates`; 30 pts).
+
 ## [0.10.1] - 2026-12-01
 
 ### Fixed
