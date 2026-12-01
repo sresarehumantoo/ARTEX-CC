@@ -613,6 +613,7 @@ func TestScriptArgs(t *testing.T) {
 		{"scp -i ./-S f x.htb:", nil},
 		{"scp -S ssh f x.htb:", nil},
 		{"sftp -S ./wrap.sh x.htb", []string{"./wrap.sh"}},
+		{"./scp -S ./wrap.sh f x.htb:", []string{"./scp", "./wrap.sh"}},
 		{"sftp -s ./server x.htb", nil},
 		{"ssh -S ./ctl x.htb", nil},
 	} {

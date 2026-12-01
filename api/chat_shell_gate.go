@@ -930,18 +930,19 @@ func (c *shellCommand) executedScripts() []gateScript {
 // its interpreter options preload, then the script.
 func scriptArgs(prog string, args []string) []string {
 	name := filepath.Base(prog)
-	if tool := hostTools[name]; tool.programFlags != nil {
-		return tool.programs(args)
-	}
 	in, ok := interpreters[name]
 	if !ok && pythonName.MatchString(name) {
 		in, ok = pythonInterpreter, true
 	}
 	if !ok {
+		var files []string
 		if strings.Contains(prog, "/") {
-			return []string{prog}
+			files = append(files, prog)
 		}
-		return nil
+		if tool := hostTools[name]; tool.programFlags != nil {
+			files = append(files, tool.programs(args)...)
+		}
+		return files
 	}
 	var files []string
 	for i := 0; i < len(args); i++ {
