@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - Web UI chat events now record which subagent produced them (#367). The runner keeps Claude Code's stream-json `parent_tool_use_id` on each text, thinking, tool call and tool result as `parent_tool_use_id`, and the chat page nests a subagent's steps under the `Agent` call that started it, labeled with the subagent type and description, open while it runs and collapsed once it returns. A subagent running on another model no longer marks the conversation's model as mismatched.
+### Fixed
+- Clearing all traffic now also removes body text still waiting for the full-text indexer when its exchange was replaced by a later one with the same id (#455). That text was left behind until the indexer reached it, or until the next start if it was stopped.
 
 ## [0.11.1] - 2026-12-01
 
