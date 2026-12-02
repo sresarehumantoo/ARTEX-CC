@@ -453,6 +453,9 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install -i https://pypi.org./simple foo", false},
 		{"pip install -i http://pypi.org/simple foo", true},
 		{"pip install -i https://pypi%2eorg/simple foo", true},
+		{"pip install -i https://evil.invalid%2f@pypi.org/simple foo", true},
+		{`pip install -i "https://pypi.org/simple http://evil.invalid/simple" foo`, true},
+		{`pip install -i 'https://evil.invalid\@pypi.org/simple' foo`, true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
