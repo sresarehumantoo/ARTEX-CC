@@ -2166,6 +2166,40 @@ func TestKubeServerFlags(t *testing.T) {
 	}
 }
 
+func TestConfigChdir(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	for path, data := range map[string]string{
+		"kc":               "clusters:\n- cluster:\n    server: https://top.evil.com\n",
+		"sub/kc":           "clusters:\n- cluster:\n    server: https://sub.evil.com\n",
+		"sub/.kube/config": "clusters:\n- cluster:\n    server: https://subhome.evil.com\n",
+	} {
+		p := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		cmd     string
+		want    []string
+		blocked bool
+	}{
+		{"env -C sub kubectl --kubeconfig kc get pods", []string{"top.evil.com", "sub.evil.com", "evil.com", "subhome.evil.com"}, false},
+		{"sudo -D sub kubectl --kubeconfig kc get pods", []string{"top.evil.com", "sub.evil.com", "evil.com", "subhome.evil.com"}, false},
+		{"env --chdir=sub KUBECONFIG=kc kubectl get pods", []string{"top.evil.com", "sub.evil.com", "evil.com", "subhome.evil.com"}, false},
+		{"env -iCsub KUBECONFIG=kc kubectl get pods", []string{"top.evil.com", "sub.evil.com", "evil.com", "subhome.evil.com"}, false},
+		{"env -i -C sub kubectl get pods", []string{"evil.com", "subhome.evil.com"}, false},
+		{"env -C $D kubectl get pods", []string{"evil.com"}, true},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || (sc.cfgUnreadable != "") != c.blocked {
+			t.Errorf("%q: got %v, unreadable %q, want %v, blocked %v", c.cmd, got, sc.cfgUnreadable, c.want, c.blocked)
+		}
+	}
+}
+
 func TestEmptyKubeconfigIsUnset(t *testing.T) {
 	_, ws := defaultConfigWorkspace(t)
 	for _, cmd := range []string{

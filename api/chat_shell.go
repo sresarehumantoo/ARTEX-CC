@@ -856,6 +856,7 @@ func (s *configScan) segment(seg segment) {
 	if aws {
 		flags["--config"] = "AWS_CONFIG_FILE"
 	}
+	s.chdirs(seg)
 	for i, w := range seg.raw {
 		if !strings.ContainsAny(w, "=-") {
 			continue
@@ -879,6 +880,40 @@ func (s *configScan) segment(seg segment) {
 				} else if p == flag && i+1 < len(seg.raw) {
 					s.add(configValue{name, seg.raw[i+1], ""})
 				}
+			}
+		}
+	}
+}
+
+// chdirs gathers the directories env -C or --chdir, or sudo -D or --chdir,
+// in seg starts its command in, as dir values: each such option anywhere
+// after an env or sudo word counts.
+func (s *configScan) chdirs(seg segment) {
+	letter := byte(0)
+	for i, w := range seg.raw {
+		p := w
+		if strings.ContainsAny(w, "'\"\\$`") {
+			vals, _ := wordValues(w, nil, nil)
+			p = vals[0]
+		}
+		switch base := filepath.Base(p); {
+		case base == "env":
+			letter = 'C'
+		case base == "sudo":
+			letter = 'D'
+		case letter == 0:
+		case p == "--chdir" && i+1 < len(seg.raw):
+			s.add(configValue{"dir", seg.raw[i+1], ""})
+		case strings.HasPrefix(p, "--chdir="):
+			s.add(configValue{"dir", w, "--chdir="})
+		case len(p) > 1 && p[0] == '-' && p[1] != '-':
+			k := strings.IndexByte(p, letter)
+			switch {
+			case k < 0:
+			case k < len(p)-1:
+				s.add(configValue{"dir", w, p[:k+1]})
+			case i+1 < len(seg.raw):
+				s.add(configValue{"dir", seg.raw[i+1], ""})
 			}
 		}
 	}
@@ -1135,12 +1170,11 @@ func (c *shellCommand) configFileTargets() []string {
 	}
 	var targets []string
 	seen := map[string]bool{}
-	dirs := []string{c.ws.Cwd}
-	if c.ws.Cwd == "" {
-		if wd, err := os.Getwd(); err == nil {
-			dirs[0] = wd
-		}
+	start := c.ws.Cwd
+	if start == "" {
+		start, _ = os.Getwd()
 	}
+	var dirs []string
 	block := func(word string) {
 		if c.cfgUnreadable == "" {
 			c.cfgUnreadable = word
@@ -1202,6 +1236,7 @@ func (c *shellCommand) configFileTargets() []string {
 			}
 		}
 		scanned = len(texts)
+		dirs = s.dirs(start, c.defaultHomes(), block)
 		homes = s.homes(c.defaultHomes(), dirs, block)
 		switch {
 		case s.tools["kube"] && !done["kube"]:
@@ -1219,6 +1254,32 @@ func (c *shellCommand) configFileTargets() []string {
 			return targets
 		}
 	}
+}
+
+// dirs are the directories a tool may start in: start, where the command
+// does, and each that a dir value names, resolved against start.
+func (s *configScan) dirs(start string, homes []string, block func(string)) []string {
+	dirs := []string{start}
+	for _, v := range s.values {
+		if v.name != "dir" {
+			continue
+		}
+		words, known := wordValues(v.word, homes, []string{start})
+		if !known {
+			block(v.word)
+			continue
+		}
+		for _, w := range words {
+			d := strings.TrimPrefix(w, v.prefix)
+			if !filepath.IsAbs(d) && start != "" {
+				d = filepath.Join(start, d)
+			}
+			if !slices.Contains(dirs, d) {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	return dirs
 }
 
 // homes are the directories that may be a tool's HOME: defaults, dirs and
