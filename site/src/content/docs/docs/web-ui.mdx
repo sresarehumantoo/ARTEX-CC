@@ -158,7 +158,7 @@ A shell command's risk is scored by fixed signals, no model involved: destructiv
 
 A call an `ask` rule matches waits. It shows up in the conversation with **Approve** and **Deny**, and on the Intercept page's Approvals tab. If nobody decides within `ARTEX_APPROVAL_TIMEOUT` (default `5m`) the call is denied and the approval marked expired, and an approval whose call stopped waiting, after a restart for example, shows as expired too. A call whose conversation is stopped or held while it waits is denied and its approval expired. A wait counts as activity, so the wrap-up grace stop does not end the conversation meanwhile. The agent sees why a call was denied.
 
-New engagements start with three rules: ask for high-risk shell commands, deny `mcp__artex__dismiss_finding`, and allow every other ARTEX tool. Earlier versions seeded "ask for every `Bash` call" while nothing enforced it; that seed, left unchanged, becomes the high-risk rule, so turning enforcement on does not make every command wait.
+New engagements start with four rules: ask for high-risk shell commands, ask for shell commands with a signal that alone only reaches `medium` but runs code or data a target supplies (`deserialization`, `unsafe-yaml`, `pip-index`, `npm-registry`, `pythonpath`, `sys-path`, `python-startup`, `nuclei-code`, `nuclei-remote-templates`), deny `mcp__artex__dismiss_finding`, and allow every other ARTEX tool. An existing rule file gets the second rule once, on the first load after upgrading, recorded in `intercept_seeds.json` so that deleting it sticks. Earlier versions seeded "ask for every `Bash` call" while nothing enforced it; that seed, left unchanged, becomes the high-risk rule, so turning enforcement on does not make every command wait.
 
 ### Chat shell
 

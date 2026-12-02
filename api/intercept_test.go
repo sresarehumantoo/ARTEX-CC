@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -14,7 +15,7 @@ func TestInterceptRulesCRUD(t *testing.T) {
 
 	code, body := agentsDo(t, srv, "GET", "/api/intercept/rules", "")
 	var rules []InterceptRule
-	if err := json.Unmarshal(body, &rules); err != nil || code != 200 || len(rules) != 3 {
+	if err := json.Unmarshal(body, &rules); err != nil || code != 200 || len(rules) != 4 {
 		t.Fatalf("seed: code=%d len=%d err=%v", code, len(rules), err)
 	}
 	if rules[0].Pattern != "high" || rules[0].Scope != "risk" || rules[0].Action != "ask" || !rules[0].Enabled {
@@ -689,6 +690,89 @@ func TestOldBashSeedMigrates(t *testing.T) {
 	if stored[0].Scope != "risk" {
 		t.Error("the migration was not saved")
 	}
+}
+
+func TestUntrustedCodeSeed(t *testing.T) {
+	isSeed := func(r InterceptRule) bool {
+		return r.Scope == "signal" && r.Pattern == untrustedCodeSeed.Pattern && r.Action == "ask"
+	}
+	count := func(rules []InterceptRule) int {
+		n := 0
+		for _, r := range rules {
+			if isSeed(r) {
+				n++
+			}
+		}
+		return n
+	}
+	load := func(t *testing.T, a *API) []InterceptRule {
+		t.Helper()
+		rules, err := a.loadRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+
+	for _, sig := range strings.Split(untrustedCodeSeed.Pattern, ",") {
+		if !isRiskSignal(sig) {
+			t.Errorf("the seed names unknown signal %q", sig)
+		}
+	}
+
+	t.Run("fresh", func(t *testing.T) {
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
+		if n := count(load(t, a)); n != 1 {
+			t.Fatalf("fresh file has %d untrusted-code rules", n)
+		}
+		if n := count(load(t, a)); n != 1 {
+			t.Errorf("second load has %d", n)
+		}
+	})
+
+	t.Run("existing file", func(t *testing.T) {
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
+		old := []InterceptRule{
+			{ID: "r1", Pattern: "high", Scope: "risk", Action: "ask", Enabled: true},
+			{ID: "r2", Pattern: "Write", Scope: "tool_name", Action: "deny", Enabled: true},
+		}
+		if err := a.files.WriteJSON(interceptRulesPath, old); err != nil {
+			t.Fatal(err)
+		}
+		rules := load(t, a)
+		if len(rules) != 3 || count(rules) != 1 || rules[0] != old[0] || rules[1] != old[1] || !rules[2].Enabled {
+			t.Fatalf("after migration: %+v", rules)
+		}
+		var stored []InterceptRule
+		if err := a.files.ReadJSON(interceptRulesPath, &stored); err != nil || count(stored) != 1 {
+			t.Fatalf("not saved: %+v %v", stored, err)
+		}
+		if n := count(load(t, a)); n != 1 {
+			t.Errorf("second load has %d", n)
+		}
+		if err := a.files.WriteJSON(interceptRulesPath, old); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(load(t, a)); n != 0 {
+			t.Errorf("a rule the operator deleted came back")
+		}
+	})
+
+	t.Run("existing file that already has it", func(t *testing.T) {
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
+		mine := untrustedCodeSeed
+		mine.ID, mine.Description, mine.Enabled = "mine", "my own", false
+		if err := a.files.WriteJSON(interceptRulesPath, []InterceptRule{mine}); err != nil {
+			t.Fatal(err)
+		}
+		if rules := load(t, a); len(rules) != 1 || rules[0] != mine {
+			t.Errorf("the operator's copy was duplicated or changed: %+v", rules)
+		}
+		var seeds appliedSeeds
+		if err := a.files.ReadJSON(seedsPath, &seeds); err != nil || !slices.Contains(seeds.Applied, "untrusted-code-ask") {
+			t.Errorf("not recorded: %+v %v", seeds, err)
+		}
+	})
 }
 
 func TestSignalRules(t *testing.T) {

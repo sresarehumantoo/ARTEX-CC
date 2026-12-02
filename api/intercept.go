@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 const (
 	interceptRulesPath = "intercept_rules.json"
+	seedsPath          = "intercept_seeds.json"
 	approvalsPath      = "approvals.json"
 	approvalsTopic     = "approvals"
 )
@@ -70,6 +72,29 @@ func newInterceptID(prefix string) string {
 
 var highRiskSeed = InterceptRule{Pattern: riskHigh, Scope: "risk", Action: "ask", Description: "Require approval for high-risk shell commands"}
 
+// untrustedCodeSeed asks before the signals that alone only reach medium
+// risk but run code a target supplied: loading its data or its packages.
+var untrustedCodeSeed = InterceptRule{
+	Pattern:     "deserialization,unsafe-yaml,pip-index,npm-registry,pythonpath,sys-path,python-startup,nuclei-code,nuclei-remote-templates",
+	Scope:       "signal",
+	Action:      "ask",
+	Description: "Require approval for shell commands that load untrusted code or data",
+}
+
+// seedMigrations names the seed rules added after the first seed, each
+// added once to an existing rule file and recorded in seedsPath, so a rule
+// the operator deletes stays deleted.
+var seedMigrations = []struct {
+	name string
+	rule InterceptRule
+}{
+	{"untrusted-code-ask", untrustedCodeSeed},
+}
+
+type appliedSeeds struct {
+	Applied []string `json:"applied"`
+}
+
 // isOldBashSeed matches the seed rule from before rules were enforced, which
 // would have made every shell command wait for approval.
 func isOldBashSeed(r InterceptRule) bool {
@@ -80,6 +105,7 @@ func seedRules() []InterceptRule {
 	now := time.Now().UTC()
 	seeds := []InterceptRule{
 		highRiskSeed,
+		untrustedCodeSeed,
 		{Pattern: "mcp__artex__dismiss_finding", Scope: "tool_name", Action: "deny", Description: "Block auto-dismissing findings"},
 		{Pattern: "mcp__artex__*", Scope: "tool_name", Action: "allow", Description: "Allow all ARTEX tools by default"},
 	}
@@ -96,7 +122,14 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 	err := a.files.ReadJSON(interceptRulesPath, &rules)
 	if errors.Is(err, os.ErrNotExist) {
 		rules = seedRules()
-		return rules, a.files.WriteJSON(interceptRulesPath, rules)
+		if err := a.files.WriteJSON(interceptRulesPath, rules); err != nil {
+			return nil, err
+		}
+		var seeds appliedSeeds
+		for _, m := range seedMigrations {
+			seeds.Applied = append(seeds.Applied, m.name)
+		}
+		return rules, a.files.WriteJSON(seedsPath, seeds)
 	}
 	if err != nil {
 		return nil, err
@@ -111,8 +144,34 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 			migrated = true
 		}
 	}
+	var seeds appliedSeeds
+	if err := a.files.ReadJSON(seedsPath, &seeds); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	seeded := false
+	for _, m := range seedMigrations {
+		if slices.Contains(seeds.Applied, m.name) {
+			continue
+		}
+		seeds.Applied = append(seeds.Applied, m.name)
+		seeded = true
+		if slices.ContainsFunc(rules, func(r InterceptRule) bool {
+			return r.Pattern == m.rule.Pattern && r.Scope == m.rule.Scope && r.Action == m.rule.Action
+		}) {
+			continue
+		}
+		r := m.rule
+		r.ID, r.Enabled, r.CreatedAt = newInterceptID("r"), true, time.Now().UTC()
+		rules = append(rules, r)
+		migrated = true
+	}
 	if migrated {
-		return rules, a.files.WriteJSON(interceptRulesPath, rules)
+		if err := a.files.WriteJSON(interceptRulesPath, rules); err != nil {
+			return nil, err
+		}
+	}
+	if seeded {
+		return rules, a.files.WriteJSON(seedsPath, seeds)
 	}
 	return rules, nil
 }
