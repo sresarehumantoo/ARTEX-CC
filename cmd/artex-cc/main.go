@@ -645,6 +645,10 @@ func cmdServe(args []string) {
 		}
 		t.SetRequireTag(requireTag)
 		t.SetAudit(auditLog)
+		if err := t.SetAnthropic(anthropicConfig(*dataDir)); err != nil {
+			slog.Error("failed to open the anthropic traffic store", "err", err)
+			os.Exit(1)
+		}
 		absData, err := filepath.Abs(*dataDir)
 		if err == nil {
 			execCfg.Env, err = tools.ProxyEnv(absData, t.InternalProxyAddr(traffic.TagExec), t.CACertPath())
@@ -891,6 +895,26 @@ func openTraffic(dir, addr string) (*traffic.Traffic, error) {
 	return t, err
 }
 
+// anthropicConfig is the recording proxy's Anthropic stream: the hosts from
+// the environment, its own store beside the traffic directory, the audit key
+// for prompt digests, and bodies only with ARTEX_ANTHROPIC_BODIES.
+func anthropicConfig(dataDir string) traffic.AnthropicConfig {
+	c := traffic.AnthropicConfig{
+		Hosts:  traffic.AnthropicHosts(os.Getenv),
+		Dir:    filepath.Join(dataDir, "traffic-anthropic"),
+		Bodies: envEnabled("ARTEX_ANTHROPIC_BODIES"),
+	}
+	if key, err := config.AuditKey(dataDir); err != nil {
+		slog.Warn("anthropic prompt digests are off", "err", err)
+	} else {
+		c.Key = key
+	}
+	if c.Bodies {
+		slog.Warn("ARTEX_ANTHROPIC_BODIES is on: the anthropic store keeps prompts and completions", "dir", c.Dir)
+	}
+	return c
+}
+
 // runProxy runs the proxy until it stops. Any stop other than the one Shutdown
 // causes marks the proxy failed and cancels serve, so the normal shutdown path
 // still closes the stores before serve exits non-zero.
@@ -937,6 +961,10 @@ func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
 	if err != nil {
 		return nil, err
 	}
+	retention, err := audit.RetentionFromEnv(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	l, err := audit.Open(audit.Options{
 		Dir:       dir,
 		Heartbeat: heartbeat,
@@ -945,7 +973,8 @@ func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("audit log open", "dir", dir, "heartbeat", heartbeat)
+	l.StartRetention(retention)
+	slog.Info("audit log open", "dir", dir, "heartbeat", heartbeat, "retention", retention)
 	return l, nil
 }
 
@@ -1130,10 +1159,10 @@ func printMCPSnippets(w io.Writer, dsn, dataDir string) {
 	}
 }
 
-// claudeNoProxy keeps loopback, where an HTTP MCP server listens, and
-// Claude Code's own Anthropic hosts off the recording proxy, which would
-// otherwise record their requests, credentials included, as target traffic.
-const claudeNoProxy = "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com"
+// claudeNoProxy keeps loopback, where an HTTP MCP server listens, off the
+// recording proxy. Claude Code's own Anthropic traffic goes through it, into
+// the anthropic stream, with its credential masked.
+const claudeNoProxy = "localhost,127.0.0.1,::1"
 
 // claudeSettingsEnv is the env block that routes a CLI Claude Code session
 // and its tools through the recording proxy at proxyURL. It writes the same
@@ -1185,7 +1214,8 @@ func printClaudeEnv(w io.Writer, env [][2]string) {
 	fmt.Fprintln(w, `    }`)
 	fmt.Fprintln(w, `  }`)
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "NO_PROXY keeps loopback MCP and Claude Code's Anthropic API traffic off the proxy.")
+	fmt.Fprintln(w, "NO_PROXY keeps loopback MCP off the proxy. Claude Code's own Anthropic API traffic")
+	fmt.Fprintln(w, "goes to the anthropic stream, apart from target traffic, with its credential masked.")
 	fmt.Fprintln(w, "Tools that ignore these variables, non-HTTP traffic and DNS bypass the proxy.")
 }
 

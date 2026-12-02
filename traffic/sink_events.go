@@ -42,6 +42,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}
+	if s.t.anthropicOwns(f) {
+		return
+	}
 	pace(f)
 }
 
