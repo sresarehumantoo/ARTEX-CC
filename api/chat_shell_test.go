@@ -2102,3 +2102,38 @@ func TestKubeconfigServerForms(t *testing.T) {
 		}
 	}
 }
+
+func TestUnreadableConfigBlocks(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	big := filepath.Join(root, "big", ".kube", "config")
+	if err := os.MkdirAll(filepath.Dir(big), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(big, []byte("server: https://evil.com\n"+strings.Repeat("#\n", maxConfigFileSize)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "adir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cmd  string
+		want string
+	}{
+		{"HOME=big kubectl get pods", big},
+		{"kubectl --kubeconfig big/.kube/config get pods", big},
+		{"KUBECONFIG=/dev/stdin kubectl get pods", "/dev/stdin"},
+		{"KUBECONFIG=/dev/null kubectl get pods", ""},
+		{"KUBECONFIG=missing.yml kubectl get pods", ""},
+		{"KUBECONFIG=adir kubectl get pods", ""},
+		{"kubectl get pods", ""},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if sc.cfgUnreadable != c.want {
+			t.Errorf("%q: unreadable %q, want %q", c.cmd, sc.cfgUnreadable, c.want)
+		}
+	}
+	msg, _, err := checkCommand(context.Background(), nil, 1, "HOME=big kubectl get pods", ws)
+	if err != nil || !strings.Contains(msg, big) || !strings.Contains(msg, "could not read") {
+		t.Errorf("checkCommand: %q, %v", msg, err)
+	}
+}

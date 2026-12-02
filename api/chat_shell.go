@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -637,16 +638,17 @@ var (
 // when a shell in it reads a script on standard input that the gate cannot
 // see.
 type shellCommand struct {
-	cmd          string
-	ws           Workspace
-	lines        []string
-	scripts      []gateScript
-	cfgTargets   []string
-	found        []string
-	reads        int
-	tooManyReads bool
-	hostsLimited bool
-	stdinUnread  bool
+	cmd           string
+	ws            Workspace
+	lines         []string
+	scripts       []gateScript
+	cfgTargets    []string
+	found         []string
+	reads         int
+	tooManyReads  bool
+	hostsLimited  bool
+	stdinUnread   bool
+	cfgUnreadable string
 }
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
@@ -946,10 +948,10 @@ func (e *commandEnv) env(seg segment) map[string]string {
 // directory the command starts in, below both Cwd and Root, which the
 // agent and whatever it unpacks there can write, and the server user's home
 // when commands keep the server's user. One that does not exist does not
-// count against the read cap. It is best-effort: a file that cannot be
-// read, as the conversation's executor when the runner drops privileges, is
-// silently skipped, so the deny reason never shows what the agent could not
-// read.
+// count against the read cap. A file the tool would read that exists but
+// that the gate cannot read, as the conversation's executor when the runner
+// drops privileges, or that is too large or not a regular file, sets
+// cfgUnreadable, which blocks the command.
 func (c *shellCommand) configFileTargets() []string {
 	var targets []string
 	seen := map[string]bool{}
@@ -958,8 +960,11 @@ func (c *shellCommand) configFileTargets() []string {
 			return
 		}
 		seen[path] = true
-		if data, ok := c.readFile(path, false); ok {
+		data, ok := c.readFile(path, false)
+		if ok {
 			targets = append(targets, parse(data)...)
+		} else if !c.tooManyReads && c.cfgUnreadable == "" && unreadableConfig(path) {
+			c.cfgUnreadable = path
 		}
 	}
 	var homes []string
@@ -1068,6 +1073,24 @@ func configPathList(re *regexp.Regexp, path string, homes []string) []string {
 		}
 	}
 	return paths
+}
+
+// unreadableConfig reports whether path, which the gate failed to read,
+// is a file a tool can still read. A path that does not exist, a
+// directory and /dev/null hold no config; a link to /dev/null, such as
+// /dev/stdin, may be another file in the tool's process.
+func unreadableConfig(path string) bool {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	if fi.IsDir() {
+		return false
+	}
+	return filepath.Clean(path) != os.DevNull
 }
 
 func matchConfigPaths(re *regexp.Regexp, cmd string) []string {
