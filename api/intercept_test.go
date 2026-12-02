@@ -659,6 +659,11 @@ func TestShellRiskDeserialization(t *testing.T) {
 		{`python3 -c 'from pickle import (load, dumps)'`, true},
 		{`python3 -c 'from dill import *'`, true},
 		{`python3 -c 'np.load(os.path.join(d, "x.npy"), allow_pickle=True)'`, true},
+		{`python3 -c "import os, pickle as p; p.loads(b)"`, true},
+		{`python3 -c "import pickle as p, os; p.loads(b)"`, true},
+		{`python3 -c "__import__('pickle').loads(b)"`, true},
+		{`python3 -c "import importlib; importlib.import_module('pickle').loads(b)"`, true},
+		{`python3 -c "import os, pickle as p; p.dumps(b)"`, false},
 	} {
 		reasons := ShellRisk(c.cmd).Reasons
 		got := slices.Contains(reasons, "Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)")

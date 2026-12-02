@@ -110,7 +110,7 @@ var shellRiskSignals = []riskSignal{
 	{"pipes a download into a shell", 30,
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil},
 	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
-		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil, pickleAliasLoads},
+		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b|\b(__import__|import_module)\(\s*['"](cPickle|_pickle|pickle|dill|cloudpickle)['"]\s*\)\.(loads?|Unpickler)\b`), nil, pickleAliasLoads},
 	{reason: "unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", points: 30,
 		re: yamlLoad.re, exclude: yamlLoad.exclude, match: yamlAliasLoads},
 	{"eval/exec on file or variable data", 20,
@@ -220,7 +220,7 @@ func (s riskSignal) hits(cmd string) bool {
 		})
 }
 
-var pickleAlias = regexp.MustCompile(`\bimport\s+(?:cPickle|_pickle|pickle|dill|cloudpickle)\s+as\s+(\w+)`)
+var pickleAlias = regexp.MustCompile(`\bimport\s+[^;\n]*?\b(?:cPickle|_pickle|pickle|dill|cloudpickle)\s+as\s+(\w+)`)
 
 // pickleAliasLoads reports a load through a name pickle, dill or
 // cloudpickle was imported as.
