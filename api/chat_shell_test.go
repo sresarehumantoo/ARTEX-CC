@@ -1918,42 +1918,109 @@ func TestShellPipelineFeeds(t *testing.T) {
 }
 
 func TestPycacheDir(t *testing.T) {
+	syncRemove(t)
 	prefix := t.TempDir()
-	ws := filepath.Join(t.TempDir(), "chat-workspaces", "c1")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	ws = filepath.Join(ws, "chat-workspaces", "c1")
 	if err := os.MkdirAll(ws, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(t.TempDir(), "ws")
-	if err := os.Symlink(ws, link); err != nil {
-		t.Fatal(err)
-	}
 	uid, gid := os.Getuid(), os.Getgid()
+	mine := func(o int) bool { return o == uid }
 	leaf := filepath.Join(prefix, ws)
-	if err := os.MkdirAll(leaf, 0o700); err != nil {
+	if err := pycacheDir(prefix, ws, uid, gid, mine); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(leaf, "old.cpython-312.pyc"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := pycacheDir(prefix, link, uid, gid); err != nil {
+	if err := pycacheDir(prefix, ws, uid, gid, mine); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{filepath.Join(prefix, link), leaf} {
-		fi, err := os.Stat(p)
-		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
-			t.Fatalf("%s: %v %v", p, fi, err)
-		}
-		if entries, _ := os.ReadDir(p); len(entries) != 0 {
-			t.Errorf("%s not emptied: %v", p, entries)
-		}
+	fi, err := os.Lstat(leaf)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("%s: %v %v", leaf, fi, err)
 	}
-	if fi, err := os.Stat(filepath.Dir(filepath.Join(prefix, link))); err != nil || fi.Mode().Perm() != 0o711 {
+	if entries, _ := os.ReadDir(leaf); len(entries) != 0 {
+		t.Errorf("%s not emptied: %v", leaf, entries)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(leaf)); len(entries) != 1 {
+		t.Errorf("the old leaf was left behind: %v", entries)
+	}
+	if fi, err := os.Stat(filepath.Dir(leaf)); err != nil || fi.Mode().Perm() != 0o711 {
 		t.Errorf("parent mode: %v %v", fi, err)
 	}
-	if err := pycacheDir(filepath.Join(prefix, "missing"), ws, uid, gid); err != nil {
+	if err := pycacheDir(filepath.Join(prefix, "missing"), ws, uid, gid, mine); err != nil {
 		t.Errorf("missing prefix: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(prefix, "missing")); !os.IsNotExist(err) {
 		t.Errorf("a missing prefix was created: %v", err)
+	}
+}
+
+func TestPycacheDirLeavesTheSystemCacheAlone(t *testing.T) {
+	syncRemove(t)
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	prefix := filepath.Join(root, "prefix")
+	stdlib := filepath.Join(root, "usr", "lib", "python3.12")
+	sysCache := filepath.Join(prefix, stdlib)
+	if err := os.MkdirAll(filepath.Join(stdlib, "site-packages"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sysCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pyc := filepath.Join(sysCache, "os.cpython-312.pyc")
+	if err := os.WriteFile(pyc, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "ws-link")
+	if err := os.Symlink(stdlib, link); err != nil {
+		t.Fatal(err)
+	}
+	// The system cache stands for root's: no executor owns it.
+	nobody := func(int) bool { return false }
+	uid, gid := os.Getuid(), os.Getgid()
+	for _, ws := range []string{link, stdlib, filepath.Join(root, "usr"), filepath.Join(stdlib, "site-packages")} {
+		if err := pycacheDir(prefix, ws, uid, gid, nobody); err == nil {
+			t.Errorf("%s: no error", ws)
+		}
+		if _, err := os.Stat(pyc); err != nil {
+			t.Fatalf("%s: the system cache was removed: %v", ws, err)
+		}
+		if fi, _ := os.Stat(sysCache); fi.Mode().Perm() != 0o755 {
+			t.Fatalf("%s: the system cache changed mode: %v", ws, fi.Mode())
+		}
+	}
+}
+
+func syncRemove(t *testing.T) {
+	orig := removeOldPycache
+	removeOldPycache = func(p string) { _ = os.RemoveAll(p) }
+	t.Cleanup(func() { removeOldPycache = orig })
+}
+
+func TestPycacheDirRemovesTheOldLeafAside(t *testing.T) {
+	var removed []string
+	orig := removeOldPycache
+	removeOldPycache = func(p string) { removed = append(removed, p) }
+	t.Cleanup(func() { removeOldPycache = orig })
+	prefix := t.TempDir()
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	uid, gid := os.Getuid(), os.Getgid()
+	mine := func(o int) bool { return o == uid }
+	for range 2 {
+		if err := pycacheDir(prefix, ws, uid, gid, mine); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(prefix, ws, "m.pyc"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(removed) != 1 || filepath.Dir(removed[0]) != filepath.Dir(filepath.Join(prefix, ws)) {
+		t.Fatalf("removed %v", removed)
+	}
+	if _, err := os.Stat(filepath.Join(removed[0], "m.pyc")); err != nil {
+		t.Errorf("the old leaf was not moved aside whole: %v", err)
 	}
 }

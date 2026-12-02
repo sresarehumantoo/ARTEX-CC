@@ -435,8 +435,8 @@ func (r *Runner) chownWorkspace(id, dir string) error {
 	if err := lchown(dir, uid, gid); err != nil {
 		return err
 	}
-	if err := pycacheDir(pycachePrefix, dir, uid, gid); err != nil {
-		return fmt.Errorf("prepare the workspace's Python bytecode directory: %w", err)
+	if err := pycacheDir(pycachePrefix, dir, uid, gid, func(o int) bool { return o >= r.shell.UID && o < r.shell.UID+execIDRange }); err != nil {
+		slog.Warn("no Python bytecode directory for the workspace; py_compile there will fail", "conversation", id, "err", err)
 	}
 	if r.shell.Accounts {
 		if err := addExecAccount(passwdFile, groupFile, uid, gid, dir); err != nil {
@@ -562,14 +562,28 @@ var lchown = os.Lchown
 
 var pycachePrefix = tools.PythonPycachePrefix
 
+var removeOldPycache = func(path string) {
+	go func() {
+		if err := os.RemoveAll(path); err != nil { //nolint:gosec // a leaf pycacheDir renamed aside below the root-owned prefix
+			slog.Warn("removing an old Python bytecode directory failed", "path", path, "err", err)
+		}
+	}()
+}
+
 // pycacheDir gives the executor uid and gid a fresh, empty directory where
 // Python's pycache prefix mirrors workspace dir, so py_compile on a
 // workspace file works while the rest of the prefix, the prebuilt system
 // modules included, stays root's. It is outside the workspace, so nothing
-// unpacked there lands in it, and it is emptied on each start, so bytecode
+// unpacked there lands in it, and it is replaced on each start, so bytecode
 // does not outlive the conversation's process. Without the prefix it does
 // nothing.
-func pycacheDir(prefix, dir string, uid, gid int) error {
+//
+// It runs as root, so it refuses what could make it remove or chown the
+// system cache: a workspace reached through a symlink, a mirror directory
+// that already holds a file (the system cache does, the directories made
+// here never do), and an existing leaf no executor owns. The old leaf is
+// renamed aside and removed in the background, which can take seconds.
+func pycacheDir(prefix, dir string, uid, gid int, executorOwned func(int) bool) error {
 	if fi, err := os.Lstat(prefix); err != nil || !fi.IsDir() {
 		return nil
 	}
@@ -577,26 +591,57 @@ func pycacheDir(prefix, dir string, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	paths := []string{abs}
-	if real, err := filepath.EvalSymlinks(abs); err == nil && real != abs {
-		paths = append(paths, real)
+	if real, err := filepath.EvalSymlinks(abs); err != nil {
+		return err
+	} else if real != abs {
+		return fmt.Errorf("workspace %s is reached through a symlink", abs)
 	}
-	for _, p := range paths {
-		leaf := filepath.Join(prefix, p)
-		if err := os.RemoveAll(leaf); err != nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
+	leaf := filepath.Join(prefix, abs)
+	rel, err := filepath.Rel(prefix, filepath.Dir(leaf))
+	if err != nil {
+		return err
+	}
+	p := prefix
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		p = filepath.Join(p, part)
+		entries, err := os.ReadDir(p) //nolint:gosec // a mirror directory below the root-owned prefix
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(leaf), 0o711); err != nil { //nolint:gosec // traverse only, as for the workspaces, so no executor lists conversation ids
-			return err
+		if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", p)
 		}
-		if err := os.Mkdir(leaf, 0o700); err != nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
-			return err
-		}
-		if err := lchown(leaf, uid, gid); err != nil {
-			return err
+		for _, e := range entries {
+			if !e.IsDir() {
+				return fmt.Errorf("%s holds files, so it is not one of the executors' directories", p)
+			}
 		}
 	}
-	return nil
+	if fi, err := os.Lstat(leaf); err == nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
+		owner, ok := fileOwner(fi)
+		if !fi.IsDir() || !ok || !executorOwned(owner) {
+			return fmt.Errorf("%s exists and no executor owns it", leaf)
+		}
+		var b [8]byte
+		_, _ = rand.Read(b[:])
+		old := filepath.Join(filepath.Dir(leaf), "."+filepath.Base(leaf)+".old-"+hex.EncodeToString(b[:]))
+		if err := os.Rename(leaf, old); err != nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
+			return err
+		}
+		removeOldPycache(old)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(leaf), 0o711); err != nil { //nolint:gosec // traverse only, as for the workspaces, so no executor lists conversation ids
+		return err
+	}
+	if err := os.Mkdir(leaf, 0o700); err != nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
+		return err
+	}
+	return lchown(leaf, uid, gid)
 }
 
 // migrateWorkspace gives everything below dir that uid from owns to uid and
