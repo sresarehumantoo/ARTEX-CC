@@ -100,6 +100,10 @@ When the error comes from `ip6tables-restore` while `iptables-restore` worked, t
 
 `serve` runs as root but without `CAP_SETPCAP`, as under a runtime that drops it while keeping the rest, so it cannot take capabilities out of the bounding set of chat agents' commands and `capture_command_output`. They still run as unprivileged uids, but a setuid or file-capability program could hand them any capability `serve` holds. With `ARTEX_EXEC_EGRESS` off, `serve` warns and runs them with the full bounding set; with it on, `serve` refuses to start, since `CAP_NET_ADMIN` regained that way would undo the restriction. Grant the capability back (`cap_add: [SETPCAP]`, or remove it from `cap_drop`); Docker's default set includes it.
 
+## Agents' `nmap` or `ssh` fails with `connection refused` or `Operation not permitted`
+
+In Docker, [executor egress](/docs/web-ui/#executor-egress) is `scope` by default, so chat agents' commands reach directly only the in-scope IPs and CIDRs and the addresses in-scope domain names themselves resolve to. With no scope rules nothing is reachable beyond the proxy, and a `*.example.com` rule covers `example.com` alone. Add the target's IP or a CIDR to the scope; it takes effect within 30 seconds. HTTP and HTTPS through the proxy reach any host regardless. To lift the restriction, set `ARTEX_EXEC_EGRESS=off` in `.env`.
+
 ## Agents cannot reach a lab on the Docker host
 
 From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.
