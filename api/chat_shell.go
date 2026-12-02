@@ -811,6 +811,29 @@ var (
 // unknownValue stands for a value a shell substitution produces.
 const unknownValue = "$(...)"
 
+// offlineCommand reports whether a tool, run with args, reaches no cluster
+// and so reads no config. Only a subcommand in the first argument counts,
+// so that the value of a global option cannot pose as one.
+func offlineCommand(tool string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch tool {
+	case "kubectl":
+		if args[0] == "version" {
+			end := slices.Index(args, "--")
+			if end < 0 {
+				end = len(args)
+			}
+			return slices.Contains(args[1:end], "--client") || slices.Contains(args[1:end], "--client=true")
+		}
+		return slices.Contains([]string{"completion", "help", "config"}, args[0])
+	case "helm":
+		return slices.Contains([]string{"version", "completion", "help", "env"}, args[0])
+	}
+	return false
+}
+
 // flagValue is the value of flag in args, attached with = or the next
 // argument, and whether flag is there. Arguments after -- or a comment are
 // not options.
@@ -1053,7 +1076,7 @@ func (c *shellCommand) configFileTargets() []string {
 		for _, seg := range segs {
 			prog, args := simpleCommand(seg.words)
 			for _, tool := range commandNames(prog) {
-				if toolConfigs[tool] == nil {
+				if toolConfigs[tool] == nil || offlineCommand(tool, args) {
 					continue
 				}
 				vars := env.env(seg)

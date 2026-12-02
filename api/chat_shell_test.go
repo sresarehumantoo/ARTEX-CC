@@ -2232,3 +2232,33 @@ func TestDefaultConfigExpandsHome(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineToolCommandsReadNoConfig(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	if err := os.MkdirAll(filepath.Join(root, "big", ".kube"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "big", ".kube", "config"), []byte(strings.Repeat("#\n", maxConfigFileSize)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cmd     string
+		blocked bool
+	}{
+		{"HOME=big kubectl version --client", false},
+		{"HOME=big kubectl completion bash", false},
+		{"HOME=big kubectl config get-contexts", false},
+		{"HOME=big helm version", false},
+		{"HOME=big kubectl version", true},
+		{"HOME=big kubectl version -- --client", true},
+		{"HOME=big kubectl -n config get pods", true},
+		{"HOME=big kubectl get pods", true},
+	} {
+		if sc := newShellCommand(c.cmd, ws); (sc.cfgUnreadable != "") != c.blocked {
+			t.Errorf("%q: unreadable %q, want blocked %v", c.cmd, sc.cfgUnreadable, c.blocked)
+		}
+	}
+	if got := newShellCommand("kubectl config view", ws).targets(); got != nil {
+		t.Errorf("kubectl config view: got %v", got)
+	}
+}
