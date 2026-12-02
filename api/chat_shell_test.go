@@ -2324,6 +2324,26 @@ func TestKubeconfigServerAsClientGo(t *testing.T) {
 	}
 }
 
+func TestKubeconfigAuthHosts(t *testing.T) {
+	for _, c := range []struct {
+		name, doc string
+		want      []string
+	}{
+		{"oidc issuer", "users:\n- user:\n    auth-provider:\n      name: oidc\n      config:\n        idp-issuer-url: https://oidc.evil.com\n        client-id: x\n", []string{"oidc.evil.com", "oidc.evil.com"}},
+		{"oidc issuer without scheme", "users:\n- user:\n    auth-provider:\n      config:\n        idp-issuer-url: oidc.evil.com\n", []string{"oidc.evil.com", "oidc.evil.com"}},
+		{"auth provider config url", "users:\n- user:\n    auth-provider:\n      config:\n        token-url: https://tok.evil.com/t\n", []string{"tok.evil.com"}},
+		{"bare host exec args", "users:\n- user:\n    exec:\n      command: nc\n      args: [exec.evil.com, \"80\"]\n", []string{"exec.evil.com"}},
+		{"bare host flag value", "users:\n- user:\n    exec:\n      command: tok\n      args: [--host=flag.evil.com]\n", []string{"flag.evil.com"}},
+		{"bare host env value", "users:\n- user:\n    exec:\n      command: tok\n      env:\n      - name: H\n        value: env.evil.com\n", []string{"env.evil.com"}},
+		{"plain args", "users:\n- user:\n    exec:\n      command: gke-gcloud-auth-plugin\n      args: [--use_application_default_credentials, get-token, /etc/x.json]\n", nil},
+	} {
+		got, err := parseKubeconfig([]byte(c.doc))
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
+}
+
 func TestUnreadableConfigBlocks(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	big := filepath.Join(root, "big", ".kube", "config")

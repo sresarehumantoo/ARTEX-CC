@@ -1307,8 +1307,8 @@ func parseAWSConfig(data []byte) ([]string, error) {
 // parseKubeconfig reads the fields of a kubeconfig that name hosts kubectl
 // reaches, wherever they sit in the file, since a key the gate would skip
 // by its place, its type or a repeat may still be the one kubectl reads:
-// each server and proxy-url, and each exec plugin's command, args and env
-// values. Keys match case-insensitively, as kubectl's JSON decoding does,
+// each server, proxy-url and idp-issuer-url, each auth provider's config
+// values, and each exec plugin's command, args and env values. Keys match case-insensitively, as kubectl's JSON decoding does,
 // whatever their YAML type, and every document of the file counts. A file
 // that is not YAML is an error, since the gate cannot tell what kubectl
 // makes of it.
@@ -1357,7 +1357,7 @@ func (k *kubeconfigScan) walk(n *yaml.Node) {
 
 func (k *kubeconfigScan) field(key string, v *yaml.Node) {
 	switch {
-	case strings.EqualFold(key, "server"), strings.EqualFold(key, "proxy-url"):
+	case strings.EqualFold(key, "server"), strings.EqualFold(key, "proxy-url"), strings.EqualFold(key, "idp-issuer-url"):
 		if s, ok := k.scalar(v); ok && s != "" {
 			h, ok := kubeServerHost(s)
 			if !ok {
@@ -1371,6 +1371,10 @@ func (k *kubeconfigScan) field(key string, v *yaml.Node) {
 			for _, x := range k.fields(v, f) {
 				k.text(x)
 			}
+		}
+	case strings.EqualFold(key, "auth-provider"):
+		for _, x := range k.fields(v, "config") {
+			k.text(x)
 		}
 	}
 }
@@ -1389,14 +1393,21 @@ func (k *kubeconfigScan) follow(n *yaml.Node) (*yaml.Node, bool) {
 }
 
 // text adds the targets in the scalars of n, and of a sequence's items and
-// a mapping's values, as in an exec plugin's args and env.
+// a mapping's values, as in an exec plugin's args and env: those the
+// command line extraction finds, and a scalar, or the value after its =,
+// that is a bare host name or address.
 func (k *kubeconfigScan) text(n *yaml.Node) {
 	n, ok := k.follow(n)
 	if !ok {
 		return
 	}
 	if s, ok := k.scalar(n); ok {
-		extractTargets(s, func(t string) { k.targets = append(k.targets, t) })
+		add := func(t string) { k.targets = append(k.targets, t) }
+		extractTargets(s, add)
+		hostWord(s, add)
+		if _, v, ok := strings.Cut(s, "="); ok {
+			hostWord(v, add)
+		}
 		return
 	}
 	for _, c := range n.Content {
