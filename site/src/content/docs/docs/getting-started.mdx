@@ -66,7 +66,7 @@ You need PostgreSQL running locally (or anywhere reachable).
    artex-cc init --pg "postgres://localhost/ccartex" --goal "Pentest example.com"
    ```
 
-   `init` creates the schema, sets up the engagement, generates a CA certificate for HTTPS interception, and prints trust instructions for your OS. See [Proxy CA trust](/docs/configuration/#proxy-ca-trust). It also prints an MCP config snippet; a password in the DSN is shown there as `***`, so fill it in or pass the DSN through `ARTEX_PG` in the server's `env` instead.
+   `init` creates the schema, sets up the engagement, generates a CA certificate for HTTPS interception, and prints trust instructions for your OS. See [Proxy CA trust](/docs/configuration/#proxy-ca-trust). It also prints an MCP config snippet; a password in the DSN is shown there as `***`, so fill it in or pass the DSN through `ARTEX_PG` in the server's `env` instead. Last, it prints an `env` block for `~/.claude/settings.json` that sends Claude Code's tools through the recording proxy; see [Claude Code CLI through the proxy](/docs/configuration/#claude-code-cli-through-the-proxy).
 
 2. Add the MCP server to Claude Code, in `~/.claude.json` or a project `.mcp.json`:
 
@@ -134,7 +134,7 @@ docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
 
 It uses the shared `:z` label rather than the private `:Z`, because `:Z` would make your real `~/.claude` readable only by this container and lock out Claude Code on the host. See [Troubleshooting](/docs/troubleshooting/#permission-denied-on-rootclaude-under-selinux).
 
-To block chat agents' shell commands from connecting anywhere but the recording proxy and the approved scope, add `-f docker-compose.egress.yml` the same way. It grants the container `NET_ADMIN` for the firewall, which the default compose file leaves out. See [Executor egress](/docs/web-ui/#executor-egress).
+Chat agents' shell commands can connect only to the recording proxy, DNS and the approved scope: `docker-compose.yml` sets `ARTEX_EXEC_EGRESS=scope` and grants the container `NET_ADMIN` for the firewall, and the banner shows it on its `Egress:` line. If `serve` exits with `installing the firewall failed`, for example under rootless Docker or Podman, add `ARTEX_EXEC_EGRESS=off` to `.env` to run them unrestricted. See [Executor egress](/docs/web-ui/#executor-egress) and [Troubleshooting](/docs/troubleshooting/#serve-refuses-to-start-artex_exec_egress-installing-the-firewall-failed).
 
 To intercept HTTPS from the host, trust the proxy CA the container generated, after copying it out of the volume:
 

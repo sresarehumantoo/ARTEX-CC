@@ -667,6 +667,14 @@ func cmdServe(args []string) {
 	srvOpts = append(srvOpts, mcpserver.WithEngagement(s, engCfg.TaskID, engCfg.ExplorationID))
 	srvOpts = append(srvOpts, mcpserver.WithEvidence(evStore))
 	srvOpts = append(srvOpts, mcpserver.WithAudit(auditLog))
+	if key, err := config.AuditKey(*dataDir); err != nil {
+		slog.Warn("audit digests will differ between processes", "err", err)
+	} else {
+		srvOpts = append(srvOpts, mcpserver.WithAuditKey(key))
+	}
+	if *stdio {
+		srvOpts = append(srvOpts, mcpserver.WithClaudeSessionID(os.Getenv("CLAUDE_CODE_SESSION_ID")))
+	}
 	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
 	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
 	if t != nil {
@@ -727,7 +735,7 @@ func cmdServe(args []string) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
 	}, auditLog)
 	if err != nil {
-		slog.Error("restricting executors' egress failed", "err", err)
+		slog.Error("restricting executors' egress failed; to run them unrestricted, set ARTEX_EXEC_EGRESS=off in the environment (for Docker Compose, in .env next to docker-compose.yml)", "err", err)
 		os.Exit(1)
 	}
 	changeOrigin := store.NewChangeOrigin()
@@ -790,6 +798,10 @@ func cmdServe(args []string) {
 			proxyShown = publicProxy(t.Addr())
 		}
 		passwordSet, _ := api.LoginState(*dataDir)
+		egress := ""
+		if execCfg.Drop {
+			egress, _ = api.ResolveEgress(os.Getenv)
+		}
 		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
 		printWebInfo(os.Stderr, webInfo{
 			URL:          publicURL(*listen),
@@ -799,6 +811,7 @@ func cmdServe(args []string) {
 			DataDir:      *dataDir,
 			ProxyAddr:    proxyShown,
 			InDocker:     inDocker(),
+			Egress:       egress,
 		})
 		errCh := make(chan error, 1)
 		go func() { errCh <- httpServer.ListenAndServe() }()
@@ -960,6 +973,12 @@ func cmdInit(args []string) {
 	if err != nil {
 		slog.Warn("failed to generate CA certificate", "err", err)
 	}
+	var claudeEnv [][2]string
+	if certPath != "" {
+		if claudeEnv, err = claudeSettingsEnv(*dataDir, "http://127.0.0.1:8788", certPath); err != nil {
+			slog.Warn("failed to write the proxy CA bundle", "err", err)
+		}
+	}
 
 	taskID, explorationID, err := s.CreateEngagement(ctx, *goal, *desc)
 	if err != nil {
@@ -997,6 +1016,13 @@ func cmdInit(args []string) {
 		if certPath != "" {
 			info["ca_cert_path"] = certPath
 		}
+		if claudeEnv != nil {
+			env := map[string]string{}
+			for _, kv := range claudeEnv {
+				env[kv[0]] = kv[1]
+			}
+			info["claude_settings_env"] = env
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		enc.Encode(info)
@@ -1023,6 +1049,10 @@ func cmdInit(args []string) {
 	}
 	printMCPSnippets(os.Stdout, dsn, *dataDir)
 	fmt.Println()
+	if claudeEnv != nil {
+		printClaudeEnv(os.Stdout, claudeEnv)
+		fmt.Println()
+	}
 	fmt.Println("Flags:")
 	fmt.Println("  --pg        PostgreSQL connection string (or set ARTEX_PG)")
 	fmt.Println("  --data      directory for traffic captures, evidence, and config")
@@ -1069,6 +1099,65 @@ func printMCPSnippets(w io.Writer, dsn, dataDir string) {
 		fmt.Fprintln(w, "The password in --pg is shown as ***. Replace it with the real one, or drop")
 		fmt.Fprintln(w, `--pg and set it through the server's environment: "env": {"ARTEX_PG": "<dsn>"}.`)
 	}
+}
+
+// claudeNoProxy keeps loopback, where an HTTP MCP server listens, and
+// Claude Code's own Anthropic hosts off the recording proxy, which would
+// otherwise record their requests, credentials included, as target traffic.
+const claudeNoProxy = "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com"
+
+// claudeSettingsEnv is the env block that routes a CLI Claude Code session
+// and its tools through the recording proxy at proxyURL. It writes the same
+// CA copy and CA plus system roots bundle that serve --proxy writes.
+func claudeSettingsEnv(dataDir, proxyURL, caCert string) ([][2]string, error) {
+	absData, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	proxyEnv, err := tools.ProxyEnv(absData, proxyURL, caCert)
+	if err != nil {
+		return nil, err
+	}
+	var ca, bundle string
+	for _, kv := range proxyEnv {
+		name, value, _ := strings.Cut(kv, "=")
+		switch name {
+		case "NODE_EXTRA_CA_CERTS":
+			ca = value
+		case "SSL_CERT_FILE":
+			bundle = value
+		}
+	}
+	return [][2]string{
+		{"HTTPS_PROXY", proxyURL},
+		{"HTTP_PROXY", proxyURL},
+		{"NO_PROXY", claudeNoProxy},
+		{"NODE_EXTRA_CA_CERTS", ca},
+		{"SSL_CERT_FILE", bundle},
+		{"CURL_CA_BUNDLE", bundle},
+		{"REQUESTS_CA_BUNDLE", bundle},
+	}, nil
+}
+
+func printClaudeEnv(w io.Writer, env [][2]string) {
+	fmt.Fprintln(w, "To record a CLI Claude Code session's HTTP tools, add to ~/.claude/settings.json")
+	fmt.Fprintln(w, "(match the port to serve --proxy; for a non-loopback proxy put the ARTEX_PROXY_AUTH")
+	fmt.Fprintln(w, "credentials in both proxy URLs, as http://user:password@host:port):")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, `  {`)
+	fmt.Fprintln(w, `    "env": {`)
+	for i, kv := range env {
+		sep := ","
+		if i == len(env)-1 {
+			sep = ""
+		}
+		fmt.Fprintf(w, "      %q: %q%s\n", kv[0], kv[1], sep)
+	}
+	fmt.Fprintln(w, `    }`)
+	fmt.Fprintln(w, `  }`)
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "NO_PROXY keeps loopback MCP and Claude Code's Anthropic API traffic off the proxy.")
+	fmt.Fprintln(w, "Tools that ignore these variables, non-HTTP traffic and DNS bypass the proxy.")
 }
 
 func cmdInitDryRun(dataDir, dsn, goal, desc, format string) {
@@ -1247,7 +1336,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 		}
 	}
 	if err := fw.Install(allow); err != nil {
-		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.egress.yml grants: %w", mode, err)
+		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: installing the firewall failed; it needs iptables and CAP_NET_ADMIN, which docker-compose.yml grants: %w", mode, err)
 	}
 	slog.Info("executors' egress restricted to loopback, where the recording proxy listens, DNS and, in scope mode, in-scope addresses", "mode", mode, "chain", fw.Chain(), "uids", fw.UIDRange(), "ipv4_only", fw.IPv4Only(), "direct_prefixes", len(allow))
 	var mu sync.Mutex

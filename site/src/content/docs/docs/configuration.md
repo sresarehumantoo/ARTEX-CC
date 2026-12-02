@@ -125,7 +125,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_NOISE_PROFILE` | | Pace traffic to targets: `off`, `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40). Applies to everything through the recording proxy and to the `enrich_*` HTTP probe. An unknown name is logged at startup and treated as `off`. See [Pacing](#pacing) | `off` |
 | `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | | Where the range of unprivileged uids and gids chat agents' `Bash` commands run as starts. Each conversation gets its own pair from the next 49999 ids; the base id itself is never given out. See [Chat shell](/docs/web-ui/#chat-shell) | `10001` |
 | `ARTEX_EXEC_ACCOUNTS` | | Add an `/etc/passwd` and `/etc/group` entry for each conversation's executor id, so tools that look up the current user, such as `ssh`, work. The Docker image sets it; elsewhere it writes to the host's account files | off (`1` in the Docker image) |
-| `ARTEX_EXEC_EGRESS` | | Restrict what chat agents' `Bash` commands, and `capture_command_output`, can connect to, with an iptables chain on the executor uids: `proxy` allows only loopback (the recording proxy and the scope hook) and DNS to the system's resolvers, `scope` also allows the in-scope IPs and CIDRs and the addresses in-scope domain names resolve to (refreshed every 30 seconds), `off` restricts nothing. Needs the privilege drop, `--proxy`, `iptables`, `CAP_NET_ADMIN` and `CAP_SETPCAP`; when any of them is missing, `serve` refuses to start, with or without `--web`. Where `ip6tables` fails and there is no IPv6 beyond loopback, only IPv4 is restricted, with a warning. In Docker, the `docker-compose.egress.yml` overlay grants the capability and sets `scope`. Linux only. See [Executor egress](/docs/web-ui/#executor-egress) | `off` |
+| `ARTEX_EXEC_EGRESS` | | Restrict what chat agents' `Bash` commands, and `capture_command_output`, can connect to, with an iptables chain on the executor uids: `proxy` allows only loopback (the recording proxy and the scope hook) and DNS to the system's resolvers, `scope` also allows the in-scope IPs and CIDRs and the addresses in-scope domain names resolve to (refreshed every 30 seconds), `off` restricts nothing. Needs the privilege drop, `--proxy`, `iptables`, `CAP_NET_ADMIN` and `CAP_SETPCAP`; when any of them is missing, `serve` refuses to start, with or without `--web`. Where `ip6tables` fails and there is no IPv6 beyond loopback, only IPv4 is restricted, with a warning. `docker-compose.yml` grants the capability and sets `scope`; set `off` in `.env` to opt out. Linux only. See [Executor egress](/docs/web-ui/#executor-egress) | `off` (`scope` in Docker) |
 | `ARTEX_EXEC_EGRESS_PIN` | | In `scope` mode, hold each in-scope domain name to the addresses its first resolution returned. A later address outside them and the in-scope IPs and CIDRs is not allowed directly, stays reachable through the recording proxy, and raises an `egress.scope_dns_moved` [audit alert](#audit-log). `off` allows such addresses directly and still alerts, for targets behind CDNs whose addresses churn. Pins are kept in memory, so editing a rule or restarting `serve` pins afresh. See [Executor egress](/docs/web-ui/#executor-egress) | `on` |
 | `ARTEX_UNOWNED_CHANGE_THRESHOLD` | | How long an unrestored target change may go with no live claim on its restoration before `graph_overview`, `list_changes`, the report and the eval scorecard flag it, in whole minutes. Set it to about two `/loop` intervals if you loop slower than every 5 minutes | `10m` |
 | `ARTEX_WRAPUP` | | `off` (or a false boolean) ignores automatic [wrap-up](/docs/hands-free/#wrap-up) signals and reads any automatic wrap-up already stored as none; `request_wrapup`, `clear_wrapup` and the web UI's **Wrap up now** still work. Read per process, so set it on every `serve` sharing the database. Any other value that is not `on` or a boolean is a startup error | `on` |
@@ -158,7 +158,7 @@ The Docker image also reads these on startup:
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_NOISE_PROFILE`, `ARTEX_EXEC_EGRESS` and `ARTEX_EXEC_EGRESS_PIN`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_NOISE_PROFILE`, `ARTEX_EXEC_EGRESS` and `ARTEX_EXEC_EGRESS_PIN`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -180,7 +180,7 @@ The same file can change the PostgreSQL service, for example `command: ["postgre
 
 ## Data directory
 
-The data directory holds `.artex.json`, the identity and claim label keys (`identity.key`, `owner-label.key`), captured traffic and the proxy CA under `traffic/`, saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, and the [workspace](/docs/web-ui/) under `workspace/`).
+The data directory holds `.artex.json`, the identity, claim label and audit digest keys (`identity.key`, `owner-label.key`, `audit-hmac.key`), captured traffic and the proxy CA under `traffic/`, saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, and the [workspace](/docs/web-ui/) under `workspace/`).
 
 ARTEX writes these owner-only: files 0600, directories 0700. When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
 
@@ -201,6 +201,10 @@ Because the files are owner-only, run `init` and `serve` as the same user. A `se
 **Lines.** Each line is one complete UTF-8 JSON object ending in a newline, written in a single `write`, so concurrent events never interleave. The first key is `time`, the event time in RFC 3339 UTC with nanoseconds, for shippers that read the leading timestamp. Keys are flat and dotted, following OpenTelemetry semantic conventions, with ARTEX-only fields under `artex.*`. Every line carries `log.record.uid` (a ULID, for deduplication, since shippers deliver at least once), `artex.seq` (a sequence number per stream that rises by one per record within one `serve` process, identified by `service.instance.id`, so a gap means a lost record), `artex.schema_version` and `artex.stream`. A line is at most 16 KiB: a longer event has its body and string fields cut and carries `artex.truncated: true`.
 
 **Heartbeat.** Every 60 seconds (`ARTEX_AUDIT_HEARTBEAT`) each stream gets an `artex.heartbeat` record with counters since startup: `artex.heartbeat.events_total`, `artex.heartbeat.dropped_total` and `artex.heartbeat.write_errors_total`, plus `artex.heartbeat.uptime_s` and `artex.heartbeat.interval_s`. A stream with no heartbeat for a few intervals means the writer or the shipper is down, not that agents are idle.
+
+**Tool calls.** Every MCP tool call, failed ones included, writes one `artex.tool_call` record to `agent.jsonl` with `gen_ai.operation.name` `execute_tool`, the tool in `gen_ai.tool.name`, Claude Code's tool use id in `gen_ai.tool.call.id` when the client sends one, `artex.tool.mutating` (false for read-only tools), `artex.duration_ns`, `artex.task_id`, `artex.exploration_id`, and `artex.intent_id` when the arguments name one. Arguments are never written in clear: `artex.tool.args_hmac` is a keyed HMAC-SHA256 digest (128 bits, hex) under `audit-hmac.key` in the data directory, so equal arguments correlate within one install and cannot be guessed offline without the key. The MCP session id is hashed the same way into `mcp.session.id`. A caller with a verified `X-Artex-Identity` gets `artex.identity` and `artex.attribution.identity_trust` `verified`; without one the trust is `none`. A failed call is `WARN` with `error.type` `tool_error` (the tool reported an error), `invalid_arguments`, or `_OTHER` (an internal error); the error text is not recorded, since it can echo arguments.
+
+**Stdio session id.** `serve --stdio` reads `CLAUDE_CODE_SESSION_ID`, which Claude Code sets when it spawns the server, and stamps every `artex.tool_call` record with it as `session.id`, with `artex.attribution.session_id_source` `env.CLAUDE_CODE_SESSION_ID` and `artex.attribution.session_id_trust` `reported`. The value is the one the server was spawned with and is never updated: after `/clear` the conversation has a new session id while the records keep the old one, and after `--continue` the records may carry the original session's id. Treat it as the id of the Claude Code process that started the server, not of the current conversation. HTTP transports do not set `session.id` from the environment.
 
 **Target traffic.** With `--proxy`, every exchange the recording proxy records writes an `artex.http` record to `target.jsonl`: `http.request.method`, `url.full`, `url.scheme`, `url.template`, `server.address`, `server.port`, `http.response.status_code`, `http.request.body.size`, `http.response.body.size`, `user_agent.original` when sent, `error.type` (the status code) for a 4xx or 5xx, `artex.registered_domain` for a host name, `artex.duration_ns` and `artex.exchange_id`, which `traffic_get` resolves. `url.full` is the form ARTEX logs URLs in: path segments that look like ids or tokens are templated and query values read `REDACTED`, so the record carries no secret from the URL. WebSocket and SSE exchanges write theirs when the stream starts, without a response size. A host the proxy passes through unrecorded after interception of it failed writes an `artex.tunnel` record per CONNECT when the connection closes, with `server.address`, `server.port`, `artex.registered_domain`, `artex.duration_ns` and `artex.tunnel.reason` `mitm_failed`, or at once with `error.type` and severity `WARN` when the target cannot be reached. Tunnel byte counts are not recorded yet.
 
@@ -253,6 +257,45 @@ For a single tool, passing the CA explicitly is often simpler than trusting it s
 ```sh
 curl --proxy http://localhost:8788 --cacert traffic/_ca/mitmproxy-ca-cert.pem https://app.example.com/
 ```
+
+## Claude Code CLI through the proxy
+
+A CLI Claude Code session only sends its tools' traffic through the recording proxy if the proxy variables are set. Setting them in the `env` block of `~/.claude/settings.json` covers every session, however `claude` was launched, and background agents too: Claude Code [reads that block itself](https://code.claude.com/docs/en/env-vars) and writes it into its own environment, which its tool commands inherit. `artex-cc init` prints the block with your data directory's paths filled in:
+
+```json
+{
+  "env": {
+    "HTTPS_PROXY": "http://127.0.0.1:8788",
+    "HTTP_PROXY": "http://127.0.0.1:8788",
+    "NO_PROXY": "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com",
+    "NODE_EXTRA_CA_CERTS": "/path/to/data/runner-proxy-ca.pem",
+    "SSL_CERT_FILE": "/path/to/data/runner-proxy-ca-bundle.pem",
+    "CURL_CA_BUNDLE": "/path/to/data/runner-proxy-ca-bundle.pem",
+    "REQUESTS_CA_BUNDLE": "/path/to/data/runner-proxy-ca-bundle.pem"
+  }
+}
+```
+
+- `HTTPS_PROXY` and `HTTP_PROXY` point at the `--proxy` address of `serve`. Change the port if yours differs. For a proxy beyond loopback, put the `ARTEX_PROXY_AUTH` credentials in both URLs, as `http://user:password@proxy-host:8788`; the settings file then holds that password in plaintext.
+- `NO_PROXY` exempts loopback, so an HTTP MCP connection to `serve` (`http://localhost:9400/mcp`) is not sent through the proxy, and Claude Code's own Anthropic hosts (see below).
+- `NODE_EXTRA_CA_CERTS` names a copy of the proxy CA, for Claude Code and Node tools. `SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` name a bundle of the proxy CA and the system's CAs, for OpenSSL-based tools, `curl` and Python `requests`. A bundle rather than the CA alone keeps HTTPS working to hosts the proxy does not intercept. `init` writes both files to the data directory, and `serve --proxy` rewrites them on every start. `artex-cc init --format json` returns the same block as `claude_settings_env`.
+
+Restart Claude Code after editing the file. To record traffic only for a pentest, put the block in that project's `.claude/settings.json` instead.
+
+### What bypasses the proxy
+
+The variables only ask a tool to use the proxy. These connect directly and are not recorded:
+
+- Non-HTTP tools and protocols: `nmap`, `ssh`, raw sockets, database clients, SMB and the like.
+- Tools that ignore the proxy variables, and commands that clear them.
+- DNS: names are resolved by the tool or the system resolver, not through the proxy.
+- Hosts in `NO_PROXY`.
+
+Claude Code itself does not support SOCKS proxies. Confining chat agents' commands so they cannot go around the proxy is what [executor egress](/docs/web-ui/#executor-egress) does for the web UI; a CLI session has no equivalent.
+
+### Claude Code's own API traffic
+
+Claude Code honors the same proxy variables for its own requests. Without the Anthropic hosts in `NO_PROXY`, the proxy intercepts the session's API calls and records them like any target exchange: prompts, completions and the API key or OAuth token in the request headers, stored in plaintext in the traffic index, where agents can read them with the `traffic_*` tools and `traffic_clear` can delete them. The proxy has no special handling for these hosts today. A separate Anthropic stream that keeps this traffic out of the target index and masks the credential is planned ([#365](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/365)). Until it lands, keep `api.anthropic.com`, `mcp-proxy.anthropic.com`, `claude.ai` and `platform.claude.com` in `NO_PROXY`. If you use a gateway or `ANTHROPIC_BASE_URL`, add its host as well. The web UI runner already keeps `claude` off the proxy and gives the variables only to its shell commands.
 
 ## Shell completion
 
