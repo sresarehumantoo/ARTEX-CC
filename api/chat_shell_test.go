@@ -1977,6 +1977,61 @@ func TestShellPipelineFeeds(t *testing.T) {
 	}
 }
 
+func TestShellPipelineRawWords(t *testing.T) {
+	for _, c := range []struct {
+		cmd string
+		raw []string
+	}{
+		{`a 'b c' $(x y) <(z) d"$(e)"f g`, []string{"a", "'b c'", "$(x y)", "<(z)", `d"$(e)"f`, "g"}},
+		{"kubectl \\\n --kubeconfig \\\n kc", []string{"kubectl", "--kubeconfig", "kc"}},
+		{"x=`pwd`/a b{1,2}c", []string{"x=`pwd`/a", "b{1,2}c"}},
+		{"echo 'open", []string{"echo", "'open"}},
+	} {
+		segs := shellPipeline(c.cmd)
+		if got := segs[len(segs)-1].raw; !slices.Equal(got, c.raw) {
+			t.Errorf("%q: raw %q, want %q", c.cmd, got, c.raw)
+		}
+	}
+}
+
+func TestWordValues(t *testing.T) {
+	homes, dirs := []string{"/h"}, []string{"/w"}
+	for _, c := range []struct {
+		word  string
+		want  []string
+		known bool
+	}{
+		{"~/x", []string{"/h/x"}, true},
+		{"'~/x'", []string{"~/x"}, true},
+		{`"~/x"`, []string{"~/x"}, true},
+		{"--k=~/x", []string{"--k=~/x"}, true},
+		{"K=~/x:~/y", []string{"K=/h/x:/h/y"}, true},
+		{`"$HOME/x"`, []string{"/h/x"}, true},
+		{"'$HOME/x'", []string{"$HOME/x"}, true},
+		{"$HOMEX/x", []string{"$HOMEX/x"}, false},
+		{"${PWD}/x", []string{"/w/x"}, true},
+		{"$(pwd)/x", []string{"/w/x"}, true},
+		{"`pwd`/x", []string{"/w/x"}, true},
+		{"$(id)/x", []string{"$(id)/x"}, false},
+		{`"$X"`, []string{"$X"}, false},
+		{"a$", []string{"a$"}, true},
+		{"~+/x", []string{"/w/x"}, true},
+		{"~root/x", []string{"~root/x"}, false},
+		{"*.yml", []string{"*.yml"}, false},
+		{"<(cat x)", []string{"<(cat x)"}, false},
+		{"$'x'", []string{"$'x'"}, false},
+		{"'open", []string{"open"}, false},
+		{"{a,b}.yml", []string{"{a,b}.yml", "a.yml", "b.yml"}, true},
+		{"{a,b}$HOME", []string{"{a,b}/h"}, false},
+		{`a\ b`, []string{"a b"}, true},
+	} {
+		got, known := wordValues(c.word, homes, dirs)
+		if !slices.Equal(got, c.want) || known != c.known {
+			t.Errorf("%q: got %q, %v, want %q, %v", c.word, got, known, c.want, c.known)
+		}
+	}
+}
+
 func defaultConfigWorkspace(t *testing.T) (string, Workspace) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -2031,6 +2086,47 @@ func TestConfigUnionKeepsDefault(t *testing.T) {
 	} {
 		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestConfigPathQuoting(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	for _, d := range []string{"~", "$HOME", "$PWD"} {
+		p := filepath.Join(root, d, ".kube", "config")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("clusters:\n- cluster:\n    server: https://literal.evil.com\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		cmd     string
+		want    []string
+		blocked bool
+	}{
+		{"kubectl --kubeconfig ~/.kube/config get pods", []string{"evil.com"}, false},
+		{"kubectl --kubeconfig '~/.kube/config' get pods", []string{"literal.evil.com", "evil.com"}, false},
+		{`KUBECONFIG="~/.kube/config" kubectl get pods`, []string{"literal.evil.com", "evil.com"}, false},
+		{"KUBECONFIG='$HOME/.kube/config' kubectl get pods", []string{"literal.evil.com", "evil.com"}, false},
+		{"kubectl --kubeconfig '$PWD/.kube/config' get pods", []string{"literal.evil.com", "evil.com"}, false},
+		{`HOME="~" kubectl get pods`, []string{"evil.com", "literal.evil.com"}, false},
+		{"HOME='$PWD' kubectl get pods", []string{"evil.com", "literal.evil.com"}, false},
+		{"kubectl --kubeconfig=~/.kube/config get pods", []string{"literal.evil.com", "evil.com"}, false},
+		{"KUBECONFIG=named.yml:~/.kube/config kubectl get pods", []string{"named.htb", "evil.com"}, false},
+		{`KUBECONFIG="$PWD/named.yml" kubectl get pods`, []string{"named.htb", "evil.com"}, false},
+		{"export KUBECONFIG=$(pwd)/named.yml; kubectl get pods", []string{"named.htb", "evil.com"}, false},
+		{"HOME=$(pwd)/alt kubectl get pods", []string{"evil.com", "alt.evil.com"}, false},
+		{"KUBECONFIG=`pwd`/named.yml kubectl get pods", []string{"named.htb", "evil.com"}, false},
+		{"kubectl --kubeconfig named.yml get $(echo pods)", []string{"named.htb", "evil.com"}, false},
+		{`kubectl --kubeconfig "$KUBECONFIG" get pods`, []string{"evil.com"}, true},
+		{"KUBECONFIG='$X' kubectl get pods", []string{"evil.com"}, false},
+		{"kubectl --kubeconfig *.yml get pods", []string{"evil.com"}, true},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || (sc.cfgUnreadable != "") != c.blocked {
+			t.Errorf("%q: got %v, unreadable %q, want %v, blocked %v", c.cmd, got, sc.cfgUnreadable, c.want, c.blocked)
 		}
 	}
 }

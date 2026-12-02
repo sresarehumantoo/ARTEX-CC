@@ -780,9 +780,6 @@ func lastAddr(p netip.Prefix) netip.Addr {
 
 const maxConfigFileSize = 1 << 20
 
-// unknownValue stands for a value a shell substitution produces.
-const unknownValue = "$(...)"
-
 var (
 	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*[=:]\s*(.*)`)
 	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*[=:]\s*(.*)`)
@@ -798,27 +795,28 @@ var configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIA
 
 // configScan gathers, over all the command lines and scripts of a command,
 // the config files a kubectl, helm or aws in any of them may load. It only
-// ever adds: every value any word assigns to a config variable, every
-// config flag of a word that names a tool, and the defaults below every
-// HOME the tool may see, since the gate cannot model which of them reach
-// the tool. A value it cannot resolve sets unknown.
+// ever adds: every word that assigns a config variable, every config flag
+// in a segment that names a tool, and the defaults below every HOME the
+// tool may see, since the gate cannot model which of them reach the tool.
 type configScan struct {
-	tools   map[string]bool
-	values  map[string][]string
-	unknown string
+	tools  map[string]bool
+	values []configValue
 }
 
-func (s *configScan) add(name, v string, subst bool) {
-	if subst {
-		v = unknownValue
-	}
-	if !slices.Contains(s.values[name], v) {
-		s.values[name] = append(s.values[name], v)
+// configValue is a word that gives the variable name a value: the word as
+// written, and the text before the value in what it expands to, such as
+// KUBECONFIG= or --kubeconfig=.
+type configValue struct {
+	name, word, prefix string
+}
+
+func (s *configScan) add(v configValue) {
+	if !slices.Contains(s.values, v) {
+		s.values = append(s.values, v)
 	}
 }
 
-// segment gathers what seg adds. In a segment with a substitution, whose
-// text its words leave out, a value may hold one, so it is unknown.
+// segment gathers what seg adds.
 func (s *configScan) segment(seg segment) {
 	kube, aws := false, false
 	for words := seg.words; len(words) > 0; {
@@ -831,7 +829,7 @@ func (s *configScan) segment(seg segment) {
 	}
 	for _, w := range seg.words {
 		for _, t := range strings.FieldsFunc(w, func(r rune) bool {
-			return !(r == '.' || r == '-' || r == '_' || r < 128 && isAlnum(byte(r)))
+			return r != '.' && r != '-' && r != '_' && (r >= 128 || !isAlnum(byte(r)))
 		}) {
 			if len(t) > 4 && strings.EqualFold(t[len(t)-4:], ".exe") {
 				t = t[:len(t)-4]
@@ -849,20 +847,252 @@ func (s *configScan) segment(seg segment) {
 	if aws {
 		flags["--config"] = "AWS_CONFIG_FILE"
 	}
-	for i, w := range seg.words {
-		if name, v, ok := strings.Cut(w, "="); ok && slices.Contains(configVars, name) {
-			s.add(name, v, seg.subst)
+	for i, w := range seg.raw {
+		if !strings.Contains(w, "=") && !strings.Contains(w, "config") {
+			continue
 		}
-		for flag, name := range flags {
-			if v, ok := strings.CutPrefix(w, flag+"="); ok {
-				s.add(name, v, seg.subst)
-			} else if w == flag && i+1 < len(seg.words) {
-				s.add(name, seg.words[i+1], seg.subst)
-			} else if w == flag && seg.subst {
-				s.add(name, "", true)
+		plain, _ := wordValues(w, nil, nil)
+		for _, p := range plain {
+			if name, _, ok := strings.Cut(p, "="); ok && slices.Contains(configVars, name) {
+				s.add(configValue{name, w, name + "="})
+			}
+			for flag, name := range flags {
+				if strings.HasPrefix(p, flag+"=") {
+					s.add(configValue{name, w, flag + "="})
+				} else if p == flag && i+1 < len(seg.raw) {
+					s.add(configValue{name, seg.raw[i+1], ""})
+				}
 			}
 		}
 	}
+}
+
+// expand is what v gives its variable, with homes and dirs as in
+// wordValues, each relative path resolved against each of dirs.
+func (v configValue) expand(homes, dirs []string) ([]string, bool) {
+	words, known := wordValues(v.word, homes, dirs)
+	var out []string
+	for _, w := range words {
+		w = strings.TrimPrefix(w, v.prefix)
+		parts := []string{w}
+		if v.name == "KUBECONFIG" {
+			parts = strings.Split(w, ":")
+		}
+		for _, p := range parts {
+			if p == "" {
+				continue
+			}
+			for _, d := range dirs {
+				path := p
+				if !filepath.IsAbs(p) && d != "" {
+					path = filepath.Join(d, p)
+				}
+				if !slices.Contains(out, path) {
+					out = append(out, path)
+				}
+			}
+		}
+	}
+	return out, known
+}
+
+// maxWordValues bounds the values one word expands to for the gate.
+const maxWordValues = 64
+
+// wordValues is what word, as written, expands to as the gate reads it,
+// by bash's rules: quotes and backslashes removed; a ~ at its start, or in
+// an assignment after the = or an unquoted :, as each of homes; $HOME and
+// ${HOME} as each of homes and $PWD, ${PWD}, $(pwd) and `pwd` as each of
+// dirs, unquoted or in double quotes; an unquoted brace expansion as its
+// words, besides the text as written. With no homes or dirs, those stay as
+// written. known is false when word holds any other expansion, such as a
+// <(...) process substitution, an unquoted glob, a brace expansion next to
+// an expansion, or more than maxWordValues
+// values, which the gate does not resolve; its text stays as written then.
+func wordValues(word string, homes, dirs []string) ([]string, bool) {
+	vals := []string{""}
+	known, expanded, brace := true, false, false
+	var pending strings.Builder
+	lit := func(t string) {
+		pending.WriteString(t)
+	}
+	flush := func() {
+		for i := range vals {
+			vals[i] += pending.String()
+		}
+		pending.Reset()
+	}
+	alt := func(text string, alts []string) {
+		if len(alts) == 0 {
+			lit(text)
+			return
+		}
+		if len(vals)*len(alts) > maxWordValues {
+			known = false
+			lit(text)
+			return
+		}
+		flush()
+		expanded = true
+		next := make([]string, 0, len(vals)*len(alts))
+		for _, v := range vals {
+			for _, a := range alts {
+				next = append(next, v+a)
+			}
+		}
+		vals = next
+	}
+	dollar := func(i int) int {
+		for _, m := range []struct {
+			text string
+			alts []string
+		}{{"${HOME}", homes}, {"$HOME", homes}, {"${PWD}", dirs}, {"$PWD", dirs}, {"$(pwd)", dirs}, {"`pwd`", dirs}} {
+			rest, ok := strings.CutPrefix(word[i:], m.text)
+			if ok && (rest == "" || !strings.HasPrefix(m.text, "$") || strings.ContainsAny(m.text, "})") || !isNameByte(rest[0])) {
+				alt(m.text, m.alts)
+				return i + len(m.text) - 1
+			}
+		}
+		end := expansionEnd(word, i)
+		if end == i+1 && word[i] == '$' {
+			lit("$")
+			return i
+		}
+		known = false
+		lit(word[i:end])
+		return end - 1
+	}
+	assign := assignWord.MatchString(word)
+	eq := strings.IndexByte(word, '=')
+	q, colon := byte(0), false
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		tilde := q == 0 && (i == 0 || assign && (i == eq+1 || colon))
+		colon = false
+		switch {
+		case q == '\'':
+			if c == '\'' {
+				q = 0
+			} else {
+				lit(word[i : i+1])
+			}
+		case q == '"' && c == '"':
+			q = 0
+		case c == '\\' && i+1 < len(word) && (q == 0 || strings.IndexByte("$`\"\\\n", word[i+1]) >= 0):
+			i++
+			if word[i] != '\n' {
+				lit(word[i : i+1])
+			}
+		case c == '$' || c == '`':
+			if q == 0 && strings.HasPrefix(word[i:], "$'") {
+				known = false
+				end := strings.IndexByte(word[i+2:], '\'')
+				if end < 0 {
+					end = len(word) - i - 2
+				}
+				lit(word[i:min(i+3+end, len(word))])
+				i += 2 + end
+				continue
+			}
+			if q == 0 && strings.HasPrefix(word[i:], "$\"") {
+				q = '"'
+				i++
+				continue
+			}
+			i = dollar(i)
+		case q == '"':
+			lit(word[i : i+1])
+		case c == '\'' || c == '"':
+			q = c
+		case c == '~' && tilde:
+			name := word[i+1:]
+			if j := strings.IndexAny(name, "/:"); j >= 0 && (name[j] == '/' || assign) {
+				name = name[:j]
+			}
+			switch name {
+			case "":
+				alt("~", homes)
+			case "+":
+				alt("~+", dirs)
+			default:
+				known = false
+				lit("~" + name)
+			}
+			i += len(name)
+		case strings.IndexByte("*?[()", c) >= 0:
+			known = false
+			lit(word[i : i+1])
+		default:
+			brace = brace || c == '{'
+			colon = c == ':'
+			lit(word[i : i+1])
+		}
+	}
+	flush()
+	if q != 0 {
+		known = false
+	}
+	if brace && len(vals) == 1 {
+		if expanded {
+			return vals, false
+		}
+		more, ok := braceExpand(vals[0], maxWordValues)
+		for _, m := range more {
+			if !slices.Contains(vals, m) {
+				vals = append(vals, m)
+			}
+		}
+		known = known && ok
+	}
+	return vals, known
+}
+
+func isNameByte(c byte) bool {
+	return c == '_' || isAlnum(c)
+}
+
+// expansionEnd is the end of the $ or ` expansion at word[i]: a $(...) or
+// ${...} to its closing bracket, a backtick to the next, a $name to its last
+// name character, and $ and one other character for a special parameter.
+// A $ before anything else is a lone $, which ends at i+1.
+func expansionEnd(word string, i int) int {
+	if word[i] == '`' {
+		if j := strings.IndexByte(word[i+1:], '`'); j >= 0 {
+			return i + j + 2
+		}
+		return len(word)
+	}
+	if i+1 >= len(word) {
+		return i + 1
+	}
+	switch c := word[i+1]; {
+	case c == '(' || c == '{':
+		closer := byte(')')
+		if c == '{' {
+			closer = '}'
+		}
+		depth := 0
+		for j := i + 1; j < len(word); j++ {
+			switch word[j] {
+			case c:
+				depth++
+			case closer:
+				if depth--; depth == 0 {
+					return j + 1
+				}
+			}
+		}
+		return len(word)
+	case isNameByte(c) && (c < '0' || c > '9'):
+		j := i + 1
+		for j < len(word) && isNameByte(word[j]) {
+			j++
+		}
+		return j
+	case strings.IndexByte("0123456789@*#?$!-", c) >= 0:
+		return i + 2
+	}
+	return i + 1
 }
 
 // configFileTargets reads the config files a kubectl, helm or aws in the
@@ -881,7 +1111,7 @@ func (s *configScan) segment(seg segment) {
 // large, not a regular file, or not a kubeconfig it can read, or a path
 // the gate cannot expand, sets cfgUnreadable, which blocks the command.
 func (c *shellCommand) configFileTargets() []string {
-	s := configScan{tools: map[string]bool{}, values: map[string][]string{}}
+	s := configScan{tools: map[string]bool{}}
 	texts := slices.Clone(c.lines)
 	for _, sc := range c.scripts {
 		texts = append(texts, sc.text)
@@ -912,36 +1142,48 @@ func (c *shellCommand) configFileTargets() []string {
 			c.cfgUnreadable = path
 		}
 	}
-	defaults := c.defaultHomes()
-	homes := slices.Clone(defaults)
-	for _, h := range s.values["HOME"] {
-		dirs, ok := c.expandPath(h, defaults)
-		if !ok && c.cfgUnreadable == "" {
-			c.cfgUnreadable = "HOME=" + h
+	dirs := []string{c.ws.Cwd}
+	if c.ws.Cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			dirs[0] = wd
 		}
-		for _, d := range dirs {
-			if !slices.Contains(homes, d) {
-				homes = append(homes, d)
+	}
+	block := func(word string) {
+		if c.cfgUnreadable == "" {
+			c.cfgUnreadable = word
+		}
+	}
+	homes := c.defaultHomes()
+	for _, d := range dirs {
+		if !slices.Contains(homes, d) {
+			homes = append(homes, d)
+		}
+	}
+	for _, v := range s.values {
+		if v.name != "HOME" {
+			continue
+		}
+		paths, ok := v.expand(homes, dirs)
+		if !ok {
+			block(v.word)
+		}
+		for _, p := range paths {
+			if !slices.Contains(homes, p) {
+				homes = append(homes, p)
 			}
 		}
 	}
 	named := func(name string, parse func([]byte) ([]string, error)) {
-		for _, v := range s.values[name] {
-			parts := []string{v}
-			if name == "KUBECONFIG" {
-				parts = strings.Split(v, ":")
+		for _, v := range s.values {
+			if v.name != name {
+				continue
 			}
-			for _, p := range parts {
-				if p == "" {
-					continue
-				}
-				paths, ok := c.expandPath(p, homes)
-				if !ok && c.cfgUnreadable == "" {
-					c.cfgUnreadable = p
-				}
-				for _, path := range paths {
-					read(path, parse)
-				}
+			paths, ok := v.expand(homes, dirs)
+			if !ok {
+				block(v.word)
+			}
+			for _, p := range paths {
+				read(p, parse)
 			}
 		}
 	}
@@ -982,36 +1224,6 @@ func (c *shellCommand) defaultHomes() []string {
 		}
 	}
 	return homes
-}
-
-// expandPath resolves the expansions the gate can at the start of a path
-// as written: ~ and $HOME are each of homes and $PWD is the directory the
-// command starts in. A path with any other expansion is unknown.
-func (c *shellCommand) expandPath(v string, homes []string) ([]string, bool) {
-	bases, rest := []string{""}, v
-	for _, p := range []string{"~", "$HOME", "${HOME}", "$PWD", "${PWD}"} {
-		if r, ok := strings.CutPrefix(v, p); ok && (r == "" || r[0] == '/') {
-			bases, rest = homes, "."+r
-			if strings.Contains(p, "PWD") {
-				bases = []string{""}
-			}
-			break
-		}
-	}
-	if strings.ContainsAny(rest, "$`") || strings.HasPrefix(rest, "~") {
-		return nil, false
-	}
-	var paths []string
-	for _, b := range bases {
-		p := c.ws.path(rest)
-		if b != "" {
-			p = filepath.Join(b, rest)
-		}
-		if !slices.Contains(paths, p) {
-			paths = append(paths, p)
-		}
-	}
-	return paths, true
 }
 
 // unreadableConfig reports whether path, which the gate failed to read,

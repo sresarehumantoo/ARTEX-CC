@@ -70,12 +70,16 @@ func within(p, root string) bool {
 // when one of its words held a command or process substitution, whose text
 // the words leave out; and limited, set when the brace expansions of its
 // command line went past maxBraceWords or maxBraceText, or a word with one
-// held a quoted brace or comma, which the gate does not tell apart.
+// held a quoted brace or comma, which the gate does not tell apart; and
+// raw, the text of each of its words as written, quotes and expansions
+// included, one per word before brace expansion and one for each word that
+// is only a substitution, which words leave out.
 type segment struct {
 	words   []string
 	feed    int
 	subst   bool
 	limited bool
+	raw     []string
 }
 
 const pipeGroup = -2
@@ -97,7 +101,8 @@ func shellSegments(cmd string) [][]string {
 // of its own, and the command it sits in goes on after it.
 func shellPipeline(cmd string) []segment {
 	var segs []segment
-	var words []string
+	var words, raws []string
+	i, start := 0, -1
 	cur := &strings.Builder{}
 	inWord, brace, litBrace := false, false, false
 	litVars := 0
@@ -109,7 +114,8 @@ func shellPipeline(cmd string) []segment {
 	// open substitution sits in.
 	var open []byte
 	type frame struct {
-		words                   []string
+		words, raws             []string
+		start                   int
 		cur                     *strings.Builder
 		inWord, brace, litBrace bool
 		litVars                 int
@@ -139,7 +145,17 @@ func shellPipeline(cmd string) []segment {
 			}
 		}
 	}
+	// begin notes where the word at cmd[i] starts, if none has.
+	begin := func() {
+		if start < 0 {
+			start = i
+		}
+	}
 	endWord := func() {
+		if start >= 0 {
+			raws = append(raws, cmd[start:i])
+			start = -1
+		}
 		if !inWord {
 			return
 		}
@@ -157,13 +173,14 @@ func shellPipeline(cmd string) []segment {
 	endSeg := func() {
 		endWord()
 		if len(words) > 0 {
-			segs = append(segs, segment{words: words, feed: feed, subst: subst, limited: limited})
+			segs = append(segs, segment{words: words, feed: feed, subst: subst, limited: limited, raw: raws})
 			words, feed, subst, limited = nil, -1, false, false
 		}
+		raws = nil
 	}
 	openSub := func(c byte) {
-		outer = append(outer, frame{words, cur, inWord, brace, litBrace, litVars, feed, subst, limited})
-		words, inWord, brace, litBrace, litVars = nil, false, false, false, 0
+		outer = append(outer, frame{words, raws, start, cur, inWord, brace, litBrace, litVars, feed, subst, limited})
+		words, raws, start, inWord, brace, litBrace, litVars = nil, nil, -1, false, false, false, 0
 		feed, subst, limited = -1, false, false
 		cur = &strings.Builder{}
 		open = append(open, c)
@@ -173,11 +190,11 @@ func shellPipeline(cmd string) []segment {
 		f := outer[len(outer)-1]
 		outer = outer[:len(outer)-1]
 		open = open[:len(open)-1]
-		words, inWord, brace, litBrace, litVars = f.words, f.inWord, f.brace, f.litBrace, f.litVars
+		words, raws, start, inWord, brace, litBrace, litVars = f.words, f.raws, f.start, f.inWord, f.brace, f.litBrace, f.litVars
 		feed, subst, limited = f.feed, true, f.limited
 		cur = f.cur
 	}
-	for i := 0; i < len(cmd); i++ {
+	for ; i < len(cmd); i++ {
 		c := cmd[i]
 		if inner() == '"' {
 			switch {
@@ -204,6 +221,7 @@ func shellPipeline(cmd string) []segment {
 		}
 		switch {
 		case c == '\'':
+			begin()
 			inWord = true
 			j := strings.IndexByte(cmd[i+1:], '\'')
 			if j < 0 {
@@ -213,11 +231,13 @@ func shellPipeline(cmd string) []segment {
 			lit(cmd[i+1 : i+1+j])
 			i += j + 1
 		case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
+			begin()
 			inWord = true
 			n := cur.Len()
 			i = ansiCString(cmd, i+2, cur)
 			lit(cur.String()[n:])
 		case c == '"', c == '$' && i+1 < len(cmd) && cmd[i+1] == '"':
+			begin()
 			inWord = true
 			if c == '$' {
 				i++
@@ -229,8 +249,10 @@ func shellPipeline(cmd string) []segment {
 			endSeg()
 			open = open[:len(open)-1]
 		case c == '`':
+			begin()
 			openSub('`')
 		case (c == '$' || c == '<' || c == '>') && i+1 < len(cmd) && cmd[i+1] == '(':
+			begin()
 			openSub('$')
 			if c == '>' {
 				feed = pipeGroup
@@ -240,6 +262,9 @@ func shellPipeline(cmd string) []segment {
 			endSeg()
 			open = append(open, '(')
 		case c == '\\' && i+1 < len(cmd):
+			if cmd[i+1] != '\n' {
+				begin()
+			}
 			i++
 			if cmd[i] != '\n' {
 				cur.WriteByte(cmd[i])
@@ -269,11 +294,14 @@ func shellPipeline(cmd string) []segment {
 			endSeg()
 			feed = -1
 		default:
+			begin()
 			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))
 			cur.WriteByte(c)
 			inWord = true
 		}
 	}
+	// A quote left open moves i past the end.
+	i = len(cmd)
 	for len(outer) > 0 {
 		for inner() != '$' && inner() != '`' {
 			open = open[:len(open)-1]
