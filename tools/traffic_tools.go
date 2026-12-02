@@ -107,8 +107,8 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				a.Limit = 10
 			}
 			results, _, err := t.Page(traffic.PageQuery{
-				Host:    a.Host,
-				Query:   a.Query,
+				Host:     a.Host,
+				Query:    a.Query,
 				Body:     a.BodyContains,
 				Identity: a.Identity,
 				RespMin:  -1,
