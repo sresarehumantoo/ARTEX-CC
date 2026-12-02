@@ -134,7 +134,7 @@ function RuleDialog({
               {scope === 'risk'
                 ? 'low, medium or high: matches shell commands at that risk or above.'
                 : scope === 'input'
-                  ? 'Text a shell command, or any other tool\'s JSON input, contains.'
+                  ? 'Text a shell command contains, or any other tool\'s JSON input or a decoded string in it, so a quote or backslash matches as typed.'
                   : 'Exact tool name or glob.'}
             </p>
           </div>
