@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `artex-cc init` now prints an `env` block for `~/.claude/settings.json` that sends a CLI Claude Code session's tools through the recording proxy (#371): `HTTPS_PROXY` and `HTTP_PROXY`, a `NO_PROXY` that keeps loopback MCP and Claude Code's own Anthropic hosts off the proxy, and `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE` pointing at the proxy CA and a bundle of it with the system CAs, which `init` now writes to the data directory. `init --format json` returns it as `claude_settings_env`. See [Claude Code CLI through the proxy](https://artex-cc.com/docs/configuration/#claude-code-cli-through-the-proxy), which also lists what bypasses the proxy.
+
 ## [0.11.1] - 2026-12-01
 
 ### Security
