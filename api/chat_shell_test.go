@@ -12,10 +12,10 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1034,6 +1034,11 @@ func TestConfigFileTargets(t *testing.T) {
 		{"export then separator", "export KUBECONFIG=" + kubeCfg + "; kubectl get pods", []string{"10.0.0.1"}},
 		{"flag then and", "kubectl --kubeconfig=" + kubeCfg + "&&echo done", []string{"10.0.0.1"}},
 		{"empty config", "AWS_CONFIG_FILE=" + filepath.Join(dir, "empty") + " aws s3 ls", nil},
+		{"single-quoted path", "KUBECONFIG='" + kubeCfg + "' kubectl get pods", []string{"10.0.0.1"}},
+		{"double-quoted flag", `kubectl --kubeconfig "` + kubeCfg + `" get pods`, []string{"10.0.0.1"}},
+		{"flag then pipe", "kubectl --kubeconfig " + kubeCfg + "|cat", []string{"10.0.0.1"}},
+		{"in substitution", "echo $(kubectl --kubeconfig=" + kubeCfg + ")", []string{"10.0.0.1"}},
+		{"in backticks", "echo `kubectl --kubeconfig " + kubeCfg + "`", []string{"10.0.0.1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := newShellCommand(c.cmd, Workspace{}).targets()
@@ -1156,34 +1161,6 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 			t.Errorf("got %v, want %v", targets, want)
 		}
 	})
-}
-
-func TestMatchConfigPaths(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		re   *regexp.Regexp
-		cmd  string
-		want []string
-	}{
-		{"unquoted", cfgAWSConfigFile, "AWS_CONFIG_FILE=/etc/aws/config aws s3 ls", []string{"/etc/aws/config"}},
-		{"single-quoted", cfgAWSConfigFile, "AWS_CONFIG_FILE='/path/with spaces/config' aws s3 ls", []string{"/path/with spaces/config"}},
-		{"double-quoted", cfgAWSConfigFile, `AWS_CONFIG_FILE="/path/config" aws s3 ls`, []string{"/path/config"}},
-		{"after semicolon", cfgKubeconfigEnv, "echo hello; KUBECONFIG=/tmp/kc kubectl get pods", []string{"/tmp/kc"}},
-		{"kubeconfig equals", cfgKubeconfigFlag, "kubectl --kubeconfig=/tmp/kc get pods", []string{"/tmp/kc"}},
-		{"kubeconfig space", cfgKubeconfigFlag, "kubectl --kubeconfig /tmp/kc get pods", []string{"/tmp/kc"}},
-		{"ends at semicolon", cfgKubeconfigEnv, "export KUBECONFIG=/tmp/kc; kubectl get pods", []string{"/tmp/kc"}},
-		{"ends at pipe", cfgAWSConfigFile, "AWS_CONFIG_FILE=/tmp/ac|aws s3 ls", []string{"/tmp/ac"}},
-		{"ends at paren", cfgKubeconfigFlag, "echo $(kubectl --kubeconfig=/tmp/kc get pods)", []string{"/tmp/kc"}},
-		{"ends at backtick", cfgKubeconfigFlag, "echo `kubectl --kubeconfig /tmp/kc`", []string{"/tmp/kc"}},
-		{"no match", cfgAWSConfigFile, "aws s3 ls", nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			got := matchConfigPaths(c.re, c.cmd)
-			if !slices.Equal(got, c.want) {
-				t.Errorf("got %v, want %v", got, c.want)
-			}
-		})
-	}
 }
 
 func TestResolveShell(t *testing.T) {
@@ -2177,5 +2154,34 @@ func TestUnreadableConfigBlocks(t *testing.T) {
 	msg, _, err := checkCommand(context.Background(), nil, 1, "HOME=big kubectl get pods", ws)
 	if err != nil || !strings.Contains(msg, big) || !strings.Contains(msg, "could not read") {
 		t.Errorf("checkCommand: %q, %v", msg, err)
+	}
+}
+
+func TestConfigPathReachesTool(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	if err := syscall.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		cmd     string
+		want    []string
+		blocked bool
+	}{
+		{"echo KUBECONFIG=fifo", nil, false},
+		{"echo --kubeconfig=/dev/stdin", nil, false},
+		{"echo --kubeconfig=named.yml", nil, false},
+		{"echo AWS_CONFIG_FILE=named.yml aws", nil, false},
+		{"kubectl get pods -- --kubeconfig=/dev/null", []string{"evil.com"}, false},
+		{"kubectl exec web -- sh --kubeconfig=/dev/null", []string{"evil.com"}, false},
+		{"kubectl --kubeconfig <(cat named.yml) get pods", nil, true},
+		{"kubectl --kubeconfig=$(echo named.yml) get pods", nil, true},
+		{"KUBECONFIG=$(echo named.yml) kubectl get pods", nil, true},
+		{"export KUBECONFIG=`echo named.yml`; kubectl get pods", nil, true},
+		{"KUBECONFIG=$KC kubectl get pods", nil, true},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || (sc.cfgUnreadable != "") != c.blocked {
+			t.Errorf("%q: got %v, unreadable %q, want %v, blocked %v", c.cmd, got, sc.cfgUnreadable, c.want, c.blocked)
+		}
 	}
 }
