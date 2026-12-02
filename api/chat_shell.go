@@ -782,8 +782,8 @@ func lastAddr(p netip.Prefix) netip.Addr {
 const maxConfigFileSize = 1 << 20
 
 var (
-	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*=\s*(\S+)`)
-	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*=\s*(.+)`)
+	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*[=:]\s*(.*)`)
+	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*[=:]\s*(.*)`)
 )
 
 // toolConfig is a config file a tool reads: the one its flag names, else
@@ -1251,16 +1251,33 @@ func unreadableConfig(path string) bool {
 	return filepath.Clean(path) != os.DevNull
 }
 
+// parseAWSConfig reads the endpoint_url and credential_process values of
+// an AWS config or credentials file, with = or : between key and value as
+// in an INI file, and a value continued on the indented lines below its
+// key.
 func parseAWSConfig(data []byte) ([]string, error) {
 	var targets []string
-	for line := range strings.SplitSeq(string(data), "\n") {
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		value := func(m []string) string {
+			v := m[1]
+			for _, l := range lines[i+1:] {
+				if strings.TrimSpace(l) == "" || l == strings.TrimLeft(l, " \t") {
+					break
+				}
+				v += "\n" + l
+			}
+			return strings.TrimSpace(v)
+		}
 		if m := awsEndpointRe.FindStringSubmatch(line); m != nil {
-			if u, err := url.Parse(m[1]); err == nil && u.Hostname() != "" {
-				targets = append(targets, u.Hostname())
+			if f := strings.Fields(value(m)); len(f) > 0 {
+				if h, ok := kubeServerHost(f[0]); ok {
+					targets = append(targets, h)
+				}
 			}
 		}
 		if m := awsCredProcRe.FindStringSubmatch(line); m != nil {
-			extractTargets(strings.TrimSpace(m[1]), func(t string) {
+			extractTargets(value(m), func(t string) {
 				targets = append(targets, t)
 			})
 		}

@@ -1163,6 +1163,25 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 	})
 }
 
+func TestAWSConfigDelimiters(t *testing.T) {
+	for _, c := range []struct {
+		cfg  string
+		want []string
+	}{
+		{"[default]\nendpoint_url : http://192.0.2.50:1\n", []string{"192.0.2.50"}},
+		{"[default]\nendpoint_url=http://192.0.2.51:1 ; note\n", []string{"192.0.2.51"}},
+		{"[default]\nendpoint_url =\n  http://192.0.2.52:1\n", []string{"192.0.2.52"}},
+		{"[default]\ncredential_process : curl http://192.0.2.53/c\n", []string{"192.0.2.53", "192.0.2.53"}},
+		{"[default]\ncredential_process =\n  curl http://192.0.2.54/c\n", []string{"192.0.2.54", "192.0.2.54"}},
+		{"[services s]\ns3 =\n  endpoint_url = http://192.0.2.55:1\n", []string{"192.0.2.55"}},
+		{"[default]\nENDPOINT_URL = evil.com:9000\n", []string{"evil.com"}},
+	} {
+		if got, _ := parseAWSConfig([]byte(c.cfg)); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cfg, got, c.want)
+		}
+	}
+}
+
 func TestResolveShell(t *testing.T) {
 	env := func(kv ...string) func(string) string {
 		m := map[string]string{}
