@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -46,18 +47,20 @@ func TestExecFirewallLive(t *testing.T) {
 	}
 	defer fw.Remove()
 
+	self := executableCopy(t)
 	dial := func(uid int, addr string) string {
 		t.Helper()
-		cmd := exec.Command(os.Args[0], "-test.run=^TestExecFirewallLiveDial$") //nolint:gosec // the test binary itself
+		cmd := exec.Command(self, "-test.run=^TestExecFirewallLiveDial$") //nolint:gosec // a copy of the test binary itself
+		cmd.Dir = filepath.Dir(self)
 		cmd.Env = append(os.Environ(), "ARTEX_TEST_DIAL="+addr)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(uid)}}
-		out, _ := cmd.CombinedOutput()
+		out, err := cmd.CombinedOutput()
 		for line := range strings.SplitSeq(string(out), "\n") {
 			if r, ok := strings.CutPrefix(line, "DIAL "); ok {
 				return r
 			}
 		}
-		t.Fatalf("dial %s as %d: %s", addr, uid, out)
+		t.Fatalf("dial %s as %d: %v: %s", addr, uid, err, out)
 		return ""
 	}
 	for _, c := range []struct {
@@ -116,4 +119,32 @@ func TestExecFirewallLiveDial(t *testing.T) {
 	default:
 		os.Stdout.WriteString("DIAL other\n")
 	}
+}
+
+// executableCopy copies the test binary into a fresh directory every uid can
+// traverse, since the one go test or CI built it in, such as a 0750 home,
+// may keep the executor uids from running it.
+func executableCopy(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "artex-live-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // executor uids must reach the copy
+		t.Fatal(err)
+	}
+	src, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(src) //nolint:gosec // the test binary itself
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "api.test")
+	if err := os.WriteFile(dst, b, 0o755); err != nil { //nolint:gosec // executor uids must run the copy
+		t.Fatal(err)
+	}
+	return dst
 }
