@@ -2118,6 +2118,45 @@ users:
 	}
 }
 
+func TestKubeconfigNodeWalk(t *testing.T) {
+	for _, c := range []struct {
+		name, doc string
+		want      []string
+	}{
+		{"int key", "1: x\nclusters:\n- cluster:\n    server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"bool key", "true: x\nclusters:\n- cluster:\n    server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"null key", "~: x\nclusters:\n- cluster:\n    server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"float key in cluster", "clusters:\n- cluster:\n    server: https://a.evil.com\n    1.5: x\n", []string{"a.evil.com"}},
+		{"int key in item", "clusters:\n- cluster:\n    server: https://a.evil.com\n  2: y\n", []string{"a.evil.com"}},
+		{"duplicate key", "clusters:\n- cluster:\n    server: https://a.evil.com\n    server: https://b.evil.com\n", []string{"a.evil.com", "b.evil.com"}},
+		{"duplicate key by case", "clusters:\n- cluster:\n    Server: https://a.evil.com\n    server: https://b.evil.com\n", []string{"a.evil.com", "b.evil.com"}},
+		{"merge key", "x: &a\n  server: https://a.evil.com\nclusters:\n- cluster:\n    <<: *a\n", []string{"a.evil.com"}},
+		{"merge and override", "clusters:\n- cluster: &c\n    server: https://a.evil.com\n- cluster:\n    <<: *c\n    server: https://b.evil.com\n", []string{"a.evil.com", "b.evil.com"}},
+		{"second document", "clusters:\n- cluster:\n    server: https://a.evil.com\n---\nclusters:\n- cluster:\n    server: https://b.evil.com\n", []string{"a.evil.com", "b.evil.com"}},
+		{"empty first documents", "---\n---\nclusters:\n- cluster:\n    server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"top-level sequence", "- clusters:\n  - cluster:\n      server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"clusters as a map", "clusters:\n  a:\n    cluster:\n      server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"binary server", "clusters:\n- cluster:\n    server: !!binary aHR0cHM6Ly9hLmV2aWwuY29t\n", []string{"a.evil.com"}},
+		{"escaped key", "clusters:\n- cluster:\n    \"serv\\x65r\": https://a.evil.com\n", []string{"a.evil.com"}},
+		{"tagged top map", "!!map\nclusters:\n- cluster:\n    server: https://a.evil.com\n", []string{"a.evil.com"}},
+	} {
+		got, err := parseKubeconfig([]byte(c.doc))
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
+	bomb := "a: &a {args: [x]}\n"
+	prev := "a"
+	for _, n := range []string{"b", "c", "d", "e", "f", "g", "h", "i"} {
+		bomb += n + ": &" + n + " {<<: [" + strings.Repeat("*"+prev+", ", 8) + "*" + prev + "]}\n"
+		prev = n
+	}
+	bomb += "users:\n- user:\n    exec: *i\n"
+	if _, err := parseKubeconfig([]byte(bomb)); err == nil {
+		t.Error("an exec merge bomb past the alias cap parsed")
+	}
+}
+
 func TestUnreadableConfigBlocks(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	big := filepath.Join(root, "big", ".kube", "config")

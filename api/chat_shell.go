@@ -1,14 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -1266,80 +1269,148 @@ func parseAWSConfig(data []byte) ([]string, error) {
 }
 
 // parseKubeconfig reads the fields of a kubeconfig that name hosts kubectl
-// reaches: each cluster's server and proxy-url, and each user's exec
-// plugin command, args and env values. Keys match case-insensitively, as
-// kubectl's JSON decoding does. A file that is not YAML is an error, since
-// the gate cannot tell what kubectl makes of it.
+// reaches, wherever they sit in the file, since a key the gate would skip
+// by its place, its type or a repeat may still be the one kubectl reads:
+// each server and proxy-url, and each exec plugin's command, args and env
+// values. Keys match case-insensitively, as kubectl's JSON decoding does,
+// whatever their YAML type, and every document of the file counts. A file
+// that is not YAML is an error, since the gate cannot tell what kubectl
+// makes of it.
 func parseKubeconfig(data []byte) ([]string, error) {
-	var doc any
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
-	}
-	var targets []string
-	host := func(v any) {
-		if s, ok := v.(string); ok {
-			if h := kubeServerHost(s); h != "" {
-				targets = append(targets, h)
-			}
+	var k kubeconfigScan
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-	}
-	text := func(v any) {
-		if s, ok := v.(string); ok {
-			extractTargets(s, func(t string) { targets = append(targets, t) })
+		if err != nil {
+			return nil, err
 		}
+		k.walk(&doc)
 	}
-	for _, c := range yamlList(yamlFields(doc, "clusters")) {
-		for _, cl := range yamlFields(c, "cluster") {
-			for _, v := range yamlFields(cl, "server") {
-				host(v)
-			}
-			for _, v := range yamlFields(cl, "proxy-url") {
-				host(v)
-			}
-		}
-	}
-	for _, u := range yamlList(yamlFields(doc, "users")) {
-		for _, user := range yamlFields(u, "user") {
-			for _, ex := range yamlFields(user, "exec") {
-				for _, v := range yamlFields(ex, "command") {
-					text(v)
-				}
-				for _, a := range yamlList(yamlFields(ex, "args")) {
-					text(a)
-				}
-				for _, e := range yamlList(yamlFields(ex, "env")) {
-					for _, v := range yamlFields(e, "value") {
-						text(v)
-					}
-				}
-			}
-		}
-	}
-	return targets, nil
+	return k.targets, k.err
 }
 
-// yamlFields is every value of the mapping v under a key equal to key
-// ignoring case, in key order.
-func yamlFields(v any, key string) []any {
-	m, ok := v.(map[string]any)
+// maxKubeconfigAliases bounds the aliases and merge keys the gate follows
+// inside a kubeconfig's exec fields, where they may nest, so that a file
+// cannot make it expand them exponentially.
+const maxKubeconfigAliases = 1 << 12
+
+// kubeconfigScan walks the nodes of a kubeconfig once each. An anchor is
+// walked where it is defined, so an alias adds nothing to the walk and is
+// not followed, other than inside a field the gate reads, up to
+// maxKubeconfigAliases of them.
+type kubeconfigScan struct {
+	targets []string
+	aliases int
+	err     error
+}
+
+func (k *kubeconfigScan) walk(n *yaml.Node) {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k.field(n.Content[i].Value, n.Content[i+1])
+		}
+	}
+	for _, c := range n.Content {
+		k.walk(c)
+	}
+}
+
+func (k *kubeconfigScan) field(key string, v *yaml.Node) {
+	switch {
+	case strings.EqualFold(key, "server"), strings.EqualFold(key, "proxy-url"):
+		if s, ok := k.scalar(v); ok {
+			if h := kubeServerHost(s); h != "" {
+				k.targets = append(k.targets, h)
+			}
+		}
+	case strings.EqualFold(key, "exec"):
+		for _, f := range []string{"command", "args", "env"} {
+			for _, x := range k.fields(v, f) {
+				k.text(x)
+			}
+		}
+	}
+}
+
+// follow is the node an alias names, or n itself, and false past
+// maxKubeconfigAliases.
+func (k *kubeconfigScan) follow(n *yaml.Node) (*yaml.Node, bool) {
+	if n.Kind != yaml.AliasNode {
+		return n, true
+	}
+	if k.aliases++; k.aliases > maxKubeconfigAliases {
+		k.err = errors.New("too many YAML aliases")
+		return nil, false
+	}
+	return n.Alias, true
+}
+
+// text adds the targets in the scalars of n, and of a sequence's items and
+// a mapping's values, as in an exec plugin's args and env.
+func (k *kubeconfigScan) text(n *yaml.Node) {
+	n, ok := k.follow(n)
 	if !ok {
+		return
+	}
+	if s, ok := k.scalar(n); ok {
+		extractTargets(s, func(t string) { k.targets = append(k.targets, t) })
+		return
+	}
+	for _, c := range n.Content {
+		k.text(c)
+	}
+}
+
+// scalar is the string a scalar node, or an alias of one, holds, with a
+// !!binary value decoded as kubectl's YAML decoding does; one that does
+// not decode is an error.
+func (k *kubeconfigScan) scalar(n *yaml.Node) (string, bool) {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n.Kind != yaml.ScalarNode {
+		return "", false
+	}
+	if n.ShortTag() != "!!binary" {
+		return n.Value, true
+	}
+	b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(n.Value), ""))
+	if err != nil {
+		k.err = fmt.Errorf("binary value: %w", err)
+		return "", false
+	}
+	return string(b), true
+}
+
+// fields is every value in the mapping n under a key equal to key ignoring
+// case, including those its merge keys (<<) bring in.
+func (k *kubeconfigScan) fields(n *yaml.Node, key string) []*yaml.Node {
+	n, ok := k.follow(n)
+	if !ok || n.Kind != yaml.MappingNode {
 		return nil
 	}
-	var out []any
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if strings.EqualFold(k, key) {
-			out = append(out, m[k])
-		}
-	}
-	return out
-}
-
-// yamlList is the items of the sequences in vs.
-func yamlList(vs []any) []any {
-	var out []any
-	for _, v := range vs {
-		if l, ok := v.([]any); ok {
-			out = append(out, l...)
+	var out []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		name, v := n.Content[i].Value, n.Content[i+1]
+		switch {
+		case strings.EqualFold(name, key):
+			out = append(out, v)
+		case name == "<<":
+			m, ok := k.follow(v)
+			if !ok {
+				return out
+			}
+			if m.Kind == yaml.SequenceNode {
+				for _, x := range m.Content {
+					out = append(out, k.fields(x, key)...)
+				}
+			} else {
+				out = append(out, k.fields(m, key)...)
+			}
 		}
 	}
 	return out
