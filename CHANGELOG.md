@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-02
+
 ### Added
 - The web UI Scope tab marks stored scope entries that are too broad to enforce, such as `0.0.0.0/0` or `*.com`, as ignored, with the reason scope checks skip them and a count above the list, so they can be found and removed without reading the server log (#457). `GET /api/scope` returns the reason in a new `ignored` field.
 - Web UI chat events now record which subagent produced them (#367). The runner keeps Claude Code's stream-json `parent_tool_use_id` on each text, thinking, tool call and tool result as `parent_tool_use_id`, and the chat page nests a subagent's steps under the `Agent` call that started it, labeled with the subagent type and description, open while it runs and collapsed once it returns. A subagent running on another model no longer marks the conversation's model as mismatched.
@@ -539,7 +541,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.10.0...v0.10.1
