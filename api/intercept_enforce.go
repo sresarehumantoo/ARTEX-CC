@@ -76,11 +76,14 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil},
 	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
 		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil},
-	// PyYAML's safe loaders are SafeLoader, CSafeLoader and BaseLoader; any
-	// other Loader, unsafe_load, full_load, or a yaml.load with no Loader,
-	// which older PyYAML runs unsafely, is flagged.
+	// PyYAML's safe loaders are SafeLoader, CSafeLoader and BaseLoader. A
+	// yaml.load call, its arguments matched through three levels of
+	// parentheses, is safe only when its last argument names one of them;
+	// any other Loader, one held in a variable, none (which older PyYAML runs
+	// unsafely), or a call too nested to match is flagged.
 	{"unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", 30,
-		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)?C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^(),]|\([^()]*\))*\)|\byaml\.load(_all)?\s*\([^)]*,\s*(\w+\.)?C?(Unsafe|Full)?Loader\s*\)`), nil},
+		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)*C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^()]|\(([^()]|\([^()]*\))*\))*\)|\byaml\.load(_all)?\b`),
+		regexp.MustCompile(`^yaml\.load(_all)?\s*\((?s:.*)[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|BaseLoader)\s*,?\s*\)$`)},
 	{"eval/exec on file or variable data", 20,
 		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil},
 	{"chmod +x (prepares a file for execution)", 20,
