@@ -70,12 +70,16 @@ func within(p, root string) bool {
 // when one of its words held a command or process substitution, whose text
 // the words leave out; and limited, set when the brace expansions of its
 // command line went past maxBraceWords or maxBraceText, or a word with one
-// held a quoted brace or comma, which the gate does not tell apart.
+// held a quoted brace or comma, which the gate does not tell apart; nested,
+// set when it runs in a subshell or a substitution; and after, at the top
+// level, the separators that follow it, such as ";" or "&&".
 type segment struct {
 	words   []string
 	feed    int
 	subst   bool
 	limited bool
+	nested  bool
+	after   string
 }
 
 const pipeGroup = -2
@@ -102,7 +106,7 @@ func shellPipeline(cmd string) []segment {
 	inWord, brace, litBrace := false, false, false
 	litVars := 0
 	feed, subst, limited := -1, false, false
-	braced := 0
+	braced, paren := 0, 0
 	// open holds the double quotes, substitutions and subshells in a
 	// substitution still open, innermost last: " for a quote, $ for $(, `
 	// for a backtick and ( for a subshell. outer holds the command each
@@ -157,7 +161,7 @@ func shellPipeline(cmd string) []segment {
 	endSeg := func() {
 		endWord()
 		if len(words) > 0 {
-			segs = append(segs, segment{words: words, feed: feed, subst: subst, limited: limited})
+			segs = append(segs, segment{words: words, feed: feed, subst: subst, limited: limited, nested: len(open) > 0 || paren > 0})
 			words, feed, subst, limited = nil, -1, false, false
 		}
 	}
@@ -167,6 +171,12 @@ func shellPipeline(cmd string) []segment {
 		feed, subst, limited = -1, false, false
 		cur = &strings.Builder{}
 		open = append(open, c)
+	}
+	// sep notes a top-level separator after the last segment.
+	sep := func(c byte) {
+		if len(open) == 0 && paren == 0 && len(segs) > 0 {
+			segs[len(segs)-1].after += string(c)
+		}
 	}
 	closeSub := func() {
 		endSeg()
@@ -251,9 +261,11 @@ func shellPipeline(cmd string) []segment {
 		case c == '|':
 			pending := inWord || len(words) > 0
 			endSeg()
+			sep(c)
 			switch {
 			case i+1 < len(cmd) && cmd[i+1] == '|':
 				i++
+				sep('|')
 				feed = -1
 			case pending:
 				feed = len(segs) - 1
@@ -262,11 +274,17 @@ func shellPipeline(cmd string) []segment {
 			}
 			if i+1 < len(cmd) && cmd[i+1] == '&' {
 				i++
+				sep('&')
 			}
-		case c == '(' || c == ')':
+		case c == '(':
 			endSeg()
+			paren++
+		case c == ')':
+			endSeg()
+			paren = max(paren-1, 0)
 		case strings.IndexByte(";&\n", c) >= 0:
 			endSeg()
+			sep(c)
 			feed = -1
 		default:
 			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))

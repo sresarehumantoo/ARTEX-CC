@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"net/url"
 	"os"
@@ -804,34 +805,151 @@ var cfgFilePatterns = []cfgFilePattern{
 }
 
 type defaultConfig struct {
-	path     string
-	parse    func([]byte) []string
-	override []*regexp.Regexp
+	path  string
+	parse func([]byte) []string
+	// overridden reports whether env, the variables the tool's process gets,
+	// or args name another file in its place.
+	overridden func(env map[string]string, args []string) bool
 }
 
-// defaultConfigs are the files below HOME that a tool reads when override
-// names no other file.
+// defaultConfigs are the files below HOME that a tool reads when it is not
+// told to read another.
 var defaultConfigs = map[string][]defaultConfig{
-	"kubectl": {{".kube/config", parseKubeconfig, kubeconfigOverride}},
-	"helm":    {{".kube/config", parseKubeconfig, kubeconfigOverride}},
+	"kubectl": {{".kube/config", parseKubeconfig, kubeconfigOverridden}},
+	"helm":    {{".kube/config", parseKubeconfig, kubeconfigOverridden}},
 	"aws": {
-		{".aws/config", parseAWSConfig, []*regexp.Regexp{cfgAWSConfigFile, cfgAWSConfigFlag}},
-		{".aws/credentials", parseAWSConfig, []*regexp.Regexp{cfgAWSCredsFile}},
+		{".aws/config", parseAWSConfig, envOverride("AWS_CONFIG_FILE")},
+		{".aws/credentials", parseAWSConfig, envOverride("AWS_SHARED_CREDENTIALS_FILE")},
 	},
 }
 
-var kubeconfigOverride = []*regexp.Regexp{cfgKubeconfigEnv, cfgKubeconfigFlag}
+// kubeconfigOverridden: an empty KUBECONFIG, or one of only colons, is
+// unset as far as kubectl is concerned, and it falls back to ~/.kube/config.
+func kubeconfigOverridden(env map[string]string, args []string) bool {
+	if slices.ContainsFunc(strings.Split(env["KUBECONFIG"], ":"), func(p string) bool { return p != "" }) {
+		return true
+	}
+	for i, a := range args {
+		if strings.HasPrefix(a, "#") {
+			break
+		}
+		if v, ok := strings.CutPrefix(a, "--kubeconfig="); ok && v != "" {
+			return true
+		}
+		if a == "--kubeconfig" && i+1 < len(args) && args[i+1] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// envOverride is set even when empty: an empty AWS_CONFIG_FILE makes aws
+// read no config file at all.
+func envOverride(name string) func(map[string]string, []string) bool {
+	return func(env map[string]string, _ []string) bool {
+		_, ok := env[name]
+		return ok
+	}
+}
+
+// commandEnv is the environment variables a command line's simple commands
+// get beyond those the executor starts with, as far as the gate can tell.
+type commandEnv struct {
+	// exported holds what earlier commands in the same shell export.
+	exported map[string]string
+	// homes holds every HOME the line assigns anywhere, which a command may
+	// see when the gate cannot tell which one reaches it.
+	homes []string
+}
+
+func newCommandEnv(segs []segment) *commandEnv {
+	e := &commandEnv{exported: map[string]string{}}
+	for _, seg := range segs {
+		for _, w := range seg.words {
+			if v, ok := strings.CutPrefix(w, "HOME="); ok && v != "" && !slices.Contains(e.homes, v) {
+				e.homes = append(e.homes, v)
+			}
+		}
+	}
+	return e
+}
+
+// update records what seg, run after the previous top-level separators
+// prev and inside block compound commands, changes for the commands after
+// it. Only a command that surely runs, in this shell, counts: not one in a
+// subshell, a substitution, a pipeline, a block such as if, a function
+// body or { }, or after && or ||, and not one sent to the background. A
+// bare assignment counts only for HOME, which is already exported.
+func (e *commandEnv) update(seg segment, prev string, block int) {
+	if seg.nested || block > 0 || !inThisShell(seg.after) || strings.Contains(prev, "|") || strings.Contains(prev, "&") {
+		return
+	}
+	prog, args := simpleCommand(seg.words)
+	if prog != "" && seg.words[0] != prog {
+		return
+	}
+	switch prog {
+	case "":
+		for _, w := range seg.words {
+			if v, ok := strings.CutPrefix(w, "HOME="); ok {
+				e.exported["HOME"] = v
+			}
+		}
+	case "export":
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") {
+				return
+			}
+			if name, v, ok := strings.Cut(a, "="); ok && assignWord.MatchString(a) {
+				e.exported[name] = v
+			}
+		}
+	case "unset":
+		for _, a := range args {
+			delete(e.exported, a)
+		}
+	}
+}
+
+var (
+	blockOpen  = []string{"{", "if", "while", "until", "for", "select", "case", "function"}
+	blockClose = []string{"}", "fi", "done", "esac"}
+)
+
+func inThisShell(after string) bool {
+	return !(strings.Contains(after, "|") && !strings.Contains(after, "||")) &&
+		!(strings.Contains(after, "&") && !strings.Contains(after, "&&"))
+}
+
+// env is what seg's program gets: the exported variables with seg's own
+// assignments, before the program or given to a wrapper such as env, over
+// them.
+func (e *commandEnv) env(seg segment) map[string]string {
+	env := maps.Clone(e.exported)
+	prog, _ := simpleCommand(seg.words)
+	for _, w := range seg.words {
+		if w == prog {
+			break
+		}
+		if name, v, ok := strings.Cut(w, "="); ok && assignWord.MatchString(w) {
+			env[name] = v
+		}
+	}
+	return env
+}
 
 // configFileTargets reads the config files referenced by the command and the
 // command lines nested in it, a relative path resolved against the
 // workspace's Cwd, and the default config files of the tools they and the
 // scripts they run use, and extracts their network targets. A default is
-// below HOME, the directory the command starts in, so below both Cwd and
-// Root, which the agent and whatever it unpacks there can write; one that
-// does not exist does not count against the read cap. It is best-effort: a
-// file that cannot be read, as the conversation's executor when the runner
-// drops privileges, is silently skipped, so the deny reason never shows what
-// the agent could not read.
+// below HOME: the one the command sets, when the gate can tell, else the
+// directory the command starts in, below both Cwd and Root, which the
+// agent and whatever it unpacks there can write, and the server user's home
+// when commands keep the server's user. One that does not exist does not
+// count against the read cap. It is best-effort: a file that cannot be
+// read, as the conversation's executor when the runner drops privileges, is
+// silently skipped, so the deny reason never shows what the agent could not
+// read.
 func (c *shellCommand) configFileTargets() []string {
 	var targets []string
 	seen := map[string]bool{}
@@ -844,10 +962,23 @@ func (c *shellCommand) configFileTargets() []string {
 			targets = append(targets, parse(data)...)
 		}
 	}
+	var homes []string
+	if !c.ws.Drop {
+		if h, err := os.UserHomeDir(); err == nil {
+			homes = append(homes, h)
+		}
+	}
+	for _, h := range []string{c.ws.Cwd, c.ws.Root} {
+		if h != "" && !slices.Contains(homes, h) {
+			homes = append(homes, h)
+		}
+	}
 	for _, p := range cfgFilePatterns {
 		for _, line := range c.lines {
 			for _, path := range matchConfigPaths(p.re, line) {
-				read(c.ws.path(path), p.parse)
+				for _, path := range configPathList(p.re, path, homes) {
+					read(c.ws.path(path), p.parse)
+				}
 			}
 		}
 	}
@@ -859,21 +990,84 @@ func (c *shellCommand) configFileTargets() []string {
 		texts = append(texts, s.text)
 	}
 	for _, text := range texts {
-		for _, seg := range shellSegments(text) {
-			prog, _ := simpleCommand(seg)
-			for _, d := range defaultConfigs[filepath.Base(prog)] {
-				if slices.ContainsFunc(d.override, func(re *regexp.Regexp) bool { return re.MatchString(text) }) {
-					continue
-				}
-				for _, home := range []string{c.ws.Cwd, c.ws.Root} {
-					if p := filepath.Join(home, d.path); exists(p) {
-						read(p, d.parse)
+		segs := shellPipeline(text)
+		env := newCommandEnv(segs)
+		prev, block := "", 0
+		for _, seg := range segs {
+			prog, args := simpleCommand(seg.words)
+			if ds := defaultConfigs[filepath.Base(prog)]; ds != nil {
+				vars := env.env(seg)
+				for _, d := range ds {
+					if d.overridden(vars, args) {
+						continue
+					}
+					for _, home := range c.commandHomes(vars, seg, env, homes) {
+						if p := filepath.Join(home, d.path); exists(p) {
+							read(p, d.parse)
+						}
 					}
 				}
+			}
+			if !seg.nested {
+				opens := slices.Contains(blockOpen, seg.words[0])
+				if opens {
+					block++
+				}
+				env.update(seg, prev, block)
+				if slices.Contains(blockClose, seg.words[0]) && block > 0 {
+					block--
+				}
+				prev = seg.after
 			}
 		}
 	}
 	return targets
+}
+
+// commandHomes are the HOME directories seg's program may see: the one its
+// own assignments set, else the one an earlier export sets or the
+// defaults, and with either every other HOME the line assigns, which the
+// gate cannot rule out.
+func (c *shellCommand) commandHomes(vars map[string]string, seg segment, env *commandEnv, defaults []string) []string {
+	own := false
+	for _, w := range seg.words {
+		if strings.HasPrefix(w, "HOME=") {
+			own = true
+		}
+	}
+	if h, ok := vars["HOME"]; ok && own {
+		return []string{c.ws.path(h)}
+	}
+	homes := defaults
+	if h, ok := vars["HOME"]; ok {
+		homes = []string{c.ws.path(h)}
+	}
+	for _, h := range env.homes {
+		if p := c.ws.path(h); !slices.Contains(homes, p) {
+			homes = append(slices.Clone(homes), p)
+		}
+	}
+	return homes
+}
+
+// configPathList splits a KUBECONFIG value into the files kubectl merges
+// and expands a leading ~/ below each of homes; other paths are as given.
+func configPathList(re *regexp.Regexp, path string, homes []string) []string {
+	var paths []string
+	parts := []string{path}
+	if re == cfgKubeconfigEnv {
+		parts = strings.Split(path, ":")
+	}
+	for _, p := range parts {
+		if rest, ok := strings.CutPrefix(p, "~/"); ok {
+			for _, h := range homes {
+				paths = append(paths, filepath.Join(h, rest))
+			}
+		} else if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 func matchConfigPaths(re *regexp.Regexp, cmd string) []string {
