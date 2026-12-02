@@ -652,6 +652,7 @@ type shellCommand struct {
 	hostsLimited  bool
 	stdinUnread   bool
 	cfgUnreadable string
+	cfgLines      []string
 }
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
@@ -701,6 +702,11 @@ func (c *shellCommand) findTargets() []string {
 	hosts.command(c.cmd)
 	for _, t := range c.cfgTargets {
 		add(t)
+	}
+	for _, l := range c.cfgLines {
+		extractTargets(l, add)
+		extractTargets(unquotedCommand(l), add)
+		hosts.command(l)
 	}
 	for _, s := range c.scripts {
 		extractTargets(s.text, add)
@@ -1127,32 +1133,8 @@ func (c *shellCommand) configFileTargets() []string {
 	for _, sc := range c.scripts {
 		texts = append(texts, sc.text)
 	}
-	for _, text := range texts {
-		for _, seg := range shellPipeline(text) {
-			s.segment(seg)
-		}
-	}
-	if !s.tools["kube"] && !s.tools["aws"] {
-		return nil
-	}
 	var targets []string
 	seen := map[string]bool{}
-	read := func(path string, parse func([]byte) ([]string, error)) {
-		if seen[path] || !exists(path) {
-			return
-		}
-		seen[path] = true
-		data, ok := c.readFile(path, false)
-		if ok {
-			t, err := parse(data)
-			if err != nil && c.cfgUnreadable == "" {
-				c.cfgUnreadable = path
-			}
-			targets = append(targets, t...)
-		} else if !c.tooManyReads && c.cfgUnreadable == "" && unreadableConfig(path) {
-			c.cfgUnreadable = path
-		}
-	}
 	dirs := []string{c.ws.Cwd}
 	if c.ws.Cwd == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -1164,7 +1146,85 @@ func (c *shellCommand) configFileTargets() []string {
 			c.cfgUnreadable = word
 		}
 	}
-	homes := c.defaultHomes()
+	var homes []string
+	read := func(path string, parse func([]byte) (configRefs, error)) {
+		if seen[path] || !exists(path) {
+			return
+		}
+		seen[path] = true
+		data, ok := c.readFile(path, false)
+		if !ok {
+			if !c.tooManyReads && unreadableConfig(path) {
+				block(path)
+			}
+			return
+		}
+		refs, err := parse(data)
+		if err != nil {
+			block(path)
+		}
+		targets = append(targets, refs.targets...)
+		for _, l := range refs.commands {
+			texts = append(texts, l)
+			c.cfgLines = append(c.cfgLines, l)
+			texts = append(texts, c.configScripts(l, filepath.Dir(path), seen)...)
+		}
+	}
+	named := func(name string, parse func([]byte) (configRefs, error)) {
+		for _, v := range s.values {
+			if v.name != name {
+				continue
+			}
+			paths, ok := v.expand(homes, dirs)
+			if !ok {
+				block(v.word)
+			}
+			for _, p := range paths {
+				read(p, parse)
+			}
+		}
+	}
+	defaultFiles := func(def string, parse func([]byte) (configRefs, error)) {
+		if c.ws.Root == "" {
+			return
+		}
+		for _, h := range homes {
+			read(filepath.Join(h, def), parse)
+		}
+	}
+	// Each round reads the files of the tools found so far; the commands
+	// and scripts those files run may name another tool, read in the next.
+	done := map[string]bool{}
+	for scanned := 0; ; {
+		for _, text := range texts[scanned:] {
+			for _, seg := range shellPipeline(text) {
+				s.segment(seg)
+			}
+		}
+		scanned = len(texts)
+		homes = s.homes(c.defaultHomes(), dirs, block)
+		switch {
+		case s.tools["kube"] && !done["kube"]:
+			done["kube"] = true
+			targets = append(targets, s.servers(homes, dirs, block)...)
+			named("KUBECONFIG", parseKubeconfig)
+			defaultFiles(".kube/config", parseKubeconfig)
+		case s.tools["aws"] && !done["aws"]:
+			done["aws"] = true
+			named("AWS_CONFIG_FILE", parseAWSConfig)
+			named("AWS_SHARED_CREDENTIALS_FILE", parseAWSConfig)
+			defaultFiles(".aws/config", parseAWSConfig)
+			defaultFiles(".aws/credentials", parseAWSConfig)
+		default:
+			return targets
+		}
+	}
+}
+
+// homes are the directories that may be a tool's HOME: defaults, dirs and
+// every HOME a word assigns.
+func (s *configScan) homes(defaults, dirs []string, block func(string)) []string {
+	homes := slices.Clone(defaults)
 	for _, d := range dirs {
 		if !slices.Contains(homes, d) {
 			homes = append(homes, d)
@@ -1184,54 +1244,58 @@ func (c *shellCommand) configFileTargets() []string {
 			}
 		}
 	}
-	named := func(name string, parse func([]byte) ([]string, error)) {
-		for _, v := range s.values {
-			if v.name != name {
-				continue
+	return homes
+}
+
+// servers are the hosts the server words name.
+func (s *configScan) servers(homes, dirs []string, block func(string)) []string {
+	var out []string
+	for _, v := range s.values {
+		if v.name != "server" {
+			continue
+		}
+		words, known := wordValues(v.word, homes, dirs)
+		if !known {
+			block(v.word)
+			continue
+		}
+		for _, w := range words {
+			if h, ok := kubeServerHost(strings.TrimPrefix(w, v.prefix)); ok {
+				out = append(out, h)
 			}
-			paths, ok := v.expand(homes, dirs)
-			if !ok {
-				block(v.word)
+		}
+	}
+	return out
+}
+
+// configScripts reads the workspace scripts a command line a config file
+// runs names, a relative path resolved against both the starting directory
+// and the config file's directory dir, as kubectl resolves an exec plugin's,
+// adds them to c.scripts and returns their text.
+func (c *shellCommand) configScripts(line, dir string, seen map[string]bool) []string {
+	var texts []string
+	for _, seg := range shellPipeline(line) {
+		for _, script := range scriptArgs(simpleCommand(seg.words)) {
+			paths := c.scriptPaths(script)
+			if !filepath.IsAbs(script) {
+				paths = append(paths, c.scriptPaths(filepath.Join(dir, script))...)
 			}
 			for _, p := range paths {
-				read(p, parse)
-			}
-		}
-	}
-	defaultFiles := func(def string, parse func([]byte) ([]string, error)) {
-		if c.ws.Root == "" {
-			return
-		}
-		for _, h := range homes {
-			read(filepath.Join(h, def), parse)
-		}
-	}
-	if s.tools["kube"] {
-		for _, v := range s.values {
-			if v.name != "server" {
-				continue
-			}
-			words, known := wordValues(v.word, homes, dirs)
-			if !known {
-				block(v.word)
-				continue
-			}
-			for _, w := range words {
-				if h, ok := kubeServerHost(strings.TrimPrefix(w, v.prefix)); ok {
-					targets = append(targets, h)
+				if seen[p] || !exists(p) {
+					continue
 				}
+				seen[p] = true
+				data, ok := c.readFile(p, true)
+				if !ok || slices.Contains(data, 0) {
+					continue
+				}
+				text := scriptText(data)
+				c.scripts = append(c.scripts, gateScript{name: script, text: text})
+				texts = append(texts, text)
 			}
 		}
-		named("KUBECONFIG", parseKubeconfig)
-		defaultFiles(".kube/config", parseKubeconfig)
 	}
-	if s.tools["aws"] {
-		named("AWS_CONFIG_FILE", parseAWSConfig)
-		named("AWS_SHARED_CREDENTIALS_FILE", parseAWSConfig)
-		defaultFiles(".aws/config", parseAWSConfig)
-		defaultFiles(".aws/credentials", parseAWSConfig)
-	}
-	return targets
+	return texts
 }
 
 // defaultHomes are the directories a command's HOME may be when it sets
@@ -1273,9 +1337,9 @@ func unreadableConfig(path string) bool {
 // parseAWSConfig reads the endpoint_url and credential_process values of
 // an AWS config or credentials file, with = or : between key and value as
 // in an INI file, and a value continued on the indented lines below its
-// key.
-func parseAWSConfig(data []byte) ([]string, error) {
-	var targets []string
+// key; a credential_process is also a command line the tool runs.
+func parseAWSConfig(data []byte) (configRefs, error) {
+	var refs configRefs
 	lines := strings.Split(string(data), "\n")
 	for i, line := range lines {
 		value := func(m []string) string {
@@ -1291,17 +1355,28 @@ func parseAWSConfig(data []byte) ([]string, error) {
 		if m := awsEndpointRe.FindStringSubmatch(line); m != nil {
 			if f := strings.Fields(value(m)); len(f) > 0 {
 				if h, ok := kubeServerHost(f[0]); ok {
-					targets = append(targets, h)
+					refs.targets = append(refs.targets, h)
 				}
 			}
 		}
 		if m := awsCredProcRe.FindStringSubmatch(line); m != nil {
-			extractTargets(value(m), func(t string) {
-				targets = append(targets, t)
+			v := value(m)
+			extractTargets(v, func(t string) {
+				refs.targets = append(refs.targets, t)
 			})
+			if v != "" {
+				refs.commands = append(refs.commands, v)
+			}
 		}
 	}
-	return targets, nil
+	return refs, nil
+}
+
+// configRefs is what a config file points a tool at: the network targets
+// it names and the command lines it has the tool run.
+type configRefs struct {
+	targets  []string
+	commands []string
 }
 
 // parseKubeconfig reads the fields of a kubeconfig that name hosts kubectl
@@ -1312,7 +1387,7 @@ func parseAWSConfig(data []byte) ([]string, error) {
 // whatever their YAML type, and every document of the file counts. A file
 // that is not YAML is an error, since the gate cannot tell what kubectl
 // makes of it.
-func parseKubeconfig(data []byte) ([]string, error) {
+func parseKubeconfig(data []byte) (configRefs, error) {
 	var k kubeconfigScan
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for {
@@ -1322,11 +1397,11 @@ func parseKubeconfig(data []byte) ([]string, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return configRefs{}, err
 		}
 		k.walk(&doc)
 	}
-	return k.targets, k.err
+	return configRefs{k.targets, k.commands}, k.err
 }
 
 // maxKubeconfigAliases bounds the aliases and merge keys the gate follows
@@ -1339,9 +1414,10 @@ const maxKubeconfigAliases = 1 << 12
 // not followed, other than inside a field the gate reads, up to
 // maxKubeconfigAliases of them.
 type kubeconfigScan struct {
-	targets []string
-	aliases int
-	err     error
+	targets  []string
+	commands []string
+	aliases  int
+	err      error
 }
 
 func (k *kubeconfigScan) walk(n *yaml.Node) {
@@ -1372,9 +1448,61 @@ func (k *kubeconfigScan) field(key string, v *yaml.Node) {
 				k.text(x)
 			}
 		}
+		k.execCommand(v)
 	case strings.EqualFold(key, "auth-provider"):
 		for _, x := range k.fields(v, "config") {
 			k.text(x)
+			for _, p := range k.fields(x, "cmd-path") {
+				if path, ok := k.scalar(p); ok && path != "" {
+					line := shellQuote(path)
+					for _, a := range k.fields(x, "cmd-args") {
+						if args, ok := k.scalar(a); ok {
+							line += " " + args
+						}
+					}
+					k.commands = append(k.commands, line)
+				}
+			}
+		}
+	}
+}
+
+// execCommand adds the command line an exec plugin runs, its env values
+// assigned in front, for each command the exec mapping v gives.
+func (k *kubeconfigScan) execCommand(v *yaml.Node) {
+	var words []string
+	for _, e := range k.fields(v, "env") {
+		e, ok := k.follow(e)
+		if !ok {
+			return
+		}
+		for _, item := range e.Content {
+			for _, n := range k.fields(item, "name") {
+				name, _ := k.scalar(n)
+				for _, x := range k.fields(item, "value") {
+					if value, ok := k.scalar(x); ok && assignWord.MatchString(name+"=") {
+						words = append(words, shellQuote(name+"="+value))
+					}
+				}
+			}
+		}
+	}
+	var args []string
+	for _, a := range k.fields(v, "args") {
+		a, ok := k.follow(a)
+		if !ok {
+			return
+		}
+		for _, x := range a.Content {
+			if s, ok := k.scalar(x); ok {
+				args = append(args, shellQuote(s))
+			}
+		}
+	}
+	for _, c := range k.fields(v, "command") {
+		if cmd, ok := k.scalar(c); ok && cmd != "" {
+			line := append(append(slices.Clone(words), shellQuote(cmd)), args...)
+			k.commands = append(k.commands, strings.Join(line, " "))
 		}
 	}
 }

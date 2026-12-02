@@ -1992,11 +1992,12 @@ func scriptText(data []byte) string {
 	return b.String()
 }
 
-// risk scores the command, with the command lines nested in it, with
-// ShellRisk, and the workspace scripts it runs too, keeping the highest score
-// and naming each script's reasons after it.
+// risk scores the command, with the command lines nested in it and those
+// its config files run, with ShellRisk, and the workspace scripts it runs
+// too, keeping the highest score and naming each script's reasons after
+// it.
 func (c shellCommand) risk() RiskReport {
-	r := ShellRisk(c.lines...)
+	r := ShellRisk(append(slices.Clone(c.lines), c.cfgLines...)...)
 	for _, s := range c.scripts {
 		sr := ShellRisk(s.text)
 		if sr.Score > r.Score {
