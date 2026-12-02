@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -129,10 +130,13 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		for _, m := range seedMigrations {
 			seeds.Applied = append(seeds.Applied, m.name)
 		}
-		return rules, a.files.WriteJSON(seedsPath, seeds)
+		if err := a.files.WriteJSON(seedsPath, seeds); err != nil {
+			slog.Error("intercept: cannot record applied seed rules; a seed rule deleted later may come back", "file", seedsPath, "err", err)
+		}
+		return rules, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", interceptRulesPath, err)
 	}
 	if rules == nil {
 		rules = []InterceptRule{}
@@ -145,10 +149,18 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		}
 	}
 	var seeds appliedSeeds
-	if err := a.files.ReadJSON(seedsPath, &seeds); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
 	seeded := false
+	if err := a.files.ReadJSON(seedsPath, &seeds); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Failing here would block every chat tool call, and starting from an
+		// empty record could bring back a seed the operator deleted, so an
+		// unreadable record counts as every seed applied.
+		slog.Error("intercept: unreadable seed record, treating every seed rule as applied and rewriting it", "file", seedsPath, "err", err)
+		seeds.Applied = nil
+		for _, m := range seedMigrations {
+			seeds.Applied = append(seeds.Applied, m.name)
+		}
+		seeded = true
+	}
 	for _, m := range seedMigrations {
 		if slices.Contains(seeds.Applied, m.name) {
 			continue
@@ -171,7 +183,9 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		}
 	}
 	if seeded {
-		return rules, a.files.WriteJSON(seedsPath, seeds)
+		if err := a.files.WriteJSON(seedsPath, seeds); err != nil {
+			slog.Error("intercept: cannot record applied seed rules; a seed rule deleted later may come back", "file", seedsPath, "err", err)
+		}
 	}
 	return rules, nil
 }

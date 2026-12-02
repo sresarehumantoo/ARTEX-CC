@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -773,6 +775,31 @@ func TestUntrustedCodeSeed(t *testing.T) {
 			t.Errorf("not recorded: %+v %v", seeds, err)
 		}
 	})
+}
+
+func TestUntrustedCodeSeedCorruptRecord(t *testing.T) {
+	for _, body := range []string{"{not json", `{"applied": 5}`, `[]`} {
+		dir := t.TempDir()
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+		old := []InterceptRule{{ID: "r1", Pattern: "high", Scope: "risk", Action: "ask", Enabled: true}}
+		if err := a.files.WriteJSON(interceptRulesPath, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, seedsPath), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rules, err := a.loadRules()
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if len(rules) != 1 || rules[0] != old[0] {
+			t.Errorf("%s: a corrupt record added or changed rules: %+v", body, rules)
+		}
+		var seeds appliedSeeds
+		if err := a.files.ReadJSON(seedsPath, &seeds); err != nil || !slices.Contains(seeds.Applied, "untrusted-code-ask") {
+			t.Errorf("%s: record not rewritten: %+v %v", body, seeds, err)
+		}
+	}
 }
 
 func TestSignalRules(t *testing.T) {
