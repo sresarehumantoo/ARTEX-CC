@@ -57,9 +57,10 @@ type riskSignal struct {
 }
 
 // inWords applies f to the words of each simple command in cmd, quotes
-// removed. The word reader drops what a substitution makes of a word and
-// expands nothing else, so where cmd holds a substitution or parameter
-// expansion, or its braces were too many to expand, the words may not be
+// removed. The word reader drops what a substitution makes of a word,
+// expands nothing else and reads neither comments nor here-documents, so a
+// quote inside one can join the lines after it into a word. Where cmd holds
+// any of these, or its braces were too many to expand, the words may not be
 // what runs: then mentioned decides instead, from the text as written, so
 // such syntax can add the signal but never hide it.
 func inWords(f func([]string) bool, mentioned func(string) bool) func(string) bool {
@@ -72,7 +73,7 @@ func inWords(f func([]string) bool, mentioned func(string) bool) func(string) bo
 	}
 }
 
-var unreadShell = regexp.MustCompile("`|[$<>]\\(|\\$\\{")
+var unreadShell = regexp.MustCompile("`|[$<>]\\(|\\$\\{|#|<<")
 
 // mentions reports whether cmd matches every one of res.
 func mentions(res ...*regexp.Regexp) func(string) bool {
