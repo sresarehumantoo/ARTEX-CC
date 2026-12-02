@@ -14,7 +14,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"net/netip"
 	"net/url"
 	"os"
@@ -781,278 +780,124 @@ func lastAddr(p netip.Prefix) netip.Addr {
 
 const maxConfigFileSize = 1 << 20
 
+// unknownValue stands for a value a shell substitution produces.
+const unknownValue = "$(...)"
+
 var (
 	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*[=:]\s*(.*)`)
 	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*[=:]\s*(.*)`)
 )
 
-// toolConfig is a config file a tool reads: the one its flag names, else
-// the one its env variable names, a colon-separated list if list, else def
-// below HOME. A flag or variable that is empty counts as unset for a list,
-// as kubectl treats an empty KUBECONFIG, and otherwise as naming no file,
-// as an empty AWS_CONFIG_FILE makes aws read none.
-type toolConfig struct {
-	flag, env, def string
-	list           bool
-	parse          func([]byte) ([]string, error)
+// configTools maps the names a word may give kubectl, helm and aws to the
+// config files they load.
+var configTools = map[string]string{"kubectl": "kube", "helm": "kube", "aws": "aws", "awscli": "aws"}
+
+// configVars are the variables that name a config file or the HOME the
+// default ones are below.
+var configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "HOME"}
+
+// configScan gathers, over all the command lines and scripts of a command,
+// the config files a kubectl, helm or aws in any of them may load. It only
+// ever adds: every value any word assigns to a config variable, every
+// config flag of a word that names a tool, and the defaults below every
+// HOME the tool may see, since the gate cannot model which of them reach
+// the tool. A value it cannot resolve sets unknown.
+type configScan struct {
+	tools   map[string]bool
+	values  map[string][]string
+	unknown string
 }
 
-var (
-	kubeConfigs = []toolConfig{{flag: "--kubeconfig", env: "KUBECONFIG", list: true, def: ".kube/config", parse: parseKubeconfig}}
-	toolConfigs = map[string][]toolConfig{
-		"kubectl": kubeConfigs,
-		"helm":    kubeConfigs,
-		"aws": {
-			{env: "AWS_CONFIG_FILE", def: ".aws/config", parse: parseAWSConfig},
-			{env: "AWS_SHARED_CREDENTIALS_FILE", def: ".aws/credentials", parse: parseAWSConfig},
-			{flag: "--config", parse: parseAWSConfig},
-		},
+func (s *configScan) add(name, v string, subst bool) {
+	if subst {
+		v = unknownValue
 	}
-	configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "HOME"}
-)
-
-// unknownValue stands for a value a shell substitution produces.
-const unknownValue = "$(...)"
-
-// offlineCommand reports whether a tool, run with args, reaches no cluster
-// and so reads no config. Only a subcommand in the first argument counts,
-// so that the value of a global option cannot pose as one.
-func offlineCommand(tool string, args []string) bool {
-	if len(args) == 0 {
-		return false
+	if !slices.Contains(s.values[name], v) {
+		s.values[name] = append(s.values[name], v)
 	}
-	switch tool {
-	case "kubectl":
-		if args[0] == "version" {
-			end := slices.Index(args, "--")
-			if end < 0 {
-				end = len(args)
-			}
-			return slices.Contains(args[1:end], "--client") || slices.Contains(args[1:end], "--client=true")
-		}
-		return slices.Contains([]string{"completion", "help", "config"}, args[0])
-	case "helm":
-		return slices.Contains([]string{"version", "completion", "help", "env"}, args[0])
-	}
-	return false
 }
 
-// flagValue is the value of flag in args, attached with = or the next
-// argument, and whether flag is there. Arguments after -- or a comment are
-// not options.
-func flagValue(args []string, flag string) (string, bool) {
-	for i, a := range args {
-		if a == "--" || strings.HasPrefix(a, "#") {
-			break
+// segment gathers what seg adds. In a segment with a substitution, whose
+// text its words leave out, a value may hold one, so it is unknown.
+func (s *configScan) segment(seg segment) {
+	kube, aws := false, false
+	for words := seg.words; len(words) > 0; {
+		prog, args := simpleCommand(words)
+		for _, n := range commandNames(prog) {
+			kube = kube || configTools[n] == "kube"
+			aws = aws || configTools[n] == "aws"
 		}
-		if v, ok := strings.CutPrefix(a, flag+"="); ok {
-			return v, true
-		}
-		if a == flag {
-			if i+1 < len(args) {
-				return args[i+1], true
-			}
-			return "", true
-		}
+		words = wrapped(prog, args)
 	}
-	return "", false
-}
-
-// commandEnv is the environment variables a command line's simple commands
-// get beyond those the executor starts with, as far as the gate can tell.
-type commandEnv struct {
-	// exported holds what earlier commands in the same shell export.
-	exported map[string]string
-	// assigned holds, for each of configVars, every value the line assigns
-	// it anywhere, which a command may see when the gate cannot tell which
-	// one reaches it.
-	assigned map[string][]string
-}
-
-func newCommandEnv(segs []segment) *commandEnv {
-	e := &commandEnv{exported: map[string]string{}, assigned: map[string][]string{}}
-	for _, seg := range segs {
-		for _, w := range assignments(seg) {
-			name, v, _ := strings.Cut(w, "=")
-			if seg.subst {
-				v = unknownValue
-			}
-			if slices.Contains(configVars, name) && !slices.Contains(e.assigned[name], v) {
-				e.assigned[name] = append(e.assigned[name], v)
-			}
-		}
-	}
-	return e
-}
-
-// assignments are the variable assignments in seg: in front of its program
-// or a wrapper, and in the arguments of export and declare and the like.
-func assignments(seg segment) []string {
-	prog, args := simpleCommand(seg.words)
-	var out []string
 	for _, w := range seg.words {
-		if w == prog {
-			break
-		}
-		if assignWord.MatchString(w) {
-			out = append(out, w)
-		}
-	}
-	if slices.Contains(declareCommands, prog) {
-		for _, a := range args {
-			if assignWord.MatchString(a) {
-				out = append(out, a)
+		for _, t := range strings.FieldsFunc(w, func(r rune) bool {
+			return !(r == '.' || r == '-' || r == '_' || r < 128 && isAlnum(byte(r)))
+		}) {
+			if len(t) > 4 && strings.EqualFold(t[len(t)-4:], ".exe") {
+				t = t[:len(t)-4]
 			}
+			kube = kube || configTools[t] == "kube"
+			aws = aws || configTools[t] == "aws"
 		}
 	}
-	return out
-}
-
-var declareCommands = []string{"export", "declare", "typeset", "readonly", "local"}
-
-// update records what seg, run after the previous top-level separators
-// prev and inside block compound commands, changes for the commands after
-// it. Only a command that surely runs, in this shell, counts: not one in a
-// subshell, a substitution, a pipeline, a block such as if, a function
-// body or { }, or after && or ||, and not one sent to the background. A
-// bare assignment, or one by declare and the like, counts for a variable
-// already exported, and for HOME, which always is.
-func (e *commandEnv) update(seg segment, prev string, block int) {
-	if seg.nested || block > 0 || !inThisShell(seg.after) || strings.Contains(prev, "|") || strings.Contains(prev, "&") {
-		return
+	s.tools["kube"] = s.tools["kube"] || kube
+	s.tools["aws"] = s.tools["aws"] || aws
+	flags := map[string]string{}
+	if kube {
+		flags["--kubeconfig"] = "KUBECONFIG"
 	}
-	prog, args := simpleCommand(seg.words)
-	if prog != "" && seg.words[0] != prog {
-		return
+	if aws {
+		flags["--config"] = "AWS_CONFIG_FILE"
 	}
-	set := func(w string, export bool) {
-		name, v, _ := strings.Cut(w, "=")
-		if seg.subst {
-			v = unknownValue
+	for i, w := range seg.words {
+		if name, v, ok := strings.Cut(w, "="); ok && slices.Contains(configVars, name) {
+			s.add(name, v, seg.subst)
 		}
-		if _, ok := e.exported[name]; ok || export || name == "HOME" {
-			e.exported[name] = v
-		}
-	}
-	switch {
-	case prog == "":
-		for _, w := range seg.words {
-			if assignWord.MatchString(w) {
-				set(w, false)
+		for flag, name := range flags {
+			if v, ok := strings.CutPrefix(w, flag+"="); ok {
+				s.add(name, v, seg.subst)
+			} else if w == flag && i+1 < len(seg.words) {
+				s.add(name, seg.words[i+1], seg.subst)
+			} else if w == flag && seg.subst {
+				s.add(name, "", true)
 			}
-		}
-	case slices.Contains(declareCommands, prog):
-		export, unexport := prog == "export", false
-		for _, a := range args {
-			switch {
-			case prog == "export" && strings.HasPrefix(a, "-"):
-				unexport = unexport || strings.Contains(a, "n")
-			case strings.HasPrefix(a, "+"):
-				unexport = unexport || strings.Contains(a, "x")
-			case strings.HasPrefix(a, "-"):
-				export = export || strings.Contains(a, "x")
-			case unexport:
-				name, _, _ := strings.Cut(a, "=")
-				delete(e.exported, name)
-			case assignWord.MatchString(a):
-				set(a, export)
-			}
-		}
-	case prog == "unset":
-		for _, a := range args {
-			delete(e.exported, a)
 		}
 	}
 }
 
-var (
-	blockOpen  = []string{"{", "if", "while", "until", "for", "select", "case", "function"}
-	blockClose = []string{"}", "fi", "done", "esac"}
-)
-
-func inThisShell(after string) bool {
-	piped := strings.Contains(after, "|") && !strings.Contains(after, "||")
-	background := strings.Contains(after, "&") && !strings.Contains(after, "&&")
-	return !piped && !background
-}
-
-// env is what seg's program gets: the exported variables with seg's own
-// assignments, before the program or given to env, over them, less what
-// env -i or -u removes and what sudo, which resets the environment, drops.
-// A value in a segment with a substitution is unknown, since the gate does
-// not know which word the substitution is in.
-func (e *commandEnv) env(seg segment) map[string]string {
-	env := maps.Clone(e.exported)
-	prog, _ := simpleCommand(seg.words)
-	words := seg.words
-	inEnv := false
-	for i := 0; i < len(words) && words[i] != prog; i++ {
-		w := words[i]
-		switch {
-		case assignWord.MatchString(w):
-			name, v, _ := strings.Cut(w, "=")
-			if seg.subst {
-				v = unknownValue
-			}
-			env[name] = v
-		case !strings.HasPrefix(w, "-"):
-			name := filepath.Base(w)
-			inEnv = name == "env"
-			if name == "sudo" {
-				clear(env)
-			}
-		case !inEnv:
-		case w == "-" || w == "--ignore-environment":
-			clear(env)
-		case w == "--unset" && i+1 < len(words):
-			i++
-			delete(env, words[i])
-		case strings.HasPrefix(w, "--unset="):
-			delete(env, strings.TrimPrefix(w, "--unset="))
-		case !strings.HasPrefix(w, "--"):
-			for j := 1; j < len(w); j++ {
-				if w[j] == 'i' {
-					clear(env)
-					continue
-				}
-				if w[j] != 'u' && w[j] != 'C' && w[j] != 'S' {
-					continue
-				}
-				v := w[j+1:]
-				if v == "" && i+1 < len(words) {
-					i++
-					v = words[i]
-				}
-				if w[j] == 'u' {
-					delete(env, v)
-				}
-				break
-			}
-		}
-	}
-	return env
-}
-
-// configFileTargets reads the config files that the kubectl, helm and aws
-// commands in the command, the command lines nested in it and the scripts
-// it runs load, and extracts their network targets. A file is the one the
-// tool's flag or variable names, a relative path resolved against the
-// workspace's Cwd, plus, for a variable the tool does not set itself, any
-// other value the line assigns it; with none named, the tool's default
-// below HOME, which is the one the command sets, or else the directory the
-// command starts in, below both Cwd and Root, which the agent and whatever
-// it unpacks there can write, and the server user's home when commands keep
-// the server's user. A default that does not exist does not count against
-// the read cap. A file the tool would read that exists but that the gate
-// cannot read, as the conversation's executor when the runner drops
-// privileges, or that is too large, not a regular file, or not YAML for a
-// kubeconfig, or a path the gate cannot expand, sets cfgUnreadable, which
-// blocks the command.
+// configFileTargets reads the config files a kubectl, helm or aws in the
+// command, the command lines nested in it or the scripts it runs may load,
+// and extracts their network targets: every file any word names with
+// KUBECONFIG, AWS_CONFIG_FILE or AWS_SHARED_CREDENTIALS_FILE, or with
+// --kubeconfig or aws --config next to a word that names the tool,
+// wherever it sits, a relative path resolved against the workspace's Cwd,
+// and always each tool's defaults below every directory that may be its
+// HOME: each HOME any word assigns, the directory the command starts in,
+// below both Cwd and Root, which the agent and whatever it unpacks there
+// can write, and the server user's home when commands keep the server's
+// user. A file that does not exist is skipped and does not count against
+// the read cap. A file that exists but that the gate cannot read, as the
+// conversation's executor when the runner drops privileges, or that is too
+// large, not a regular file, or not a kubeconfig it can read, or a path
+// the gate cannot expand, sets cfgUnreadable, which blocks the command.
 func (c *shellCommand) configFileTargets() []string {
+	s := configScan{tools: map[string]bool{}, values: map[string][]string{}}
+	texts := slices.Clone(c.lines)
+	for _, sc := range c.scripts {
+		texts = append(texts, sc.text)
+	}
+	for _, text := range texts {
+		for _, seg := range shellPipeline(text) {
+			s.segment(seg)
+		}
+	}
+	if !s.tools["kube"] && !s.tools["aws"] {
+		return nil
+	}
 	var targets []string
 	seen := map[string]bool{}
 	read := func(path string, parse func([]byte) ([]string, error)) {
-		if seen[path] {
+		if seen[path] || !exists(path) {
 			return
 		}
 		seen[path] = true
@@ -1068,96 +913,57 @@ func (c *shellCommand) configFileTargets() []string {
 		}
 	}
 	defaults := c.defaultHomes()
-	texts := slices.Clone(c.lines)
-	for _, s := range c.scripts {
-		texts = append(texts, s.text)
+	homes := slices.Clone(defaults)
+	for _, h := range s.values["HOME"] {
+		dirs, ok := c.expandPath(h, defaults)
+		if !ok && c.cfgUnreadable == "" {
+			c.cfgUnreadable = "HOME=" + h
+		}
+		for _, d := range dirs {
+			if !slices.Contains(homes, d) {
+				homes = append(homes, d)
+			}
+		}
 	}
-	for _, text := range texts {
-		segs := shellPipeline(text)
-		env := newCommandEnv(segs)
-		prev, block := "", 0
-		for _, seg := range segs {
-			prog, args := simpleCommand(seg.words)
-			for _, tool := range commandNames(prog) {
-				if toolConfigs[tool] == nil || offlineCommand(tool, args) {
+	named := func(name string, parse func([]byte) ([]string, error)) {
+		for _, v := range s.values[name] {
+			parts := []string{v}
+			if name == "KUBECONFIG" {
+				parts = strings.Split(v, ":")
+			}
+			for _, p := range parts {
+				if p == "" {
 					continue
 				}
-				vars := env.env(seg)
-				homes := c.commandHomes(vars, seg, env, defaults)
-				for _, tc := range toolConfigs[tool] {
-					paths, named := tc.named(vars, args, seg, env)
-					for _, p := range paths {
-						dirs, ok := c.expandPath(p, homes)
-						if !ok && c.cfgUnreadable == "" {
-							c.cfgUnreadable = p
-						}
-						for _, d := range dirs {
-							read(d, tc.parse)
-						}
-					}
-					if named || tc.def == "" || c.ws.Root == "" {
-						continue
-					}
-					for _, home := range homes {
-						if p := filepath.Join(home, tc.def); exists(p) {
-							read(p, tc.parse)
-						}
-					}
+				paths, ok := c.expandPath(p, homes)
+				if !ok && c.cfgUnreadable == "" {
+					c.cfgUnreadable = p
 				}
-			}
-			if !seg.nested {
-				if slices.Contains(blockOpen, seg.words[0]) {
-					block++
+				for _, path := range paths {
+					read(path, parse)
 				}
-				env.update(seg, prev, block)
-				if slices.Contains(blockClose, seg.words[0]) && block > 0 {
-					block--
-				}
-				prev = seg.after
 			}
 		}
+	}
+	defaultFiles := func(def string, parse func([]byte) ([]string, error)) {
+		if c.ws.Root == "" {
+			return
+		}
+		for _, h := range homes {
+			read(filepath.Join(h, def), parse)
+		}
+	}
+	if s.tools["kube"] {
+		named("KUBECONFIG", parseKubeconfig)
+		defaultFiles(".kube/config", parseKubeconfig)
+	}
+	if s.tools["aws"] {
+		named("AWS_CONFIG_FILE", parseAWSConfig)
+		named("AWS_SHARED_CREDENTIALS_FILE", parseAWSConfig)
+		defaultFiles(".aws/config", parseAWSConfig)
+		defaultFiles(".aws/credentials", parseAWSConfig)
 	}
 	return targets
-}
-
-// named is the files tc names for a tool seg runs with vars and args, and
-// whether they replace its default. A flag next to a substitution may have
-// lost its value to it, so that value is unknown.
-func (tc toolConfig) named(vars map[string]string, args []string, seg segment, env *commandEnv) ([]string, bool) {
-	if tc.flag != "" {
-		if v, ok := flagValue(args, tc.flag); ok && seg.subst {
-			return []string{unknownValue}, true
-		} else if ok && v != "" {
-			return []string{v}, true
-		}
-	}
-	if tc.env == "" {
-		return nil, false
-	}
-	split := func(v string) []string {
-		if tc.list {
-			return slices.DeleteFunc(strings.Split(v, ":"), func(p string) bool { return p == "" })
-		}
-		if v == "" {
-			return nil
-		}
-		return []string{v}
-	}
-	v, set := vars[tc.env]
-	var paths []string
-	if set {
-		paths = split(v)
-	}
-	if !slices.ContainsFunc(assignments(seg), func(w string) bool { return strings.HasPrefix(w, tc.env+"=") }) {
-		for _, v := range env.assigned[tc.env] {
-			for _, p := range split(v) {
-				if !slices.Contains(paths, p) {
-					paths = append(paths, p)
-				}
-			}
-		}
-	}
-	return paths, set && (!tc.list || len(split(v)) > 0)
 }
 
 // defaultHomes are the directories a command's HOME may be when it sets
@@ -1173,31 +979,6 @@ func (c *shellCommand) defaultHomes() []string {
 	for _, h := range []string{c.ws.Cwd, c.ws.Root} {
 		if h != "" && !slices.Contains(homes, h) {
 			homes = append(homes, h)
-		}
-	}
-	return homes
-}
-
-// commandHomes are the HOME directories seg's program may see: the one its
-// own assignments set, else the one an earlier export sets or the
-// defaults, and with either every other HOME the line assigns, which the
-// gate cannot rule out. A HOME the gate cannot expand may be any default.
-func (c *shellCommand) commandHomes(vars map[string]string, seg segment, env *commandEnv, defaults []string) []string {
-	homes := defaults
-	if h, ok := vars["HOME"]; ok {
-		if dirs, ok := c.expandPath(h, defaults); ok {
-			if slices.ContainsFunc(assignments(seg), func(w string) bool { return strings.HasPrefix(w, "HOME=") }) {
-				return dirs
-			}
-			homes = dirs
-		}
-	}
-	for _, h := range env.assigned["HOME"] {
-		dirs, _ := c.expandPath(h, defaults)
-		for _, d := range dirs {
-			if !slices.Contains(homes, d) {
-				homes = append(slices.Clone(homes), d)
-			}
 		}
 	}
 	return homes
