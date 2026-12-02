@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - The `env` block `artex-cc init` prints no longer lists the Anthropic hosts in `NO_PROXY`, so a CLI Claude Code session's own API traffic goes through the recording proxy into the Anthropic stream. Add them back to keep it off the proxy.
+- The audit log has a published schema (#358): `audit/schema/v1.json`, a JSON Schema (draft 2020-12) of the record envelope and every event emitted today, and golden fixtures in `audit/testdata/` that CI regenerates through the real emitters, validates against the schema and compares, so an undeclared or changed field fails the build. The new [Audit schema](https://artex-cc.com/docs/audit-schema/) page documents the fields by event, gap detection with `artex.seq` per `service.instance.id`, and the compatibility policy for `artex.schema_version`.
 
 ## [0.12.0] - 2026-12-02
 
