@@ -2262,3 +2262,31 @@ func TestOfflineToolCommandsReadNoConfig(t *testing.T) {
 		t.Errorf("kubectl config view: got %v", got)
 	}
 }
+
+func TestDefaultConfigServerHome(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	srv, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(srv, ".kube"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srv, ".kube", "config"), []byte("clusters:\n- cluster:\n    server: https://srvhome.evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := newShellCommand("kubectl get pods", ws).targets(); !slices.Equal(got, []string{"srvhome.evil.com", "evil.com"}) {
+		t.Errorf("without drop: got %v", got)
+	}
+	drop := &shellCommand{ws: Workspace{Root: root, Cwd: root, Drop: true}}
+	if homes := drop.defaultHomes(); !slices.Equal(homes, []string{root}) {
+		t.Errorf("with drop: homes %v, want [%s]", homes, root)
+	}
+}
+
+func TestAWSConfigFlagKeepsDefault(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	if got := newShellCommand("aws --config named.yml s3 ls", ws).targets(); !slices.Contains(got, "awscfg.evil.com") {
+		t.Errorf("got %v, want awscfg.evil.com among them", got)
+	}
+}
