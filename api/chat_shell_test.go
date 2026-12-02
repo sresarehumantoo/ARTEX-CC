@@ -2024,3 +2024,25 @@ func TestPycacheDirRemovesTheOldLeafAside(t *testing.T) {
 		t.Errorf("the old leaf was not moved aside whole: %v", err)
 	}
 }
+
+func TestPycacheDirRefusesASymlinkedMirrorDir(t *testing.T) {
+	syncRemove(t)
+	prefix := t.TempDir()
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	ws = filepath.Join(ws, "chat-workspaces", "c1")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The top mirror directory is the one no parent listing covers.
+	elsewhere := t.TempDir()
+	top := filepath.Join(prefix, strings.Split(strings.TrimPrefix(ws, string(filepath.Separator)), string(filepath.Separator))[0])
+	if err := os.Symlink(elsewhere, top); err != nil {
+		t.Fatal(err)
+	}
+	if err := pycacheDir(prefix, ws, os.Getuid(), os.Getgid(), func(int) bool { return true }); err == nil {
+		t.Error("no error for a symlinked mirror directory")
+	}
+	if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+		t.Errorf("made directories through the symlink: %v", entries)
+	}
+}
