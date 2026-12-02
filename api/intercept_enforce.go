@@ -206,31 +206,34 @@ func pickleAliasLoads(cmd string) bool {
 
 var pipName = regexp.MustCompile(`^pip[0-9.]*$`)
 
-// pipCustomIndex reports a pip install, or PIP_* variable, that takes
+// pipCustomIndex reports a pip command, or PIP_* variable, that takes
 // packages from somewhere other than PyPI over https: an index or extra
-// index on another host, find-links or a git+ requirement.
+// index on another host, find-links or a git+ requirement. Every word after
+// the first that names pip is read, so pip's own options, a subcommand
+// other than install, or a wrapper such as sudo -u pip before it cannot
+// hide one.
 func pipCustomIndex(words []string) bool {
 	for _, w := range words {
-		if v, ok := strings.CutPrefix(w, "PIP_INDEX_URL="); ok && slices.ContainsFunc(strings.Fields(v), customPipIndex) {
-			return true
-		}
-		if v, ok := strings.CutPrefix(w, "PIP_EXTRA_INDEX_URL="); ok && slices.ContainsFunc(strings.Fields(v), customPipIndex) {
-			return true
-		}
-		if strings.HasPrefix(w, "PIP_FIND_LINKS=") {
+		k, v, _ := strings.Cut(w, "=")
+		switch k {
+		case "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL":
+			if slices.ContainsFunc(strings.Fields(v), customPipIndex) {
+				return true
+			}
+		case "PIP_FIND_LINKS":
 			return true
 		}
 	}
 	i := slices.IndexFunc(words, func(w string) bool { return pipName.MatchString(filepath.Base(w)) })
-	if i < 0 || i+1 >= len(words) || words[i+1] != "install" {
+	if i < 0 {
 		return false
 	}
-	args := words[i+2:]
+	args := words[i+1:]
 	for j := 0; j < len(args); j++ {
 		w := args[j]
 		switch {
 		case w == "--index-url" || w == "--extra-index-url" || w == "-i":
-			if j+1 < len(args) && customPipIndex(args[j+1]) {
+			if j+1 >= len(args) || customPipIndex(args[j+1]) {
 				return true
 			}
 			j++
@@ -265,8 +268,13 @@ func trustedURL(v string, schemes []string, hosts ...string) bool {
 	return err == nil && slices.Contains(schemes, u.Scheme) && slices.Contains(hosts, strings.ToLower(u.Hostname()))
 }
 
-// npmCustomRegistry reports an npm, yarn or pnpm install from a registry
-// other than npmjs.org.
+var npmRegistryFlag = regexp.MustCompile(`^--(@[^:=]*:)?registry$`)
+
+// npmCustomRegistry reports an npm, yarn or pnpm command, or an
+// npm_config_registry variable, that names a registry other than
+// npmjs.org. Every word after the first that names one of them is read,
+// whatever the subcommand, so options before it or a wrapper such as
+// sudo -u npm cannot hide a --registry, and one with no value counts.
 func npmCustomRegistry(words []string) bool {
 	if slices.ContainsFunc(words, func(w string) bool {
 		k, v, ok := strings.Cut(w, "=")
@@ -281,25 +289,21 @@ func npmCustomRegistry(words []string) bool {
 		}
 		return false
 	})
-	if i < 0 || i+1 >= len(words) {
+	if i < 0 {
 		return false
 	}
-	switch filepath.Base(words[i]) + " " + words[i+1] {
-	case "npm install", "npm i", "npm ci", "yarn add", "pnpm install", "pnpm add", "pnpm i":
-	default:
-		return false
-	}
-	args := words[i+2:]
+	args := words[i+1:]
 	for j := 0; j < len(args); j++ {
-		var v string
-		switch {
-		case args[j] == "--registry" && j+1 < len(args):
-			v = args[j+1]
-			j++
-		case strings.HasPrefix(args[j], "--registry="):
-			v = strings.TrimPrefix(args[j], "--registry=")
-		default:
+		k, v, ok := strings.Cut(args[j], "=")
+		if !npmRegistryFlag.MatchString(k) {
 			continue
+		}
+		if !ok {
+			if j+1 >= len(args) {
+				return true
+			}
+			j++
+			v = args[j]
 		}
 		if customNpmRegistry(v) {
 			return true

