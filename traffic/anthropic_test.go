@@ -44,8 +44,8 @@ func TestAnthropicHostMatching(t *testing.T) {
 		"https://bedrock-runtime.us-east-1.amazonaws.com/": true,
 		"https://eu.vertex.example/v1":                     true,
 		"https://vertex.example/v1":                        false,
-		"http://192.0.2.5:4000/v1/messages":                 true,
-		"http://192.0.2.5:4001/v1/messages":                 false,
+		"http://192.0.2.5:4000/v1/messages":                true,
+		"http://192.0.2.5:4001/v1/messages":                false,
 		"https://app.target.example/":                      false,
 	} {
 		u, _ := url.Parse(raw)
