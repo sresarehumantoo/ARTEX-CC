@@ -43,18 +43,25 @@ func riskRank(level string) int {
 	return 0
 }
 
-// riskSignal adds points when re or words matches a command. exclude, if
+// riskSignal adds points when re or match matches a command. exclude, if
 // set, marks the safe parts of each re match: the match still counts when re
 // matches what is left once they are cut out, so a safe use elsewhere in the
-// command does not hide an unsafe one. words is tried on the words of each
-// simple command, quotes removed, for signals that judge an argument's value
-// rather than its text.
+// command does not hide an unsafe one. match is for what a pattern cannot
+// say, such as an argument's parsed host or a name bound earlier.
 type riskSignal struct {
 	reason  string
 	points  int
 	re      *regexp.Regexp
 	exclude *regexp.Regexp
-	words   func([]string) bool
+	match   func(string) bool
+}
+
+// inWords applies f to the words of each simple command in cmd, quotes
+// removed.
+func inWords(f func([]string) bool) func(string) bool {
+	return func(cmd string) bool {
+		return slices.ContainsFunc(shellPipeline(cmd), func(seg segment) bool { return f(seg.words) })
+	}
 }
 
 // shellRiskBase is the score of a command that matches no signal. A
@@ -85,15 +92,15 @@ var shellRiskSignals = []riskSignal{
 	{"pipes a download into a shell", 30,
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil},
 	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
-		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\s+\w+[\s\S]*\.(loads?|Unpickler)\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil, nil},
-	// PyYAML's safe loaders are SafeLoader, CSafeLoader and BaseLoader. A
+		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil, pickleAliasLoads},
+	// PyYAML's safe loaders are SafeLoader, BaseLoader and their C forms. A
 	// yaml.load call, its arguments matched through three levels of
 	// parentheses, is safe only when its last argument names one of them;
 	// any other Loader, one held in a variable, none (which older PyYAML runs
 	// unsafely), or a call too nested to match is flagged.
 	{"unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", 30,
-		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)*C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^()]|\(([^()]|\([^()]*\))*\))*\)|\byaml\.load(_all)?\b`),
-		regexp.MustCompile(`^yaml\.load(_all)?\s*\((?s:.*)[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|BaseLoader)\s*,?\s*\)$`), nil},
+		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)*C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^()'"]|'[^']*'|"[^"]*"|\(([^()'"]|'[^']*'|"[^"]*"|\(([^()'"]|'[^']*'|"[^"]*")*\))*\))*\)|\byaml\.load(_all)?\b`),
+		regexp.MustCompile(`^yaml\.load(_all)?\s*\((?s:.*)[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|C?BaseLoader)\s*,?\s*\)$`), nil},
 	{"eval/exec on file or variable data", 20,
 		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil, nil},
 	{"chmod +x (prepares a file for execution)", 20,
@@ -111,13 +118,13 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
 	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
-	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, words: npmCustomRegistry},
+	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry)},
 	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
-	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, words: untrustedClone},
+	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone)},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
-	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, words: pipCustomIndex},
+	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex)},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
@@ -134,10 +141,6 @@ var shellRiskSignals = []riskSignal{
 // word such as $'rm' or "sudo" scores as rm or sudo.
 func ShellRisk(cmds ...string) RiskReport {
 	r := RiskReport{Score: shellRiskBase}
-	var segs []segment
-	for _, cmd := range cmds {
-		segs = append(segs, shellPipeline(cmd)...)
-	}
 	cmds = slices.Clone(cmds)
 	for _, cmd := range cmds {
 		if d := unquotedCommand(cmd); d != cmd {
@@ -145,7 +148,7 @@ func ShellRisk(cmds ...string) RiskReport {
 		}
 	}
 	for _, s := range shellRiskSignals {
-		if s.words != nil && slices.ContainsFunc(segs, func(seg segment) bool { return s.words(seg.words) }) ||
+		if s.match != nil && slices.ContainsFunc(cmds, s.match) ||
 			s.re != nil && slices.ContainsFunc(cmds, func(cmd string) bool {
 				return slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
 					return s.exclude == nil || s.re.MatchString(s.exclude.ReplaceAllString(m, " "))
@@ -165,6 +168,19 @@ func ShellRisk(cmds ...string) RiskReport {
 		r.Level = riskLow
 	}
 	return r
+}
+
+var pickleAlias = regexp.MustCompile(`\bimport\s+(?:cPickle|_pickle|pickle|dill|cloudpickle)\s+as\s+(\w+)`)
+
+// pickleAliasLoads reports a load through a name pickle, dill or
+// cloudpickle was imported as.
+func pickleAliasLoads(cmd string) bool {
+	for _, m := range pickleAlias.FindAllStringSubmatch(cmd, -1) {
+		if regexp.MustCompile(`\b` + regexp.QuoteMeta(m[1]) + `\.(loads?|Unpickler)\b`).MatchString(cmd) {
+			return true
+		}
+	}
+	return false
 }
 
 var pipName = regexp.MustCompile(`^pip[0-9.]*$`)
