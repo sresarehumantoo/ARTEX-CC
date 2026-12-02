@@ -315,6 +315,7 @@ func (r *Runner) prepareDrop() error {
 	if err := os.MkdirAll(ws, 0o711); err != nil { //nolint:gosec // traverse only
 		return err
 	}
+	sweepPycacheAside(pycachePrefix, ws)
 	return os.Chmod(ws, 0o711) //nolint:gosec // traverse only
 }
 
@@ -582,8 +583,7 @@ var removeOldPycache = func(path string) {
 // system cache: a workspace reached through a symlink, a mirror directory
 // that already holds a file (the system cache does, the directories made
 // here never do), and an existing leaf no executor owns. The old leaf is
-// renamed aside and removed in the background, which can take seconds, and
-// aside dirs a crash left behind are removed on the next start.
+// renamed aside and removed in the background, which can take seconds.
 func pycacheDir(prefix, dir string, uid, gid int, executorOwned func(int) bool) error {
 	if fi, err := os.Lstat(prefix); err != nil || !fi.IsDir() {
 		return nil
@@ -598,35 +598,8 @@ func pycacheDir(prefix, dir string, uid, gid int, executorOwned func(int) bool) 
 		return fmt.Errorf("workspace %s is reached through a symlink", abs)
 	}
 	leaf := filepath.Join(prefix, abs)
-	rel, err := filepath.Rel(prefix, filepath.Dir(leaf))
-	if err != nil {
+	if err := checkPycacheMirror(prefix, filepath.Dir(leaf)); err != nil {
 		return err
-	}
-	p := prefix
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		p = filepath.Join(p, part)
-		entries, err := os.ReadDir(p) //nolint:gosec // a mirror directory below the root-owned prefix
-		if errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
-			return fmt.Errorf("%s is not a directory", p)
-		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				return fmt.Errorf("%s holds files, so it is not one of the executors' directories", p)
-			}
-		}
-	}
-	// Aside dirs a crash left before their removal finished.
-	siblings, _ := os.ReadDir(filepath.Dir(leaf)) //nolint:gosec // a mirror directory below the root-owned prefix
-	for _, e := range siblings {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "."+filepath.Base(leaf)+".old-") {
-			removeOldPycache(filepath.Join(filepath.Dir(leaf), e.Name()))
-		}
 	}
 	if fi, err := os.Lstat(leaf); err == nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
 		owner, ok := fileOwner(fi)
@@ -650,6 +623,62 @@ func pycacheDir(prefix, dir string, uid, gid int, executorOwned func(int) bool) 
 		return err
 	}
 	return lchown(leaf, uid, gid)
+}
+
+// checkPycacheMirror refuses a mirror directory, or one above it below
+// prefix, that is not a plain directory or that holds files, since the
+// system cache does and the directories pycacheDir makes never do.
+func checkPycacheMirror(prefix, mirror string) error {
+	rel, err := filepath.Rel(prefix, mirror)
+	if err != nil {
+		return err
+	}
+	p := prefix
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		p = filepath.Join(p, part)
+		entries, err := os.ReadDir(p) //nolint:gosec // a mirror directory below the root-owned prefix
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", p)
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				return fmt.Errorf("%s holds files, so it is not one of the executors' directories", p)
+			}
+		}
+	}
+	return nil
+}
+
+// sweepPycacheAside removes the leaves pycacheDir renamed aside for any
+// conversation below workspaces whose removal a crash or restart cut short.
+func sweepPycacheAside(prefix, workspaces string) {
+	if fi, err := os.Lstat(prefix); err != nil || !fi.IsDir() {
+		return
+	}
+	abs, err := filepath.Abs(workspaces)
+	if err != nil {
+		return
+	}
+	if real, err := filepath.EvalSymlinks(abs); err != nil || real != abs {
+		return
+	}
+	mirror := filepath.Join(prefix, abs)
+	if err := checkPycacheMirror(prefix, mirror); err != nil {
+		slog.Warn("not sweeping old Python bytecode directories", "err", err)
+		return
+	}
+	entries, _ := os.ReadDir(mirror) //nolint:gosec // a mirror directory below the root-owned prefix
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), ".") && strings.Contains(e.Name(), ".old-") {
+			removeOldPycache(filepath.Join(mirror, e.Name()))
+		}
+	}
 }
 
 // migrateWorkspace gives everything below dir that uid from owns to uid and
