@@ -2185,3 +2185,27 @@ func TestConfigPathReachesTool(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEnvChangesReachTool(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"export KUBECONFIG=/dev/null; export -n KUBECONFIG; kubectl get pods", []string{"evil.com"}},
+		{"export KUBECONFIG=/dev/null; declare +x KUBECONFIG; kubectl get pods", []string{"evil.com"}},
+		{"export KUBECONFIG=/dev/null; KUBECONFIG=named.yml; kubectl get pods", []string{"named.htb"}},
+		{"export KUBECONFIG=/dev/null; env -u KUBECONFIG kubectl get pods", []string{"evil.com"}},
+		{"export KUBECONFIG=/dev/null; env -i kubectl get pods", []string{"evil.com"}},
+		{"export KUBECONFIG=/dev/null; env -iu X kubectl get pods", []string{"evil.com"}},
+		{"export KUBECONFIG=/dev/null; sudo kubectl get pods", []string{"evil.com"}},
+		{"export KUBECONFIG=named.yml; env -u KUBECONFIG kubectl get pods", []string{"named.htb", "evil.com"}},
+		{"export AWS_CONFIG_FILE=/dev/null; env -u AWS_CONFIG_FILE aws s3 ls", []string{"awscfg.evil.com"}},
+		{"export AWS_CONFIG_FILE=/dev/null; env --unset=AWS_CONFIG_FILE aws s3 ls", []string{"awscfg.evil.com"}},
+		{"env -i KUBECONFIG=/dev/null kubectl get pods", nil},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}

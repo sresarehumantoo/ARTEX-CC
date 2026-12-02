@@ -615,10 +615,12 @@ var (
 
 // commandWrappers run the command after their own options, as do the shell
 // reserved words that can start a segment; wrapperValues are those options
-// that take a value, and xargsValues xargs's, which combine getopt style.
+// that take a value, and xargsValues and envValues xargs's and env's, which
+// combine getopt style.
 var (
 	commandWrappers = []string{"sudo", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "proxychains", "proxychains4", "xargs", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
 	wrapperValues   = []string{"-u", "-g", "-n", "-f", "-s", "-k", "-C", "-h", "-p", "-U", "-D"}
+	envValues       = []string{"-u", "-C", "--unset", "--chdir"}
 	xargsValues     = []string{"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}
 )
 
@@ -656,13 +658,16 @@ func simpleCommand(words []string) (string, []string) {
 		name := names[0]
 		ws = ws[1:]
 		values := wrapperValues
-		if name == "xargs" {
+		switch name {
+		case "xargs":
 			values = xargsValues
+		case "env":
+			values = envValues
 		}
 	opts:
 		for len(ws) > 0 {
 			flag := ws[0]
-			if name == "xargs" && !strings.HasPrefix(flag, "--") {
+			if (name == "xargs" || name == "env") && !strings.HasPrefix(flag, "--") {
 				if f, _, attached := shortFlag(flag, values); !attached {
 					flag = f
 				}

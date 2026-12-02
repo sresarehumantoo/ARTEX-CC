@@ -805,7 +805,7 @@ var (
 			{flag: "--config", parse: parseAWSConfig},
 		},
 	}
-	configVars = []string{"HOME"}
+	configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "HOME"}
 )
 
 // unknownValue stands for a value a shell substitution produces.
@@ -837,9 +837,9 @@ func flagValue(args []string, flag string) (string, bool) {
 type commandEnv struct {
 	// exported holds what earlier commands in the same shell export.
 	exported map[string]string
-	// assigned holds, for HOME, every value the line assigns it anywhere,
-	// which a command may see when the gate cannot tell which one reaches
-	// it.
+	// assigned holds, for each of configVars, every value the line assigns
+	// it anywhere, which a command may see when the gate cannot tell which
+	// one reaches it.
 	assigned map[string][]string
 }
 
@@ -860,7 +860,7 @@ func newCommandEnv(segs []segment) *commandEnv {
 }
 
 // assignments are the variable assignments in seg: in front of its program
-// or a wrapper, and in the arguments of export.
+// or a wrapper, and in the arguments of export and declare and the like.
 func assignments(seg segment) []string {
 	prog, args := simpleCommand(seg.words)
 	var out []string
@@ -882,14 +882,15 @@ func assignments(seg segment) []string {
 	return out
 }
 
-var declareCommands = []string{"export"}
+var declareCommands = []string{"export", "declare", "typeset", "readonly", "local"}
 
 // update records what seg, run after the previous top-level separators
 // prev and inside block compound commands, changes for the commands after
 // it. Only a command that surely runs, in this shell, counts: not one in a
 // subshell, a substitution, a pipeline, a block such as if, a function
 // body or { }, or after && or ||, and not one sent to the background. A
-// bare assignment counts only for HOME, which is already exported.
+// bare assignment, or one by declare and the like, counts for a variable
+// already exported, and for HOME, which always is.
 func (e *commandEnv) update(seg segment, prev string, block int) {
 	if seg.nested || block > 0 || !inThisShell(seg.after) || strings.Contains(prev, "|") || strings.Contains(prev, "&") {
 		return
@@ -898,30 +899,40 @@ func (e *commandEnv) update(seg segment, prev string, block int) {
 	if prog != "" && seg.words[0] != prog {
 		return
 	}
-	set := func(w string) {
+	set := func(w string, export bool) {
 		name, v, _ := strings.Cut(w, "=")
 		if seg.subst {
 			v = unknownValue
 		}
-		e.exported[name] = v
+		if _, ok := e.exported[name]; ok || export || name == "HOME" {
+			e.exported[name] = v
+		}
 	}
-	switch prog {
-	case "":
+	switch {
+	case prog == "":
 		for _, w := range seg.words {
-			if strings.HasPrefix(w, "HOME=") {
-				set(w)
+			if assignWord.MatchString(w) {
+				set(w, false)
 			}
 		}
-	case "export":
+	case slices.Contains(declareCommands, prog):
+		export, unexport := prog == "export", false
 		for _, a := range args {
-			if strings.HasPrefix(a, "-") {
-				return
-			}
-			if assignWord.MatchString(a) {
-				set(a)
+			switch {
+			case prog == "export" && strings.HasPrefix(a, "-"):
+				unexport = unexport || strings.Contains(a, "n")
+			case strings.HasPrefix(a, "+"):
+				unexport = unexport || strings.Contains(a, "x")
+			case strings.HasPrefix(a, "-"):
+				export = export || strings.Contains(a, "x")
+			case unexport:
+				name, _, _ := strings.Cut(a, "=")
+				delete(e.exported, name)
+			case assignWord.MatchString(a):
+				set(a, export)
 			}
 		}
-	case "unset":
+	case prog == "unset":
 		for _, a := range args {
 			delete(e.exported, a)
 		}
@@ -940,17 +951,58 @@ func inThisShell(after string) bool {
 }
 
 // env is what seg's program gets: the exported variables with seg's own
-// assignments, before the program or given to a wrapper such as env, over
-// them. A value in a segment with a substitution is unknown, since the gate
-// does not know which word the substitution is in.
+// assignments, before the program or given to env, over them, less what
+// env -i or -u removes and what sudo, which resets the environment, drops.
+// A value in a segment with a substitution is unknown, since the gate does
+// not know which word the substitution is in.
 func (e *commandEnv) env(seg segment) map[string]string {
 	env := maps.Clone(e.exported)
-	for _, w := range assignments(seg) {
-		name, v, _ := strings.Cut(w, "=")
-		if seg.subst {
-			v = unknownValue
+	prog, _ := simpleCommand(seg.words)
+	words := seg.words
+	inEnv := false
+	for i := 0; i < len(words) && words[i] != prog; i++ {
+		w := words[i]
+		switch {
+		case assignWord.MatchString(w):
+			name, v, _ := strings.Cut(w, "=")
+			if seg.subst {
+				v = unknownValue
+			}
+			env[name] = v
+		case !strings.HasPrefix(w, "-"):
+			name := filepath.Base(w)
+			inEnv = name == "env"
+			if name == "sudo" {
+				clear(env)
+			}
+		case !inEnv:
+		case w == "-" || w == "--ignore-environment":
+			clear(env)
+		case w == "--unset" && i+1 < len(words):
+			i++
+			delete(env, words[i])
+		case strings.HasPrefix(w, "--unset="):
+			delete(env, strings.TrimPrefix(w, "--unset="))
+		case !strings.HasPrefix(w, "--"):
+			for j := 1; j < len(w); j++ {
+				if w[j] == 'i' {
+					clear(env)
+					continue
+				}
+				if w[j] != 'u' && w[j] != 'C' && w[j] != 'S' {
+					continue
+				}
+				v := w[j+1:]
+				if v == "" && i+1 < len(words) {
+					i++
+					v = words[i]
+				}
+				if w[j] == 'u' {
+					delete(env, v)
+				}
+				break
+			}
 		}
-		env[name] = v
 	}
 	return env
 }
@@ -959,7 +1011,8 @@ func (e *commandEnv) env(seg segment) map[string]string {
 // commands in the command, the command lines nested in it and the scripts
 // it runs load, and extracts their network targets. A file is the one the
 // tool's flag or variable names, a relative path resolved against the
-// workspace's Cwd; with none named, the tool's default
+// workspace's Cwd, plus, for a variable the tool does not set itself, any
+// other value the line assigns it; with none named, the tool's default
 // below HOME, which is the one the command sets, or else the directory the
 // command starts in, below both Cwd and Root, which the agent and whatever
 // it unpacks there can write, and the server user's home when commands keep
@@ -1006,7 +1059,7 @@ func (c *shellCommand) configFileTargets() []string {
 				vars := env.env(seg)
 				homes := c.commandHomes(vars, seg, env, defaults)
 				for _, tc := range toolConfigs[tool] {
-					paths, named := tc.named(vars, args, seg)
+					paths, named := tc.named(vars, args, seg, env)
 					for _, p := range paths {
 						dirs, ok := c.expandPath(p, homes)
 						if !ok && c.cfgUnreadable == "" {
@@ -1044,7 +1097,7 @@ func (c *shellCommand) configFileTargets() []string {
 // named is the files tc names for a tool seg runs with vars and args, and
 // whether they replace its default. A flag next to a substitution may have
 // lost its value to it, so that value is unknown.
-func (tc toolConfig) named(vars map[string]string, args []string, seg segment) ([]string, bool) {
+func (tc toolConfig) named(vars map[string]string, args []string, seg segment, env *commandEnv) ([]string, bool) {
 	if tc.flag != "" {
 		if v, ok := flagValue(args, tc.flag); ok && seg.subst {
 			return []string{unknownValue}, true
@@ -1065,10 +1118,20 @@ func (tc toolConfig) named(vars map[string]string, args []string, seg segment) (
 		return []string{v}
 	}
 	v, set := vars[tc.env]
-	if !set {
-		return nil, false
+	var paths []string
+	if set {
+		paths = split(v)
 	}
-	return split(v), !tc.list || len(split(v)) > 0
+	if !slices.ContainsFunc(assignments(seg), func(w string) bool { return strings.HasPrefix(w, tc.env+"=") }) {
+		for _, v := range env.assigned[tc.env] {
+			for _, p := range split(v) {
+				if !slices.Contains(paths, p) {
+					paths = append(paths, p)
+				}
+			}
+		}
+	}
+	return paths, set && (!tc.list || len(split(v)) > 0)
 }
 
 // defaultHomes are the directories a command's HOME may be when it sets
