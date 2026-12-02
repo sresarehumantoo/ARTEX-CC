@@ -582,7 +582,8 @@ var removeOldPycache = func(path string) {
 // system cache: a workspace reached through a symlink, a mirror directory
 // that already holds a file (the system cache does, the directories made
 // here never do), and an existing leaf no executor owns. The old leaf is
-// renamed aside and removed in the background, which can take seconds.
+// renamed aside and removed in the background, which can take seconds, and
+// aside dirs a crash left behind are removed on the next start.
 func pycacheDir(prefix, dir string, uid, gid int, executorOwned func(int) bool) error {
 	if fi, err := os.Lstat(prefix); err != nil || !fi.IsDir() {
 		return nil
@@ -618,6 +619,13 @@ func pycacheDir(prefix, dir string, uid, gid int, executorOwned func(int) bool) 
 			if !e.IsDir() {
 				return fmt.Errorf("%s holds files, so it is not one of the executors' directories", p)
 			}
+		}
+	}
+	// Aside dirs a crash left before their removal finished.
+	siblings, _ := os.ReadDir(filepath.Dir(leaf)) //nolint:gosec // a mirror directory below the root-owned prefix
+	for _, e := range siblings {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "."+filepath.Base(leaf)+".old-") {
+			removeOldPycache(filepath.Join(filepath.Dir(leaf), e.Name()))
 		}
 	}
 	if fi, err := os.Lstat(leaf); err == nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix

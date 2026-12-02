@@ -2046,3 +2046,28 @@ func TestPycacheDirRefusesASymlinkedMirrorDir(t *testing.T) {
 		t.Errorf("made directories through the symlink: %v", entries)
 	}
 }
+
+func TestPycacheDirSweepsStaleAsideDirs(t *testing.T) {
+	syncRemove(t)
+	prefix := t.TempDir()
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	uid := os.Getuid()
+	leaf := filepath.Join(prefix, ws)
+	stale := filepath.Join(filepath.Dir(leaf), "."+filepath.Base(leaf)+".old-0123456789abcdef")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(leaf), ".other.old-0123456789abcdef")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := pycacheDir(prefix, ws, uid, os.Getgid(), func(o int) bool { return o == uid }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale aside dir left: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another workspace's aside dir removed: %v", err)
+	}
+}
