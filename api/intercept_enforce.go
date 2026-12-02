@@ -237,7 +237,8 @@ var pipName = regexp.MustCompile(`^pip[0-9.]*$`)
 
 // pipCustomIndex reports a pip command, or PIP_* variable, that takes
 // packages from somewhere other than PyPI over https: an index or extra
-// index on another host, find-links or a git+ requirement. Every word after
+// index on another host, find-links, a git+ requirement or any other URL
+// it is given. Every word after
 // the first that names pip is read, so pip's own options, a subcommand
 // other than install, or a wrapper such as sudo -u pip before it cannot
 // hide one.
@@ -277,6 +278,8 @@ func pipCustomIndex(words []string) bool {
 		case w == "--find-links" || strings.HasPrefix(w, "--find-links=") || strings.HasPrefix(w, "-f") && !strings.HasPrefix(w, "--"):
 			return true
 		case strings.HasPrefix(w, "git+"):
+			return true
+		case slices.ContainsFunc(strings.Fields(w), func(f string) bool { return strings.Contains(f, "://") && customPipIndex(f) }):
 			return true
 		}
 	}

