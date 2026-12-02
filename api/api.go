@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -12,11 +11,12 @@ import (
 )
 
 type API struct {
-	seedReadFailed atomic.Bool
-	store          tools.Store
-	traffic        *traffic.Traffic
-	taskID         int64
-	explorationID  int64
+	seedReadLog   seedLog
+	seedWriteLog  seedLog
+	store         tools.Store
+	traffic       *traffic.Traffic
+	taskID        int64
+	explorationID int64
 
 	files     *FileStore
 	workspace string

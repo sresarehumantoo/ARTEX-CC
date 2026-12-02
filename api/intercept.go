@@ -130,9 +130,7 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		for _, m := range seedMigrations {
 			seeds.Applied = append(seeds.Applied, m.name)
 		}
-		if err := a.files.WriteJSON(seedsPath, seeds); err != nil {
-			slog.Error("intercept: cannot record applied seed rules; a seed rule deleted later may come back", "file", seedsPath, "err", err)
-		}
+		a.writeSeeds(seeds)
 		return rules, nil
 	}
 	if err != nil {
@@ -153,15 +151,13 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	switch err := a.files.ReadJSON(seedsPath, &seeds); {
-	case err == nil:
-		a.seedReadFailed.Store(false)
-	case errors.Is(err, os.ErrNotExist):
-		a.seedReadFailed.Store(false)
+	case err == nil || errors.Is(err, os.ErrNotExist):
+		a.seedReadLog.clear()
 	case errors.As(err, &syntaxErr) || errors.As(err, &typeErr):
 		// Failing here would block every chat tool call, and starting from an
 		// empty record could bring back a seed the operator deleted, so a
 		// record that reads but does not parse counts as every seed applied.
-		slog.Error("intercept: corrupt seed record, treating every seed rule as applied and rewriting it", "file", seedsPath, "err", err)
+		a.seedReadLog.error("intercept: corrupt seed record, treating every seed rule as applied and rewriting it", err)
 		seeds.Applied = nil
 		for _, m := range seedMigrations {
 			seeds.Applied = append(seeds.Applied, m.name)
@@ -170,9 +166,7 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 	default:
 		// A read error may pass, so leave the record as it is and try again
 		// on the next load.
-		if !a.seedReadFailed.Swap(true) {
-			slog.Error("intercept: cannot read the seed record; seed rules are not added until it can be read", "file", seedsPath, "err", err)
-		}
+		a.seedReadLog.error("intercept: cannot read the seed record; seed rules are not added until it can be read", err)
 		skip = true
 	}
 	for _, m := range seedMigrations {
@@ -200,11 +194,40 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		}
 	}
 	if seeded {
-		if err := a.files.WriteJSON(seedsPath, seeds); err != nil {
-			slog.Error("intercept: cannot record applied seed rules; a seed rule deleted later may come back", "file", seedsPath, "err", err)
-		}
+		a.writeSeeds(seeds)
 	}
 	return rules, nil
+}
+
+func (a *API) writeSeeds(seeds appliedSeeds) {
+	if err := a.files.WriteJSON(seedsPath, seeds); err != nil {
+		a.seedWriteLog.error("intercept: cannot record applied seed rules; a seed rule deleted later may come back", err)
+		return
+	}
+	a.seedWriteLog.clear()
+}
+
+// seedLog logs a problem with the seed record once while it lasts: every
+// load retries, and the same message and error again logs nothing, but a
+// different one, or the same one after a load without it, logs again.
+type seedLog struct {
+	mu   sync.Mutex
+	last string
+}
+
+func (l *seedLog) error(msg string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if key := msg + "\x00" + err.Error(); key != l.last {
+		l.last = key
+		slog.Error(msg, "file", seedsPath, "err", err)
+	}
+}
+
+func (l *seedLog) clear() {
+	l.mu.Lock()
+	l.last = ""
+	l.mu.Unlock()
 }
 
 func (a *API) handleListRules(w http.ResponseWriter, r *http.Request) {

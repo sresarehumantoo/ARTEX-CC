@@ -1182,6 +1182,96 @@ func TestUntrustedCodeSeedRecordWriteError(t *testing.T) {
 	}
 }
 
+func captureErrors(t *testing.T) func() int {
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	return func() int { return strings.Count(logs.String(), "level=ERROR") }
+}
+
+func TestUntrustedCodeSeedRecordLogsEachReadError(t *testing.T) {
+	errs := captureErrors(t)
+	dir := t.TempDir()
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+	if err := a.files.WriteJSON(interceptRulesPath, []InterceptRule{}); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(dir, seedsPath)
+	if err := os.Mkdir(record, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := a.loadRules(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "outside.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := a.loadRules(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := errs(); n != 2 {
+		t.Errorf("%d error lines for two different read errors, want 2", n)
+	}
+}
+
+func TestUntrustedCodeSeedCorruptUnwritableRecordLogsOnce(t *testing.T) {
+	errs := captureErrors(t)
+	dir := t.TempDir()
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+	if err := a.files.WriteJSON(interceptRulesPath, []InterceptRule{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, seedsPath), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, seedsPath+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if rules, err := a.loadRules(); err != nil || len(rules) != 0 {
+			t.Fatalf("rules %+v, err %v", rules, err)
+		}
+	}
+	if n := errs(); n != 2 {
+		t.Errorf("%d error lines for three loads of a corrupt, unwritable record, want 2", n)
+	}
+}
+
+func TestUntrustedCodeSeedFreshInstallRecordWriteError(t *testing.T) {
+	errs := captureErrors(t)
+	dir := t.TempDir()
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+	if err := os.Mkdir(filepath.Join(dir, seedsPath+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		rules, err := a.loadRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range rules {
+			if r.Scope == "signal" {
+				n++
+			}
+		}
+		if len(rules) != len(seedRules()) || n != 1 {
+			t.Errorf("rules %+v", rules)
+		}
+	}
+	if n := errs(); n != 1 {
+		t.Errorf("%d error lines for an unwritable record on a fresh install, want 1", n)
+	}
+}
+
 func TestLoadRulesErrorNamesTheFile(t *testing.T) {
 	dir := t.TempDir()
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
