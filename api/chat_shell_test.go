@@ -1094,7 +1094,7 @@ func TestDefaultConfigFileTargets(t *testing.T) {
 func TestConfigFileTargetsParsers(t *testing.T) {
 	t.Run("aws multiple endpoints", func(t *testing.T) {
 		data := []byte("[default]\nendpoint_url = https://s3.us-west-2.amazonaws.com\n\n[profile staging]\nendpoint_url = https://staging.internal.corp:4566\n")
-		targets := parseAWSConfig(data)
+		targets, _ := parseAWSConfig(data)
 		want := []string{"s3.us-west-2.amazonaws.com", "staging.internal.corp"}
 		if !slices.Equal(targets, want) {
 			t.Errorf("got %v, want %v", targets, want)
@@ -1103,7 +1103,7 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 
 	t.Run("aws credential_process with IP", func(t *testing.T) {
 		data := []byte("[profile prod]\ncredential_process = curl http://169.254.170.2/creds\n")
-		targets := parseAWSConfig(data)
+		targets, _ := parseAWSConfig(data)
 		// The URL and IPv4 regexes both match the IP; shellCommand.targets deduplicates.
 		want := []string{"169.254.170.2", "169.254.170.2"}
 		if !slices.Equal(targets, want) {
@@ -1113,7 +1113,7 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 
 	t.Run("kubeconfig multiple clusters", func(t *testing.T) {
 		data := []byte("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n- cluster:\n    server: https://k8s.prod.example.com\n")
-		targets := parseKubeconfig(data)
+		targets, _ := parseKubeconfig(data)
 		want := []string{"10.0.0.1", "k8s.prod.example.com"}
 		if !slices.Equal(targets, want) {
 			t.Errorf("got %v, want %v", targets, want)
@@ -1122,7 +1122,7 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 
 	t.Run("kubeconfig exec command with url", func(t *testing.T) {
 		data := []byte("users:\n- user:\n    exec:\n      command: /usr/bin/oidc-login --server https://auth.evil.com\n")
-		targets := parseKubeconfig(data)
+		targets, _ := parseKubeconfig(data)
 		want := []string{"auth.evil.com"}
 		if !slices.Equal(targets, want) {
 			t.Errorf("got %v, want %v", targets, want)
@@ -1134,23 +1134,23 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 			"users:\n- user:\n    exec:\n      command: curl\n      args: [\"-s\", \"http://args.evil.com/token\"]\n" +
 			"      env:\n      - name: TOKEN_URL\n        value: https://env.evil.com\n# server: https://comment.evil.com\n")
 		want := []string{"k8s.htb", "proxy.evil.com", "args.evil.com", "env.evil.com"}
-		if targets := parseKubeconfig(data); !slices.Equal(targets, want) {
+		if targets, _ := parseKubeconfig(data); !slices.Equal(targets, want) {
 			t.Errorf("got %v, want %v", targets, want)
 		}
 	})
 
 	t.Run("empty file", func(t *testing.T) {
-		if targets := parseAWSConfig(nil); targets != nil {
+		if targets, _ := parseAWSConfig(nil); targets != nil {
 			t.Errorf("got %v", targets)
 		}
-		if targets := parseKubeconfig(nil); targets != nil {
+		if targets, _ := parseKubeconfig(nil); targets != nil {
 			t.Errorf("got %v", targets)
 		}
 	})
 
 	t.Run("comments and blank lines", func(t *testing.T) {
 		data := []byte("# AWS config\n\n[default]\n# this is not an endpoint\nendpoint_url = https://real.endpoint.com\n\n")
-		targets := parseAWSConfig(data)
+		targets, _ := parseAWSConfig(data)
 		want := []string{"real.endpoint.com"}
 		if !slices.Equal(targets, want) {
 			t.Errorf("got %v, want %v", targets, want)
@@ -2089,17 +2089,55 @@ func TestKubeconfigServerForms(t *testing.T) {
 		line string
 		want []string
 	}{
-		{`    server: "https://evil.com"`, []string{"evil.com"}},
-		{`    server: 'https://evil.com:6443'`, []string{"evil.com"}},
-		{`    server: evil.com:6443`, []string{"evil.com"}},
-		{`    server: 192.0.2.9:6443`, []string{"192.0.2.9"}},
-		{`    server: evil.com`, []string{"evil.com"}},
+		{"clusters:\n- cluster:\n    server: " + `"https://evil.com"`, []string{"evil.com"}},
+		{"clusters:\n- cluster:\n    server: " + `'https://evil.com:6443'`, []string{"evil.com"}},
+		{"clusters:\n- cluster:\n    server: " + `evil.com:6443`, []string{"evil.com"}},
+		{"clusters:\n- cluster:\n    server: " + `192.0.2.9:6443`, []string{"192.0.2.9"}},
+		{"clusters:\n- cluster:\n    server: " + `evil.com`, []string{"evil.com"}},
 		{`clusters: [{cluster: {server: https://evil.com}, name: x}]`, []string{"evil.com"}},
 		{`{"clusters": [{"cluster": {"server": "https://evil.com"}}]}`, []string{"evil.com"}},
+		{"clusters:\n- cluster:\n    server: https://[2001:db8::1]:6443", []string{"2001:db8::1"}},
+		{"clusters:\n- cluster:\n    server: !!str https://tagged.evil.com", []string{"tagged.evil.com"}},
+		{"clusters:\n- cluster:\n    server: &a https://anchored.evil.com\n- cluster:\n    server: *a", []string{"anchored.evil.com", "anchored.evil.com"}},
+		{"clusters:\n- cluster:\n    server: \"https://esc\\x2eevil.com\"", []string{"esc.evil.com"}},
+		{"clusters:\n- cluster:\n    server: >-\n      https://folded.evil.com", []string{"folded.evil.com"}},
+		{"clusters:\n- cluster:\n    Server: https://upper.evil.com", []string{"upper.evil.com"}},
 	} {
-		if got := parseKubeconfig([]byte(c.line + "\n")); !slices.Equal(got, c.want) {
-			t.Errorf("%s: got %v, want %v", c.line, got, c.want)
+		got, err := parseKubeconfig([]byte(c.line + "\n"))
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, %v, want %v", c.line, got, err, c.want)
 		}
+	}
+}
+
+func TestKubeconfigReadsOnlyHostFields(t *testing.T) {
+	data := `apiVersion: v1
+clusters:
+- cluster:
+    server: https://k8s.in.htb:6443 # mirror: https://mirror.example.com
+    certificate-authority: /etc/kubernetes/pki/ca.crt
+    tls-server-name: tlsname.example.com
+  name: gke
+contexts:
+- context:
+    cluster: gke
+    namespace: "server: notreal.example.com"
+  name: gke
+users:
+- name: gke
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: gke-gcloud-auth-plugin
+      installHint: Install gke-gcloud-auth-plugin, see https://cloud.google.com/kubernetes-engine/docs/how-to/cluster-access-for-kubectl
+      provideClusterInfo: true
+`
+	got, err := parseKubeconfig([]byte(data))
+	if err != nil || !slices.Equal(got, []string{"k8s.in.htb"}) {
+		t.Errorf("got %v, %v, want [k8s.in.htb]", got, err)
+	}
+	if _, err := parseKubeconfig([]byte("clusters: [\n")); err == nil {
+		t.Error("a kubeconfig that is not YAML parsed")
 	}
 }
 
@@ -2115,6 +2153,9 @@ func TestUnreadableConfigBlocks(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "adir"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "notyaml.yml"), []byte("clusters: [\n- cluster: {server: https://evil.com}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		cmd  string
 		want string
@@ -2125,6 +2166,7 @@ func TestUnreadableConfigBlocks(t *testing.T) {
 		{"KUBECONFIG=/dev/null kubectl get pods", ""},
 		{"KUBECONFIG=missing.yml kubectl get pods", ""},
 		{"KUBECONFIG=adir kubectl get pods", ""},
+		{"KUBECONFIG=notyaml.yml kubectl get pods", filepath.Join(root, "notyaml.yml")},
 		{"kubectl get pods", ""},
 	} {
 		sc := newShellCommand(c.cmd, ws)

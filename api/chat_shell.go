@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"gopkg.in/yaml.v3"
 )
 
 // Values of ARTEX_CHAT_SHELL.
@@ -790,12 +791,11 @@ var (
 var (
 	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*=\s*(\S+)`)
 	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*=\s*(.+)`)
-	kubeServerRe  = regexp.MustCompile(`(?i)(?:^|[\s{,])["']?server["']?\s*:\s*("[^"]*"|'[^']*'|[^\s,}\]]+)`)
 )
 
 type cfgFilePattern struct {
 	re    *regexp.Regexp
-	parse func([]byte) []string
+	parse func([]byte) ([]string, error)
 }
 
 var cfgFilePatterns = []cfgFilePattern{
@@ -808,7 +808,7 @@ var cfgFilePatterns = []cfgFilePattern{
 
 type defaultConfig struct {
 	path  string
-	parse func([]byte) []string
+	parse func([]byte) ([]string, error)
 	// overridden reports whether env, the variables the tool's process gets,
 	// or args name another file in its place.
 	overridden func(env map[string]string, args []string) bool
@@ -956,14 +956,18 @@ func (e *commandEnv) env(seg segment) map[string]string {
 func (c *shellCommand) configFileTargets() []string {
 	var targets []string
 	seen := map[string]bool{}
-	read := func(path string, parse func([]byte) []string) {
+	read := func(path string, parse func([]byte) ([]string, error)) {
 		if seen[path] {
 			return
 		}
 		seen[path] = true
 		data, ok := c.readFile(path, false)
 		if ok {
-			targets = append(targets, parse(data)...)
+			t, err := parse(data)
+			if err != nil && c.cfgUnreadable == "" {
+				c.cfgUnreadable = path
+			}
+			targets = append(targets, t...)
 		} else if !c.tooManyReads && c.cfgUnreadable == "" && unreadableConfig(path) {
 			c.cfgUnreadable = path
 		}
@@ -1107,7 +1111,7 @@ func matchConfigPaths(re *regexp.Regexp, cmd string) []string {
 	return paths
 }
 
-func parseAWSConfig(data []byte) []string {
+func parseAWSConfig(data []byte) ([]string, error) {
 	var targets []string
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if m := awsEndpointRe.FindStringSubmatch(line); m != nil {
@@ -1121,29 +1125,87 @@ func parseAWSConfig(data []byte) []string {
 			})
 		}
 	}
-	return targets
+	return targets, nil
 }
 
-// parseKubeconfig reads every line, not only server and an exec plugin's
-// command: the plugin's args and env, and a cluster's proxy-url, name hosts
-// kubectl reaches too.
-func parseKubeconfig(data []byte) []string {
+// parseKubeconfig reads the fields of a kubeconfig that name hosts kubectl
+// reaches: each cluster's server and proxy-url, and each user's exec
+// plugin command, args and env values. Keys match case-insensitively, as
+// kubectl's JSON decoding does. A file that is not YAML is an error, since
+// the gate cannot tell what kubectl makes of it.
+func parseKubeconfig(data []byte) ([]string, error) {
+	var doc any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
 	var targets []string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		for _, m := range kubeServerRe.FindAllStringSubmatchIndex(line, -1) {
-			if h := kubeServerHost(line[m[2]:m[3]]); h != "" {
+	host := func(v any) {
+		if s, ok := v.(string); ok {
+			if h := kubeServerHost(s); h != "" {
 				targets = append(targets, h)
 			}
-			line = line[:m[2]] + strings.Repeat(" ", m[3]-m[2]) + line[m[3]:]
 		}
-		extractTargets(line, func(t string) {
-			targets = append(targets, t)
-		})
 	}
-	return targets
+	text := func(v any) {
+		if s, ok := v.(string); ok {
+			extractTargets(s, func(t string) { targets = append(targets, t) })
+		}
+	}
+	for _, c := range yamlList(yamlFields(doc, "clusters")) {
+		for _, cl := range yamlFields(c, "cluster") {
+			for _, v := range yamlFields(cl, "server") {
+				host(v)
+			}
+			for _, v := range yamlFields(cl, "proxy-url") {
+				host(v)
+			}
+		}
+	}
+	for _, u := range yamlList(yamlFields(doc, "users")) {
+		for _, user := range yamlFields(u, "user") {
+			for _, ex := range yamlFields(user, "exec") {
+				for _, v := range yamlFields(ex, "command") {
+					text(v)
+				}
+				for _, a := range yamlList(yamlFields(ex, "args")) {
+					text(a)
+				}
+				for _, e := range yamlList(yamlFields(ex, "env")) {
+					for _, v := range yamlFields(e, "value") {
+						text(v)
+					}
+				}
+			}
+		}
+	}
+	return targets, nil
+}
+
+// yamlFields is every value of the mapping v under a key equal to key
+// ignoring case, in key order.
+func yamlFields(v any, key string) []any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []any
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if strings.EqualFold(k, key) {
+			out = append(out, m[k])
+		}
+	}
+	return out
+}
+
+// yamlList is the items of the sequences in vs.
+func yamlList(vs []any) []any {
+	var out []any
+	for _, v := range vs {
+		if l, ok := v.([]any); ok {
+			out = append(out, l...)
+		}
+	}
+	return out
 }
 
 // kubeServerHost is the host of a cluster's server value, which YAML may
