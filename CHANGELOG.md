@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- The web UI Scope tab marks stored scope entries that are too broad to enforce, such as `0.0.0.0/0` or `*.com`, as ignored, with the reason scope checks skip them and a count above the list, so they can be found and removed without reading the server log (#457). `GET /api/scope` returns the reason in a new `ignored` field.
+
 ## [0.11.1] - 2026-12-01
 
 ### Security
