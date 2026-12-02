@@ -1155,29 +1155,41 @@ func (c *shellCommand) defaultHomes() []string {
 // commandHomes are the HOME directories seg's program may see: the one its
 // own assignments set, else the one an earlier export sets or the
 // defaults, and with either every other HOME the line assigns, which the
-// gate cannot rule out.
+// gate cannot rule out. A HOME the gate cannot expand may be any default.
 func (c *shellCommand) commandHomes(vars map[string]string, seg segment, env *commandEnv, defaults []string) []string {
 	homes := defaults
 	if h, ok := vars["HOME"]; ok {
-		if slices.ContainsFunc(assignments(seg), func(w string) bool { return strings.HasPrefix(w, "HOME=") }) {
-			return []string{c.ws.path(h)}
+		if dirs, ok := c.expandPath(h, defaults); ok {
+			if slices.ContainsFunc(assignments(seg), func(w string) bool { return strings.HasPrefix(w, "HOME=") }) {
+				return dirs
+			}
+			homes = dirs
 		}
-		homes = []string{c.ws.path(h)}
 	}
 	for _, h := range env.assigned["HOME"] {
-		if p := c.ws.path(h); !slices.Contains(homes, p) {
-			homes = append(slices.Clone(homes), p)
+		dirs, _ := c.expandPath(h, defaults)
+		for _, d := range dirs {
+			if !slices.Contains(homes, d) {
+				homes = append(slices.Clone(homes), d)
+			}
 		}
 	}
 	return homes
 }
 
-// expandPath resolves a leading ~ in a path as written to each of homes.
-// A path with any other expansion is unknown.
+// expandPath resolves the expansions the gate can at the start of a path
+// as written: ~ and $HOME are each of homes and $PWD is the directory the
+// command starts in. A path with any other expansion is unknown.
 func (c *shellCommand) expandPath(v string, homes []string) ([]string, bool) {
 	bases, rest := []string{""}, v
-	if r, ok := strings.CutPrefix(v, "~"); ok && (r == "" || r[0] == '/') {
-		bases, rest = homes, "."+r
+	for _, p := range []string{"~", "$HOME", "${HOME}", "$PWD", "${PWD}"} {
+		if r, ok := strings.CutPrefix(v, p); ok && (r == "" || r[0] == '/') {
+			bases, rest = homes, "."+r
+			if strings.Contains(p, "PWD") {
+				bases = []string{""}
+			}
+			break
+		}
 	}
 	if strings.ContainsAny(rest, "$`") || strings.HasPrefix(rest, "~") {
 		return nil, false

@@ -2209,3 +2209,26 @@ func TestConfigEnvChangesReachTool(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultConfigExpandsHome(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"HOME=$PWD kubectl get pods", []string{"evil.com"}},
+		{`HOME="${PWD}/alt" kubectl get pods`, []string{"alt.evil.com"}},
+		{"HOME=~ kubectl get pods", []string{"evil.com"}},
+		{"export HOME=$PWD; kubectl get pods", []string{"evil.com"}},
+		{"env -i HOME=$PWD kubectl get pods", []string{"evil.com"}},
+		{"HOME=$(pwd) kubectl get pods", []string{"evil.com"}},
+		{"HOME=$H kubectl get pods", []string{"evil.com"}},
+		{"KUBECONFIG=$PWD/named.yml kubectl get pods", []string{"named.htb"}},
+		{"KUBECONFIG=$HOME/named.yml kubectl get pods", []string{"named.htb"}},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || sc.cfgUnreadable != "" {
+			t.Errorf("%q: got %v, unreadable %q, want %v", c.cmd, got, sc.cfgUnreadable, c.want)
+		}
+	}
+}
