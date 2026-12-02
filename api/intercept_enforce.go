@@ -259,13 +259,14 @@ func customPipIndex(v string) bool {
 }
 
 // trustedURL reports whether v is a URL with one of schemes on one of
-// hosts, ignoring case. A URL the shell would still expand is not trusted.
+// hosts, ignoring case and a trailing dot. A URL the shell would still
+// expand is not trusted.
 func trustedURL(v string, schemes []string, hosts ...string) bool {
 	if strings.ContainsAny(v, "$`") {
 		return false
 	}
 	u, err := url.Parse(v)
-	return err == nil && slices.Contains(schemes, u.Scheme) && slices.Contains(hosts, strings.ToLower(u.Hostname()))
+	return err == nil && slices.Contains(schemes, u.Scheme) && slices.Contains(hosts, strings.TrimSuffix(strings.ToLower(u.Hostname()), "."))
 }
 
 var npmRegistryFlag = regexp.MustCompile(`^--(@[^:=]*:)?registry$`)
@@ -313,7 +314,7 @@ func npmCustomRegistry(words []string) bool {
 }
 
 func customNpmRegistry(v string) bool {
-	return !trustedURL(v, []string{"https", "http"}, "registry.npmjs.org", "npmjs.org")
+	return !trustedURL(v, []string{"https"}, "registry.npmjs.org", "npmjs.org")
 }
 
 var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
@@ -345,7 +346,7 @@ func untrustedClone(words []string) bool {
 		case strings.ContainsAny(a, "$`"):
 			return true
 		case strings.Contains(a, "://"):
-			if !trustedURL(a, []string{"https", "ssh"}, "github.com", "gitlab.com", "bitbucket.org") {
+			if !trustedURL(a, []string{"https", "ssh", "git+ssh", "ssh+git"}, "github.com", "gitlab.com", "bitbucket.org") {
 				return true
 			}
 			urls++
@@ -356,7 +357,7 @@ func untrustedClone(words []string) bool {
 			continue
 		}
 		urls++
-		switch strings.ToLower(host) {
+		switch strings.TrimSuffix(strings.ToLower(host), ".") {
 		case "github.com", "gitlab.com", "bitbucket.org":
 		default:
 			return true
