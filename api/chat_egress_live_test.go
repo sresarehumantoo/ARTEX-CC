@@ -123,7 +123,8 @@ func TestExecFirewallLiveDial(t *testing.T) {
 
 // executableCopy copies the test binary into a fresh directory every uid can
 // traverse, since the one go test or CI built it in, such as a 0750 home,
-// may keep the executor uids from running it.
+// may keep the executor uids from running it. TMPDIR itself must be
+// traversable by them.
 func executableCopy(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "artex-live-")
@@ -144,6 +145,9 @@ func executableCopy(t *testing.T) string {
 	}
 	dst := filepath.Join(dir, "api.test")
 	if err := os.WriteFile(dst, b, 0o755); err != nil { //nolint:gosec // executor uids must run the copy
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dst, 0o755); err != nil { //nolint:gosec // past a 077 umask
 		t.Fatal(err)
 	}
 	return dst
