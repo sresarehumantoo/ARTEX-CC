@@ -1916,3 +1916,44 @@ func TestShellPipelineFeeds(t *testing.T) {
 		}
 	}
 }
+
+func TestPycacheDir(t *testing.T) {
+	prefix := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "chat-workspaces", "c1")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "ws")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	uid, gid := os.Getuid(), os.Getgid()
+	leaf := filepath.Join(prefix, ws)
+	if err := os.MkdirAll(leaf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leaf, "old.cpython-312.pyc"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pycacheDir(prefix, link, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(prefix, link), leaf} {
+		fi, err := os.Stat(p)
+		if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v %v", p, fi, err)
+		}
+		if entries, _ := os.ReadDir(p); len(entries) != 0 {
+			t.Errorf("%s not emptied: %v", p, entries)
+		}
+	}
+	if fi, err := os.Stat(filepath.Dir(filepath.Join(prefix, link))); err != nil || fi.Mode().Perm() != 0o711 {
+		t.Errorf("parent mode: %v %v", fi, err)
+	}
+	if err := pycacheDir(filepath.Join(prefix, "missing"), ws, uid, gid); err != nil {
+		t.Errorf("missing prefix: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(prefix, "missing")); !os.IsNotExist(err) {
+		t.Errorf("a missing prefix was created: %v", err)
+	}
+}

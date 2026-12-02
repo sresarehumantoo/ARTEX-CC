@@ -435,6 +435,9 @@ func (r *Runner) chownWorkspace(id, dir string) error {
 	if err := lchown(dir, uid, gid); err != nil {
 		return err
 	}
+	if err := pycacheDir(pycachePrefix, dir, uid, gid); err != nil {
+		return fmt.Errorf("prepare the workspace's Python bytecode directory: %w", err)
+	}
 	if r.shell.Accounts {
 		if err := addExecAccount(passwdFile, groupFile, uid, gid, dir); err != nil {
 			return fmt.Errorf("add the executor account: %w", err)
@@ -556,6 +559,45 @@ func (r *Runner) loadExecIDs() (*execIDTable, error) {
 }
 
 var lchown = os.Lchown
+
+var pycachePrefix = tools.PythonPycachePrefix
+
+// pycacheDir gives the executor uid and gid a fresh, empty directory where
+// Python's pycache prefix mirrors workspace dir, so py_compile on a
+// workspace file works while the rest of the prefix, the prebuilt system
+// modules included, stays root's. It is outside the workspace, so nothing
+// unpacked there lands in it, and it is emptied on each start, so bytecode
+// does not outlive the conversation's process. Without the prefix it does
+// nothing.
+func pycacheDir(prefix, dir string, uid, gid int) error {
+	if fi, err := os.Lstat(prefix); err != nil || !fi.IsDir() {
+		return nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	paths := []string{abs}
+	if real, err := filepath.EvalSymlinks(abs); err == nil && real != abs {
+		paths = append(paths, real)
+	}
+	for _, p := range paths {
+		leaf := filepath.Join(prefix, p)
+		if err := os.RemoveAll(leaf); err != nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(leaf), 0o711); err != nil { //nolint:gosec // traverse only, as for the workspaces, so no executor lists conversation ids
+			return err
+		}
+		if err := os.Mkdir(leaf, 0o700); err != nil { //nolint:gosec // leaf mirrors a UUID-validated conversation workspace below the root-owned prefix
+			return err
+		}
+		if err := lchown(leaf, uid, gid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // migrateWorkspace gives everything below dir that uid from owns to uid and
 // gid. It never follows a symlink, and leaves what anyone else owns, such as
