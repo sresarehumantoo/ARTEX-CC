@@ -57,10 +57,27 @@ type riskSignal struct {
 }
 
 // inWords applies f to the words of each simple command in cmd, quotes
-// removed.
-func inWords(f func([]string) bool) func(string) bool {
+// removed. The word reader drops what a substitution makes of a word and
+// expands nothing else, so where cmd holds a substitution or parameter
+// expansion, or its braces were too many to expand, the words may not be
+// what runs: then mentioned decides instead, from the text as written, so
+// such syntax can add the signal but never hide it.
+func inWords(f func([]string) bool, mentioned func(string) bool) func(string) bool {
 	return func(cmd string) bool {
-		return slices.ContainsFunc(shellPipeline(cmd), func(seg segment) bool { return f(seg.words) })
+		segs := shellPipeline(cmd)
+		if (unreadShell.MatchString(cmd) || slices.ContainsFunc(segs, func(seg segment) bool { return seg.limited })) && mentioned(cmd) {
+			return true
+		}
+		return slices.ContainsFunc(segs, func(seg segment) bool { return f(seg.words) })
+	}
+}
+
+var unreadShell = regexp.MustCompile("`|[$<>]\\(|\\$\\{")
+
+// mentions reports whether cmd matches every one of res.
+func mentions(res ...*regexp.Regexp) func(string) bool {
+	return func(cmd string) bool {
+		return !slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return !re.MatchString(cmd) })
 	}
 }
 
@@ -118,13 +135,16 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
 	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
-	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry)},
+	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry,
+		mentions(regexp.MustCompile(`\b(npm|yarn|pnpm)\b`), regexp.MustCompile(`(?i)registry`)))},
 	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
-	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone)},
+	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone,
+		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\bclone\b`)))},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
-	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex)},
+	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex,
+		mentions(regexp.MustCompile(`\bpip`), regexp.MustCompile(`(?i)index|find|PIP_|git\+|://|\s-[a-zA-Z]*[if]`)))},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
@@ -231,17 +251,28 @@ func pipCustomIndex(words []string) bool {
 }
 
 func customPipIndex(v string) bool {
-	u, err := url.Parse(v)
-	if err != nil || u.Scheme != "https" {
-		return true
+	return !trustedURL(v, []string{"https"}, "pypi.org", "files.pythonhosted.org")
+}
+
+// trustedURL reports whether v is a URL with one of schemes on one of
+// hosts, ignoring case. A URL the shell would still expand is not trusted.
+func trustedURL(v string, schemes []string, hosts ...string) bool {
+	if strings.ContainsAny(v, "$`") {
+		return false
 	}
-	h := strings.ToLower(u.Hostname())
-	return h != "pypi.org" && h != "files.pythonhosted.org"
+	u, err := url.Parse(v)
+	return err == nil && slices.Contains(schemes, u.Scheme) && slices.Contains(hosts, strings.ToLower(u.Hostname()))
 }
 
 // npmCustomRegistry reports an npm, yarn or pnpm install from a registry
 // other than npmjs.org.
 func npmCustomRegistry(words []string) bool {
+	if slices.ContainsFunc(words, func(w string) bool {
+		k, v, ok := strings.Cut(w, "=")
+		return ok && strings.EqualFold(k, "npm_config_registry") && customNpmRegistry(v)
+	}) {
+		return true
+	}
 	i := slices.IndexFunc(words, func(w string) bool {
 		switch filepath.Base(w) {
 		case "npm", "yarn", "pnpm":
@@ -269,15 +300,15 @@ func npmCustomRegistry(words []string) bool {
 		default:
 			continue
 		}
-		u, err := url.Parse(v)
-		if err != nil || u.Scheme != "https" && u.Scheme != "http" {
-			return true
-		}
-		if h := strings.ToLower(u.Hostname()); h != "registry.npmjs.org" && h != "npmjs.org" {
+		if customNpmRegistry(v) {
 			return true
 		}
 	}
 	return false
+}
+
+func customNpmRegistry(v string) bool {
+	return !trustedURL(v, []string{"https", "http"}, "registry.npmjs.org", "npmjs.org")
 }
 
 var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
@@ -306,12 +337,14 @@ func untrustedClone(words []string) bool {
 		switch {
 		case strings.HasPrefix(a, "-"):
 			continue
+		case strings.ContainsAny(a, "$`"):
+			return true
 		case strings.Contains(a, "://"):
-			u, err := url.Parse(a)
-			if err != nil || u.Scheme != "https" && u.Scheme != "ssh" {
+			if !trustedURL(a, []string{"https", "ssh"}, "github.com", "gitlab.com", "bitbucket.org") {
 				return true
 			}
-			host = u.Hostname()
+			urls++
+			continue
 		case scpRepo.MatchString(a):
 			host = scpRepo.FindStringSubmatch(a)[1]
 		default:
