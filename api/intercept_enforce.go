@@ -56,13 +56,18 @@ type riskSignal struct {
 // destructive or reverse-shell signal alone reaches high (70).
 const shellRiskBase = 10
 
+// cmdStart is where a command name can start: the line start, after a
+// space, separator or backtick, or right after the "(" of a subshell or
+// $(...), but not after the "(" of a function call such as print(cc).
+const cmdStart = "(^|[\\s;&|`]|\\$\\(|(^|[\\s;&|])\\()"
+
 var shellRiskSignals = []riskSignal{
 	{"destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
 		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil},
 	{"reverse shell pattern (/dev/tcp, nc -e)", 60,
 		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil},
 	{"privilege change (sudo, su, chmod 777, setcap)", 40,
-		regexp.MustCompile(`(^|[\s;&|(` + "`" + `])(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil},
+		regexp.MustCompile(cmdStart + `(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil},
 	{"reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
 		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil},
 	// curl takes a short flag's value attached (-dfoo, -d@file, -Tshell.php), and
@@ -75,7 +80,7 @@ var shellRiskSignals = []riskSignal{
 	{"pipes a download into a shell", 30,
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil},
 	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
-		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil},
+		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\s+\w+[\s\S]*\.(loads?|Unpickler)\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil},
 	// PyYAML's safe loaders are SafeLoader, CSafeLoader and BaseLoader. A
 	// yaml.load call, its arguments matched through three levels of
 	// parentheses, is safe only when its last argument names one of them;
@@ -89,10 +94,10 @@ var shellRiskSignals = []riskSignal{
 	{"chmod +x (prepares a file for execution)", 20,
 		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil},
 	{"executes a relative path (./)", 20,
-		regexp.MustCompile(`(^|[\s;&|(` + "`" + `])\./\S`), nil},
+		regexp.MustCompile(cmdStart + `\./\S`), nil},
 	{"compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
-		regexp.MustCompile(`(^|[\s;&|(` + "`" + `])(make|gcc|cc|cmake)\b(\s+[\w-]+)?|(^|[\s;&|(` + "`" + `])g\+\+(\s|$)|(^|[\s;&|(` + "`" + `])(cargo\s+build|go\s+build)\b`),
-		regexp.MustCompile(`^.?(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`)},
+		regexp.MustCompile(cmdStart + `(make|gcc|cc|cmake)\b(\s+[\w-]+)?|` + cmdStart + `g\+\+(\s|$)|` + cmdStart + `(cargo\s+build|go\s+build)\b`),
+		regexp.MustCompile(`^\W*(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`)},
 	{"repository dumping tool (git-dumper)", 20,
 		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil},
 	{"sets PYTHONPATH (bytecode shadowing risk)", 20,

@@ -555,6 +555,14 @@ func TestShellRiskDeserialization(t *testing.T) {
 		{`python3 -m pickletools x.pkl`, false},
 		{`python3 -c 'np.load("x.npy")'`, false},
 		{`git commit -m pickle-fix`, false},
+		{`python3 -c 'from pickle import dumps; dumps(1)'`, false},
+		{`python3 -c 'from pickle import HIGHEST_PROTOCOL'`, false},
+		{`python3 -c 'import pickle as p; p.dumps(1)'`, false},
+		{`grep -rn "import pickle as" src/`, false},
+		{`python3 -c 'np.save("x.npy", a, allow_pickle=True)'`, false},
+		{`python3 -c 'from pickle import (load, dumps)'`, true},
+		{`python3 -c 'from dill import *'`, true},
+		{`python3 -c 'np.load(os.path.join(d, "x.npy"), allow_pickle=True)'`, true},
 	} {
 		reasons := ShellRisk(c.cmd).Reasons
 		got := slices.Contains(reasons, "Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)")
@@ -655,6 +663,8 @@ func TestShellRiskRelativePath(t *testing.T) {
 		{`ls ./foo`, true},
 		{"echo $(./run)", true},
 		{"echo `./run`", true},
+		{`(./exploit)`, true},
+		{`awk '{print(./x)}' f`, false},
 		{`/usr/bin/python3 script.py`, false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
@@ -686,6 +696,10 @@ func TestShellRiskBuildTools(t *testing.T) {
 		{`make test; make install`, true},
 		{"x=$(make exploit)", true},
 		{`gcc --version`, true},
+		{`python3 -c "print(cc)"`, false},
+		{`awk '{print(cc)}' f`, false},
+		{`(make exploit)`, true},
+		{`(cd src && make)`, true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
