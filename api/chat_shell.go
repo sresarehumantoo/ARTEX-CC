@@ -788,7 +788,7 @@ var (
 var (
 	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*=\s*(\S+)`)
 	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*=\s*(.+)`)
-	kubeServerRe  = regexp.MustCompile(`(?i)^\s*server:\s*(\S+)`)
+	kubeServerRe  = regexp.MustCompile(`(?i)(?:^|[\s{,])["']?server["']?\s*:\s*("[^"]*"|'[^']*'|[^\s,}\]]+)`)
 )
 
 type cfgFilePattern struct {
@@ -1109,17 +1109,31 @@ func parseKubeconfig(data []byte) []string {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
-		if m := kubeServerRe.FindStringSubmatch(line); m != nil {
-			if u, err := url.Parse(strings.TrimSpace(m[1])); err == nil && u.Hostname() != "" {
-				targets = append(targets, u.Hostname())
+		for _, m := range kubeServerRe.FindAllStringSubmatchIndex(line, -1) {
+			if h := kubeServerHost(line[m[2]:m[3]]); h != "" {
+				targets = append(targets, h)
 			}
-			continue
+			line = line[:m[2]] + strings.Repeat(" ", m[3]-m[2]) + line[m[3]:]
 		}
 		extractTargets(line, func(t string) {
 			targets = append(targets, t)
 		})
 	}
 	return targets
+}
+
+// kubeServerHost is the host of a cluster's server value, which YAML may
+// quote and kubectl takes with no scheme, as in host:6443.
+func kubeServerHost(v string) string {
+	v = strings.Trim(v, `"'`)
+	if !strings.Contains(v, "://") {
+		v = "https://" + v
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // SetUserConfig makes conversations load the user-level Claude Code

@@ -2083,3 +2083,22 @@ func TestKubeconfigPathList(t *testing.T) {
 		}
 	}
 }
+
+func TestKubeconfigServerForms(t *testing.T) {
+	for _, c := range []struct {
+		line string
+		want []string
+	}{
+		{`    server: "https://evil.com"`, []string{"evil.com"}},
+		{`    server: 'https://evil.com:6443'`, []string{"evil.com"}},
+		{`    server: evil.com:6443`, []string{"evil.com"}},
+		{`    server: 192.0.2.9:6443`, []string{"192.0.2.9"}},
+		{`    server: evil.com`, []string{"evil.com"}},
+		{`clusters: [{cluster: {server: https://evil.com}, name: x}]`, []string{"evil.com"}},
+		{`{"clusters": [{"cluster": {"server": "https://evil.com"}}]}`, []string{"evil.com"}},
+	} {
+		if got := parseKubeconfig([]byte(c.line + "\n")); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.line, got, c.want)
+		}
+	}
+}
