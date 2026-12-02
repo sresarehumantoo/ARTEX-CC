@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - The recording proxy now writes to the `target` audit stream (#361): an `artex.http` record for every exchange it records, with the method, the redacted URL and its template, the server address and port, the registered domain, status, body sizes, duration and the `artex.exchange_id` `traffic_get` resolves, and an `artex.tunnel` record for every CONNECT it passes through unrecorded after interception of the host failed, which until now left no trace. See [Audit log](https://artex-cc.com/docs/configuration/#audit-log).
+- The recording proxy keeps Claude Code's own API traffic in a separate Anthropic stream (#365). Exchanges with `claude.ai` and subdomains of `anthropic.com`, `claude.ai` and `claude.com`, the host of `ANTHROPIC_BASE_URL` and the hosts in the new `ARTEX_ANTHROPIC_HOSTS` are never written to the traffic index, so `traffic_search` and the other `traffic_*` tools cannot see them and `traffic_clear` cannot delete them, and rewrite rules, hooks and pacing skip them. Each goes to `<data>/traffic-anthropic/<date>.jsonl` with `x-api-key`, `Authorization`, cookies and other credential headers masked before writing, and bodies only with the new `ARTEX_ANTHROPIC_BODIES`, and writes an `artex.model_request` record to `anthropic.jsonl` with the model, token counts, time to first token for streamed responses, status, duration, `request-id`, the trace context of an inbound `traceparent`, and the prompt only as a keyed hash in `artex.prompt.hmac`. See [Claude Code's own API traffic](https://artex-cc.com/docs/configuration/#claude-codes-own-api-traffic).
+
+### Changed
+- The `env` block `artex-cc init` prints no longer lists the Anthropic hosts in `NO_PROXY`, so a CLI Claude Code session's own API traffic goes through the recording proxy into the Anthropic stream. Add them back to keep it off the proxy.
 
 ## [0.12.0] - 2026-12-02
 
