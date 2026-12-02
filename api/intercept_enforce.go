@@ -42,9 +42,11 @@ func riskRank(level string) int {
 	return 0
 }
 
-// riskSignal adds points when re matches a command. exclude, if set, is
-// tried on each match alone, so a safe use elsewhere in the command does not
-// hide an unsafe one.
+// riskSignal adds points when re matches a command. exclude, if set, marks
+// the safe parts of each match: the match still counts when re matches what
+// is left once they are cut out, so neither a safe use elsewhere in the
+// command nor a safe value next to an unsafe one in the same invocation
+// hides it.
 type riskSignal struct {
 	reason  string
 	points  int
@@ -113,13 +115,13 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil},
 	{"git clone from URL (cloned hooks execute on checkout)", 20,
 		regexp.MustCompile(`\bgit\s+clone\b[^;&|\n]*`),
-		regexp.MustCompile(`(https://|git@|ssh://git@)(github\.com|gitlab\.com|bitbucket\.org)[/:]`)},
+		regexp.MustCompile(`\bgit\s+clone\b[^;&|\n]*?(https://|git@|ssh://git@)(github\.com|gitlab\.com|bitbucket\.org)[/:]`)},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil},
 	// -i is pip's short --index-url; matching is case-sensitive, since -I is
 	// --ignore-installed.
 	{"pip install from a custom package index (native extensions execute on import)", 30,
-		regexp.MustCompile(`\bpip3?\s+install\b[^;&|\n]*?\s(--(index-url|extra-index-url|find-links)|-[if])[\s=]*['"]?[^\s'"]*|\bpip3?\s+install\b[^;&|\n]*\sgit\+\S+|\bPIP_(EXTRA_)?INDEX_URL=['"]?[^\s'"]*|\bPIP_FIND_LINKS=`),
+		regexp.MustCompile(`\bpip3?\s+install\b[^;&|\n]*?\s(--(index-url|extra-index-url|find-links)|-[if]|git\+)[^;&|\n]*|\bPIP_(EXTRA_)?INDEX_URL=['"]?[^\s'"]*|\bPIP_FIND_LINKS=`),
 		regexp.MustCompile(`(--(index-url|extra-index-url)|-i|INDEX_URL=)[\s=]*['"]?https://(pypi\.org|files\.pythonhosted\.org)(/|['"]?$)`)},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
@@ -146,7 +148,7 @@ func ShellRisk(cmds ...string) RiskReport {
 	for _, s := range shellRiskSignals {
 		if slices.ContainsFunc(cmds, func(cmd string) bool {
 			return slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
-				return s.exclude == nil || !s.exclude.MatchString(m)
+				return s.exclude == nil || s.re.MatchString(s.exclude.ReplaceAllString(m, " "))
 			})
 		}) {
 			r.Score += s.points
