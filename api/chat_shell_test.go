@@ -2131,6 +2131,31 @@ func TestConfigPathQuoting(t *testing.T) {
 	}
 }
 
+func TestKubeServerFlags(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	for _, c := range []struct {
+		cmd     string
+		want    []string
+		blocked bool
+	}{
+		{"kubectl -s srv.evil.com get pods", []string{"srv.evil.com", "evil.com"}, false},
+		{"kubectl --server=https://srv.evil.com:6443 get pods", []string{"srv.evil.com", "evil.com"}, false},
+		{"kubectl --server srv.evil.com:6443 get pods", []string{"srv.evil.com", "evil.com"}, false},
+		{"kubectl -s=srv.evil.com get pods", []string{"srv.evil.com", "evil.com"}, false},
+		{"kubectl -ssrv.evil.com get pods", []string{"srv.evil.com", "evil.com"}, false},
+		{"helm --kube-apiserver srv.evil.com list", []string{"srv.evil.com", "evil.com"}, false},
+		{"KUBERNETES_SERVICE_HOST=insvc.evil.com KUBERNETES_SERVICE_PORT=443 kubectl get pods", []string{"insvc.evil.com", "evil.com"}, false},
+		{"kubectl -s $SRV get pods", []string{"evil.com"}, true},
+		{"echo -s srv.evil.com", nil, false},
+		{"kubectl exec web -- du -sh /data", []string{"evil.com"}, false},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || (sc.cfgUnreadable != "") != c.blocked {
+			t.Errorf("%q: got %v, unreadable %q, want %v, blocked %v", c.cmd, got, sc.cfgUnreadable, c.want, c.blocked)
+		}
+	}
+}
+
 func TestEmptyKubeconfigIsUnset(t *testing.T) {
 	_, ws := defaultConfigWorkspace(t)
 	for _, cmd := range []string{

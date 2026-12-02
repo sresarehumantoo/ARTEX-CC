@@ -843,18 +843,29 @@ func (s *configScan) segment(seg segment) {
 	flags := map[string]string{}
 	if kube {
 		flags["--kubeconfig"] = "KUBECONFIG"
+		flags["--server"] = "server"
+		flags["-s"] = "server"
+		flags["--kube-apiserver"] = "server"
 	}
 	if aws {
 		flags["--config"] = "AWS_CONFIG_FILE"
 	}
 	for i, w := range seg.raw {
-		if !strings.Contains(w, "=") && !strings.Contains(w, "config") {
+		if !strings.ContainsAny(w, "=-") {
 			continue
 		}
 		plain, _ := wordValues(w, nil, nil)
 		for _, p := range plain {
 			if name, _, ok := strings.Cut(p, "="); ok && slices.Contains(configVars, name) {
 				s.add(configValue{name, w, name + "="})
+			}
+			if strings.HasPrefix(p, "KUBERNETES_SERVICE_HOST=") {
+				s.add(configValue{"server", w, "KUBERNETES_SERVICE_HOST="})
+			}
+			// -s with its value attached, told from a bundle such as -sh
+			// by a value that looks like a host.
+			if kube && len(p) > 2 && strings.HasPrefix(p, "-s") && p[2] != '=' && p[2] != '-' && strings.ContainsAny(p[2:], ".:") {
+				s.add(configValue{"server", w, "-s"})
 			}
 			for flag, name := range flags {
 				if strings.HasPrefix(p, flag+"=") {
@@ -1196,6 +1207,21 @@ func (c *shellCommand) configFileTargets() []string {
 		}
 	}
 	if s.tools["kube"] {
+		for _, v := range s.values {
+			if v.name != "server" {
+				continue
+			}
+			words, known := wordValues(v.word, homes, dirs)
+			if !known {
+				block(v.word)
+				continue
+			}
+			for _, w := range words {
+				if h, ok := kubeServerHost(strings.TrimPrefix(w, v.prefix)); ok {
+					targets = append(targets, h)
+				}
+			}
+		}
 		named("KUBECONFIG", parseKubeconfig)
 		defaultFiles(".kube/config", parseKubeconfig)
 	}
