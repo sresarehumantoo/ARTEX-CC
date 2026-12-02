@@ -39,6 +39,8 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 | `artex.model_request` | `anthropic` | `gen_ai.provider.name`, `http.request.method`, `server.address`, `artex.exchange_id` | `gen_ai.operation.name` (`chat`), `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*`, `artex.time_to_first_token_ns`, `artex.prompt.hmac`, `artex.anthropic.request_id`, `http.response.status_code`, `error.type` |
 | `artex.alert` | any | `security_rule.name`, `security_rule.description`, `security_rule.category`, `artex.alert.severity` | the detector's own fields, see below |
 | `artex.heartbeat` | any | `artex.heartbeat.interval_s`, `.uptime_s`, `.events_total`, `.dropped_total`, `.write_errors_total` | |
+| `artex.audit_config` | any | `artex.audit_config.hash`, `.retention_s`, `.max_bytes` | |
+| `artex.audit_pruned` | any | `artex.audit_pruned.files`, `.bytes` | `artex.audit_pruned.oldest_kept` |
 
 `artex.hook` (agent stream) is reserved by v1 and not emitted yet. The schema already types its fields, such as `artex.hook.decision`; its required fields are added with the event.
 
