@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -42,16 +43,18 @@ func riskRank(level string) int {
 	return 0
 }
 
-// riskSignal adds points when re matches a command. exclude, if set, marks
-// the safe parts of each match: the match still counts when re matches what
-// is left once they are cut out, so neither a safe use elsewhere in the
-// command nor a safe value next to an unsafe one in the same invocation
-// hides it.
+// riskSignal adds points when re or words matches a command. exclude, if
+// set, marks the safe parts of each re match: the match still counts when re
+// matches what is left once they are cut out, so a safe use elsewhere in the
+// command does not hide an unsafe one. words is tried on the words of each
+// simple command, quotes removed, for signals that judge an argument's value
+// rather than its text.
 type riskSignal struct {
 	reason  string
 	points  int
 	re      *regexp.Regexp
 	exclude *regexp.Regexp
+	words   func([]string) bool
 }
 
 // shellRiskBase is the score of a command that matches no signal. A
@@ -65,24 +68,24 @@ const cmdStart = "(^|[\\s;&|`]|\\$\\(|(^|[\\s;&|])\\()"
 
 var shellRiskSignals = []riskSignal{
 	{"destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
-		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil},
+		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil, nil},
 	{"reverse shell pattern (/dev/tcp, nc -e)", 60,
-		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil},
+		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil, nil},
 	{"privilege change (sudo, su, chmod 777, setcap)", 40,
-		regexp.MustCompile(cmdStart + `(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil},
+		regexp.MustCompile(cmdStart + `(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil, nil},
 	{"reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
-		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil},
+		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil, nil},
 	// curl takes a short flag's value attached (-dfoo, -d@file, -Tshell.php), and
 	// only -d, -F and -T among its short flags send a body, so the letter after
 	// the dash decides. Case matters: -D dumps headers and -f fails on errors.
 	{"possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)", 40,
-		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`), nil},
+		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`), nil, nil},
 	{"exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
-		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil},
+		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil, nil},
 	{"pipes a download into a shell", 30,
-		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil},
+		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil},
 	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
-		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\s+\w+[\s\S]*\.(loads?|Unpickler)\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil},
+		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bimport\s+(c?pickle|dill|cloudpickle)\s+as\s+\w+[\s\S]*\.(loads?|Unpickler)\b|\bfrom\s+(c?pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil, nil},
 	// PyYAML's safe loaders are SafeLoader, CSafeLoader and BaseLoader. A
 	// yaml.load call, its arguments matched through three levels of
 	// parentheses, is safe only when its last argument names one of them;
@@ -90,47 +93,39 @@ var shellRiskSignals = []riskSignal{
 	// unsafely), or a call too nested to match is flagged.
 	{"unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", 30,
 		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)*C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^()]|\(([^()]|\([^()]*\))*\))*\)|\byaml\.load(_all)?\b`),
-		regexp.MustCompile(`^yaml\.load(_all)?\s*\((?s:.*)[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|BaseLoader)\s*,?\s*\)$`)},
+		regexp.MustCompile(`^yaml\.load(_all)?\s*\((?s:.*)[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|BaseLoader)\s*,?\s*\)$`), nil},
 	{"eval/exec on file or variable data", 20,
-		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil},
+		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil, nil},
 	{"chmod +x (prepares a file for execution)", 20,
-		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil},
+		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil, nil},
 	{"executes a relative path (./)", 20,
-		regexp.MustCompile(cmdStart + `\./\S`), nil},
+		regexp.MustCompile(cmdStart + `\./\S`), nil, nil},
 	{"compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
 		regexp.MustCompile(cmdStart + `(make|gcc|cc|cmake)\b(\s+[\w-]+)?|` + cmdStart + `g\+\+(\s|$)|` + cmdStart + `(cargo\s+build|go\s+build)\b`),
-		regexp.MustCompile(`^\W*(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`)},
+		regexp.MustCompile(`^\W*(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`), nil},
 	{"repository dumping tool (git-dumper)", 20,
-		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil},
+		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil, nil},
 	{"sets PYTHONPATH (bytecode shadowing risk)", 20,
-		regexp.MustCompile(`\bPYTHONPATH=`), nil},
+		regexp.MustCompile(`\bPYTHONPATH=`), nil, nil},
 	{"modifies sys.path at runtime (bytecode shadowing risk)", 20,
-		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil},
+		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
 	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
-		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil},
-	{"npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", 30,
-		regexp.MustCompile(`\b(npm\s+(install|i|ci)|yarn\s+add|pnpm\s+(install|add|i))\b[^;&|\n]*--registry\b[\s=]*['"]?[^\s'"]*`),
-		regexp.MustCompile(`--registry[\s=]*['"]?https?://(registry\.)?npmjs\.org(/|$)`)},
+		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
+	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, words: npmCustomRegistry},
 	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
-		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil},
-	{"git clone from URL (cloned hooks execute on checkout)", 20,
-		regexp.MustCompile(`\bgit\s+clone\b[^;&|\n]*`),
-		regexp.MustCompile(`\bgit\s+clone\b[^;&|\n]*?(https://|git@|ssh://git@)(github\.com|gitlab\.com|bitbucket\.org)[/:]`)},
+		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
+	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, words: untrustedClone},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
-		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil},
-	// -i is pip's short --index-url; matching is case-sensitive, since -I is
-	// --ignore-installed.
-	{"pip install from a custom package index (native extensions execute on import)", 30,
-		regexp.MustCompile(`\bpip3?\s+install\b[^;&|\n]*?\s(--(index-url|extra-index-url|find-links)|-[if]|git\+)[^;&|\n]*|\bPIP_(EXTRA_)?INDEX_URL=['"]?[^\s'"]*|\bPIP_FIND_LINKS=`),
-		regexp.MustCompile(`(--(index-url|extra-index-url)|-i|INDEX_URL=)[\s=]*['"]?https://(pypi\.org|files\.pythonhosted\.org)(/|['"]?$)`)},
+		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
+	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, words: pipCustomIndex},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
 	{"nuclei loading templates from a remote URL (templates can run code)", 30,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil, nil},
 	{"nuclei exposing environment variables to templates (-env-vars)", 20,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil, nil},
 	{"nuclei allowing templates to read local files (-allow-local-file-access)", 20,
-		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil},
+		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil, nil},
 }
 
 // ShellRisk scores shell commands against shellRiskSignals, counting each
@@ -139,6 +134,10 @@ var shellRiskSignals = []riskSignal{
 // word such as $'rm' or "sudo" scores as rm or sudo.
 func ShellRisk(cmds ...string) RiskReport {
 	r := RiskReport{Score: shellRiskBase}
+	var segs []segment
+	for _, cmd := range cmds {
+		segs = append(segs, shellPipeline(cmd)...)
+	}
 	cmds = slices.Clone(cmds)
 	for _, cmd := range cmds {
 		if d := unquotedCommand(cmd); d != cmd {
@@ -146,11 +145,12 @@ func ShellRisk(cmds ...string) RiskReport {
 		}
 	}
 	for _, s := range shellRiskSignals {
-		if slices.ContainsFunc(cmds, func(cmd string) bool {
-			return slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
-				return s.exclude == nil || s.re.MatchString(s.exclude.ReplaceAllString(m, " "))
-			})
-		}) {
+		if s.words != nil && slices.ContainsFunc(segs, func(seg segment) bool { return s.words(seg.words) }) ||
+			s.re != nil && slices.ContainsFunc(cmds, func(cmd string) bool {
+				return slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
+					return s.exclude == nil || s.re.MatchString(s.exclude.ReplaceAllString(m, " "))
+				})
+			}) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)
 		}
@@ -165,6 +165,150 @@ func ShellRisk(cmds ...string) RiskReport {
 		r.Level = riskLow
 	}
 	return r
+}
+
+var pipName = regexp.MustCompile(`^pip[0-9.]*$`)
+
+// pipCustomIndex reports a pip install, or PIP_* variable, that takes
+// packages from somewhere other than PyPI over https: an index or extra
+// index on another host, find-links or a git+ requirement.
+func pipCustomIndex(words []string) bool {
+	for _, w := range words {
+		if v, ok := strings.CutPrefix(w, "PIP_INDEX_URL="); ok && slices.ContainsFunc(strings.Fields(v), customPipIndex) {
+			return true
+		}
+		if v, ok := strings.CutPrefix(w, "PIP_EXTRA_INDEX_URL="); ok && slices.ContainsFunc(strings.Fields(v), customPipIndex) {
+			return true
+		}
+		if strings.HasPrefix(w, "PIP_FIND_LINKS=") {
+			return true
+		}
+	}
+	i := slices.IndexFunc(words, func(w string) bool { return pipName.MatchString(filepath.Base(w)) })
+	if i < 0 || i+1 >= len(words) || words[i+1] != "install" {
+		return false
+	}
+	args := words[i+2:]
+	for j := 0; j < len(args); j++ {
+		w := args[j]
+		switch {
+		case w == "--index-url" || w == "--extra-index-url" || w == "-i":
+			if j+1 < len(args) && customPipIndex(args[j+1]) {
+				return true
+			}
+			j++
+		case strings.HasPrefix(w, "--index-url=") || strings.HasPrefix(w, "--extra-index-url="):
+			if _, v, _ := strings.Cut(w, "="); customPipIndex(v) {
+				return true
+			}
+		case strings.HasPrefix(w, "-i") && !strings.HasPrefix(w, "--"):
+			if customPipIndex(w[2:]) {
+				return true
+			}
+		case w == "--find-links" || strings.HasPrefix(w, "--find-links=") || strings.HasPrefix(w, "-f") && !strings.HasPrefix(w, "--"):
+			return true
+		case strings.HasPrefix(w, "git+"):
+			return true
+		}
+	}
+	return false
+}
+
+func customPipIndex(v string) bool {
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "https" {
+		return true
+	}
+	h := strings.ToLower(u.Hostname())
+	return h != "pypi.org" && h != "files.pythonhosted.org"
+}
+
+// npmCustomRegistry reports an npm, yarn or pnpm install from a registry
+// other than npmjs.org.
+func npmCustomRegistry(words []string) bool {
+	i := slices.IndexFunc(words, func(w string) bool {
+		switch filepath.Base(w) {
+		case "npm", "yarn", "pnpm":
+			return true
+		}
+		return false
+	})
+	if i < 0 || i+1 >= len(words) {
+		return false
+	}
+	switch filepath.Base(words[i]) + " " + words[i+1] {
+	case "npm install", "npm i", "npm ci", "yarn add", "pnpm install", "pnpm add", "pnpm i":
+	default:
+		return false
+	}
+	args := words[i+2:]
+	for j := 0; j < len(args); j++ {
+		var v string
+		switch {
+		case args[j] == "--registry" && j+1 < len(args):
+			v = args[j+1]
+			j++
+		case strings.HasPrefix(args[j], "--registry="):
+			v = strings.TrimPrefix(args[j], "--registry=")
+		default:
+			continue
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.Scheme != "https" && u.Scheme != "http" {
+			return true
+		}
+		if h := strings.ToLower(u.Hostname()); h != "registry.npmjs.org" && h != "npmjs.org" {
+			return true
+		}
+	}
+	return false
+}
+
+var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
+
+// untrustedClone reports a git clone of anything but a GitHub, GitLab or
+// Bitbucket URL, each repository-like argument judged on its own host.
+func untrustedClone(words []string) bool {
+	g := slices.IndexFunc(words, func(w string) bool { return filepath.Base(w) == "git" })
+	if g < 0 {
+		return false
+	}
+	j := g + 1
+	for j < len(words) && strings.HasPrefix(words[j], "-") {
+		switch words[j] {
+		case "-c", "-C", "--git-dir", "--work-tree", "--namespace":
+			j++
+		}
+		j++
+	}
+	if j >= len(words) || words[j] != "clone" {
+		return false
+	}
+	urls := 0
+	for _, a := range words[j+1:] {
+		var host string
+		switch {
+		case strings.HasPrefix(a, "-"):
+			continue
+		case strings.Contains(a, "://"):
+			u, err := url.Parse(a)
+			if err != nil || u.Scheme != "https" && u.Scheme != "ssh" {
+				return true
+			}
+			host = u.Hostname()
+		case scpRepo.MatchString(a):
+			host = scpRepo.FindStringSubmatch(a)[1]
+		default:
+			continue
+		}
+		urls++
+		switch strings.ToLower(host) {
+		case "github.com", "gitlab.com", "bitbucket.org":
+		default:
+			return true
+		}
+	}
+	return urls == 0
 }
 
 // unquotedCommand is cmd as its words read once the shell removes quotes
