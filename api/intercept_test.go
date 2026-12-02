@@ -694,6 +694,8 @@ func TestShellRiskRelativePath(t *testing.T) {
 		{"echo $(./run)", true},
 		{"echo `./run`", true},
 		{`(./exploit)`, true},
+		{`cat <(./run)`, true},
+		{`tee >(./run) < x`, true},
 		{`awk '{print(./x)}' f`, false},
 		{`/usr/bin/python3 script.py`, false},
 	} {
@@ -729,6 +731,7 @@ func TestShellRiskBuildTools(t *testing.T) {
 		{`python3 -c "print(cc)"`, false},
 		{`awk '{print(cc)}' f`, false},
 		{`(make exploit)`, true},
+		{`cat <(gcc x.c)`, true},
 		{`(cd src && make)`, true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
@@ -792,5 +795,11 @@ func TestShellRiskReadsUnquotedWords(t *testing.T) {
 	}
 	if r := ShellRisk(`ls -la "my dir" 'a b'`); r.Score != shellRiskBase {
 		t.Errorf("plain command scored: %+v", r)
+	}
+}
+
+func TestShellRiskProcessSubstitution(t *testing.T) {
+	if r := ShellRisk("cat <(sudo id)"); !slices.Contains(r.Reasons, "privilege change (sudo, su, chmod 777, setcap)") {
+		t.Errorf("sudo in <(...) not scored: %+v", r)
 	}
 }
