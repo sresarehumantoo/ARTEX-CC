@@ -919,8 +919,9 @@ var (
 )
 
 func inThisShell(after string) bool {
-	return !(strings.Contains(after, "|") && !strings.Contains(after, "||")) &&
-		!(strings.Contains(after, "&") && !strings.Contains(after, "&&"))
+	piped := strings.Contains(after, "|") && !strings.Contains(after, "||")
+	background := strings.Contains(after, "&") && !strings.Contains(after, "&&")
+	return !piped && !background
 }
 
 // env is what seg's program gets: the exported variables with seg's own
