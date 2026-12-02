@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path"
@@ -136,8 +137,8 @@ func applyRuleInput(w http.ResponseWriter, rule *InterceptRule, in ruleInput) bo
 		}
 	}
 	if in.Scope != nil {
-		if *in.Scope != "tool_name" && *in.Scope != "input" && *in.Scope != "risk" {
-			writeError(w, http.StatusBadRequest, "scope must be tool_name, input or risk")
+		if *in.Scope != "tool_name" && *in.Scope != "input" && *in.Scope != "risk" && *in.Scope != "signal" {
+			writeError(w, http.StatusBadRequest, "scope must be tool_name, input, risk or signal")
 			return false
 		}
 		rule.Scope = *in.Scope
@@ -160,6 +161,13 @@ func applyRuleInput(w http.ResponseWriter, rule *InterceptRule, in ruleInput) bo
 		if rule.Pattern != "" && riskRank(rule.Pattern) == 0 && rule.Pattern != riskLow {
 			writeError(w, http.StatusBadRequest, "a risk rule's pattern must be low, medium or high")
 			return false
+		}
+	case "signal":
+		for name := range strings.SplitSeq(rule.Pattern, ",") {
+			if !isRiskSignal(strings.TrimSpace(name)) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown risk signal %q", strings.TrimSpace(name)))
+				return false
+			}
 		}
 	case "tool_name":
 		if _, err := path.Match(rule.Pattern, ""); err != nil {
