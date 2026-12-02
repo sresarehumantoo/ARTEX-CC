@@ -177,6 +177,25 @@ type toolCall struct {
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	Cwd          string          `json:"cwd,omitempty"`
+
+	decoded *decodedInput
+}
+
+// decodedInput holds a call's decoded JSON strings, so the rules of one
+// call decode its input, up to 1 MiB, once.
+type decodedInput struct {
+	done bool
+	strs []string
+}
+
+func (c toolCall) inputStrings() []string {
+	if c.decoded == nil {
+		return decodeInputStrings(c.ToolInput)
+	}
+	if !c.decoded.done {
+		c.decoded.strs, c.decoded.done = decodeInputStrings(c.ToolInput), true
+	}
+	return c.decoded.strs
 }
 
 // command is the shell command of a Bash or capture_command_output call:
@@ -229,24 +248,27 @@ func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 		if cmd := call.command(); cmd != "" {
 			return strings.Contains(cmd, rule.Pattern)
 		}
-		return strings.Contains(string(call.ToolInput), rule.Pattern) || inputStringContains(call.ToolInput, rule.Pattern)
+		return strings.Contains(string(call.ToolInput), rule.Pattern) || slices.ContainsFunc(call.inputStrings(), func(s string) bool {
+			return strings.Contains(s, rule.Pattern)
+		})
 	case "risk":
 		return risk != nil && riskRank(risk.Level) >= riskRank(rule.Pattern)
 	}
 	return false
 }
 
-// inputStringContains reports whether a string anywhere in the JSON input,
-// a key or a value, contains pattern.
-func inputStringContains(input json.RawMessage, pattern string) bool {
+// decodeInputStrings returns every string in the JSON input, keys and
+// values.
+var decodeInputStrings = func(input json.RawMessage) []string {
+	var out []string
 	dec := json.NewDecoder(bytes.NewReader(input))
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return false
+			return out
 		}
-		if s, ok := tok.(string); ok && strings.Contains(s, pattern) {
-			return true
+		if s, ok := tok.(string); ok {
+			out = append(out, s)
 		}
 	}
 }
@@ -258,6 +280,9 @@ func evaluateRules(rules []InterceptRule, call toolCall, risk *RiskReport) (stri
 	rank := map[string]int{"allow": 0, "ask": 1, "deny": 2}
 	action := "allow"
 	var by *InterceptRule
+	if call.decoded == nil {
+		call.decoded = &decodedInput{}
+	}
 	for i := range rules {
 		if !ruleMatches(rules[i], call, risk) {
 			continue

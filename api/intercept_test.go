@@ -720,3 +720,24 @@ func TestShellRiskReadsUnquotedWords(t *testing.T) {
 		t.Errorf("plain command scored: %+v", r)
 	}
 }
+
+func TestEvaluateRulesDecodesInputOnce(t *testing.T) {
+	decodes := 0
+	orig := decodeInputStrings
+	decodeInputStrings = func(in json.RawMessage) []string {
+		decodes++
+		return orig(in)
+	}
+	t.Cleanup(func() { decodeInputStrings = orig })
+	var rules []InterceptRule
+	for _, p := range []string{"a\"b", "x\\y", "none", "other"} {
+		rules = append(rules, InterceptRule{Pattern: p, Scope: "input", Action: "ask", Enabled: true})
+	}
+	in := json.RawMessage(`{"file_path":"x\\y","content":"a\"b"}`)
+	if got, _ := evaluateRules(rules, toolCall{ToolName: "Write", ToolInput: in}, nil); got != "ask" {
+		t.Fatalf("got %s", got)
+	}
+	if decodes != 1 {
+		t.Errorf("decoded the input %d times for one call", decodes)
+	}
+}
