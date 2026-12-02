@@ -673,6 +673,18 @@ func TestShellRiskUnsafeYAML(t *testing.T) {
 		{`python3 -c "yaml.load(open('x'), Loader=yaml.CSafeLoader)"`, false},
 		{`python3 -c "yaml.load(data, Loader=yaml.BaseLoader)"`, false},
 		{`python3 -c "yaml.safe_load_all(data)"`, false},
+		{`python3 -c "from yaml import unsafe_load; unsafe_load(d)"`, true},
+		{`python3 -c "from yaml import full_load; full_load(d)"`, true},
+		{`python3 -c "from yaml import load; load(d)"`, true},
+		{`python3 -c "from yaml import *; load(d)"`, true},
+		{`python3 -c "import yaml as y; y.load(d)"`, true},
+		{`python3 -c "import yaml as y; y.unsafe_load(d)"`, true},
+		{`python3 -c "import os, yaml as y; y.load(d)"`, true},
+		{`python3 -c "import yaml as y; y.load(d, Loader=y.SafeLoader)"`, false},
+		{`python3 -c "from yaml import load, SafeLoader; load(d, Loader=SafeLoader)"`, false},
+		{`python3 -c "from yaml import safe_load; safe_load(d)"`, false},
+		{"python3 -c \"import yaml\nyaml.load(d, Loader=yaml.UnsafeLoader # , yaml.SafeLoader\n)\"", true},
+		{"python3 -c \"yaml.load(d, Loader=yaml.Loader, # , yaml.SafeLoader\n)\"", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {

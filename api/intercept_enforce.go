@@ -111,14 +111,8 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil},
 	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
 		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b`), nil, pickleAliasLoads},
-	// PyYAML's safe loaders are SafeLoader, BaseLoader and their C forms. A
-	// yaml.load call, its arguments matched through three levels of
-	// parentheses, is safe only when its last argument names one of them;
-	// any other Loader, one held in a variable, none (which older PyYAML runs
-	// unsafely), or a call too nested to match is flagged.
-	{"unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", 30,
-		regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)*C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^()'"]|'[^']*'|"[^"]*"|\(([^()'"]|'[^']*'|"[^"]*"|\(([^()'"]|'[^']*'|"[^"]*")*\))*\))*\)|\byaml\.load(_all)?\b`),
-		regexp.MustCompile(`^yaml\.load(_all)?\s*\((?s:.*)[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|C?BaseLoader)\s*,?\s*\)$`), nil},
+	{reason: "unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", points: 30,
+		re: yamlLoad.re, exclude: yamlLoad.exclude, match: yamlAliasLoads},
 	{"eval/exec on file or variable data", 20,
 		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil, nil},
 	{"chmod +x (prepares a file for execution)", 20,
@@ -169,12 +163,7 @@ func ShellRisk(cmds ...string) RiskReport {
 		}
 	}
 	for _, s := range shellRiskSignals {
-		if s.match != nil && slices.ContainsFunc(cmds, s.match) ||
-			s.re != nil && slices.ContainsFunc(cmds, func(cmd string) bool {
-				return slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
-					return s.exclude == nil || s.re.MatchString(s.exclude.ReplaceAllString(m, " "))
-				})
-			}) {
+		if slices.ContainsFunc(cmds, s.hits) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)
 		}
@@ -189,6 +178,44 @@ func ShellRisk(cmds ...string) RiskReport {
 		r.Level = riskLow
 	}
 	return r
+}
+
+// PyYAML's safe loaders are SafeLoader, BaseLoader and their C forms. A
+// yaml.load call, its arguments matched through three levels of
+// parentheses, is safe only when its last argument names one of them and
+// no # comes before it, which could start a comment hiding the real one;
+// any other Loader, one held in a variable, none (which older PyYAML runs
+// unsafely), or a call too nested to match is flagged.
+var yamlLoad = riskSignal{
+	re:      regexp.MustCompile(`\byaml\.(unsafe|full)_load(_all)?\b|\bLoader\s*=\s*(\w+\.)*C?(Unsafe|Full)?Loader\b|\byaml\.load(_all)?\s*\(([^()'"]|'[^']*'|"[^"]*"|\(([^()'"]|'[^']*'|"[^"]*"|\(([^()'"]|'[^']*'|"[^"]*")*\))*\))*\)|\byaml\.load(_all)?\b`),
+	exclude: regexp.MustCompile(`^yaml\.load(_all)?\s*\([^#]*[(,]\s*(Loader\s*=\s*)?(yaml\.)?(C?SafeLoader|C?BaseLoader)\s*,?\s*\)$`),
+}
+
+var (
+	yamlAlias      = regexp.MustCompile(`\bimport\s+[^;\n]*?\byaml\s+as\s+(\w+)`)
+	yamlFromImport = regexp.MustCompile(`\bfrom\s+yaml\s+import\b`)
+	yamlBareLoad   = regexp.MustCompile(`(^|[^.\w])((?:unsafe|full)_load(?:_all)?|load(?:_all)?)\s*\(`)
+)
+
+// yamlAliasLoads reports an unsafe load through a name yaml was imported
+// as, or a load function imported from it, by reading each as yaml.<name>.
+func yamlAliasLoads(cmd string) bool {
+	text := cmd
+	for _, m := range yamlAlias.FindAllStringSubmatch(cmd, -1) {
+		text = regexp.MustCompile(`\b`+regexp.QuoteMeta(m[1])+`\.`).ReplaceAllString(text, "yaml.")
+	}
+	if yamlFromImport.MatchString(cmd) {
+		text = yamlBareLoad.ReplaceAllString(text, "${1}yaml.${2}(")
+	}
+	return text != cmd && yamlLoad.hits(text)
+}
+
+// hits reports whether s matches cmd.
+func (s riskSignal) hits(cmd string) bool {
+	return s.match != nil && s.match(cmd) ||
+		s.re != nil && slices.ContainsFunc(s.re.FindAllString(cmd, -1), func(m string) bool {
+			return s.exclude == nil || s.re.MatchString(s.exclude.ReplaceAllString(m, " "))
+		})
 }
 
 var pickleAlias = regexp.MustCompile(`\bimport\s+(?:cPickle|_pickle|pickle|dill|cloudpickle)\s+as\s+(\w+)`)
