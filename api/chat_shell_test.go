@@ -2157,6 +2157,28 @@ func TestKubeconfigNodeWalk(t *testing.T) {
 	}
 }
 
+func TestKubeconfigServerAsClientGo(t *testing.T) {
+	for _, c := range []struct {
+		server string
+		want   []string
+		err    bool
+	}{
+		{"localhost:1#://", []string{"localhost"}, false},
+		{"localhost?://", []string{"localhost"}, false},
+		{"frag.evil.com:6443#://", []string{"frag.evil.com"}, false},
+		{"192.0.2.15:1/x?a=://", []string{"192.0.2.15"}, false},
+		{"192.0.2.16/x://y", []string{"192.0.2.16"}, false},
+		{"//192.0.2.17:1", nil, true},
+		{"unix:///var/run/k8s.sock", []string{"unix"}, false},
+		{"''", nil, false},
+	} {
+		got, err := parseKubeconfig([]byte("clusters:\n- cluster:\n    server: " + c.server + "\n"))
+		if !slices.Equal(got, c.want) || (err != nil) != c.err {
+			t.Errorf("%s: got %v, %v, want %v, error %v", c.server, got, err, c.want, c.err)
+		}
+	}
+}
+
 func TestUnreadableConfigBlocks(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	big := filepath.Join(root, "big", ".kube", "config")

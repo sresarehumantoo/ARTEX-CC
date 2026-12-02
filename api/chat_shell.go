@@ -1322,10 +1322,13 @@ func (k *kubeconfigScan) walk(n *yaml.Node) {
 func (k *kubeconfigScan) field(key string, v *yaml.Node) {
 	switch {
 	case strings.EqualFold(key, "server"), strings.EqualFold(key, "proxy-url"):
-		if s, ok := k.scalar(v); ok {
-			if h := kubeServerHost(s); h != "" {
-				k.targets = append(k.targets, h)
+		if s, ok := k.scalar(v); ok && s != "" {
+			h, ok := kubeServerHost(s)
+			if !ok {
+				k.err = fmt.Errorf("%s %q names no host", key, s)
+				return
 			}
+			k.targets = append(k.targets, h)
 		}
 	case strings.EqualFold(key, "exec"):
 		for _, f := range []string{"command", "args", "env"} {
@@ -1416,18 +1419,19 @@ func (k *kubeconfigScan) fields(n *yaml.Node, key string) []*yaml.Node {
 	return out
 }
 
-// kubeServerHost is the host of a cluster's server value, which YAML may
-// quote and kubectl takes with no scheme, as in host:6443.
-func kubeServerHost(v string) string {
-	v = strings.Trim(v, `"'`)
-	if !strings.Contains(v, "://") {
-		v = "https://" + v
-	}
+// kubeServerHost is the host kubectl reaches for a server value, read as
+// client-go's DefaultServerURL does: as a URL, and when that fails or has
+// no scheme or host, again with https:// in front. ok is false when that
+// still gives no host, which the gate cannot check.
+func kubeServerHost(v string) (string, bool) {
 	u, err := url.Parse(v)
-	if err != nil {
-		return ""
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		if u, err = url.Parse("https://" + v); err != nil {
+			return "", false
+		}
 	}
-	return u.Hostname()
+	h := u.Hostname()
+	return h, h != ""
 }
 
 // SetUserConfig makes conversations load the user-level Claude Code
