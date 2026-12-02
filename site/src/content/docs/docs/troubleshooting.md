@@ -79,13 +79,20 @@ Do not change it to `:Z`: that labels the directory private to one container, an
 
 ## `serve` refuses to start: `ARTEX_EXEC_EGRESS=... installing the firewall failed`
 
-`ARTEX_EXEC_EGRESS` is set, so `serve` must install the [executor egress](/docs/web-ui/#executor-egress) firewall, and the container lacks `CAP_NET_ADMIN`, usually because it was started with the plain `docker-compose.yml`. Start it with the overlay that grants the capability:
+`ARTEX_EXEC_EGRESS` is set (`docker-compose.yml` sets `scope` by default), so `serve` must install the [executor egress](/docs/web-ui/#executor-egress) firewall, and it could not. `serve` exits rather than run chat agents' commands unrestricted. Common causes:
+
+- The container lacks `CAP_NET_ADMIN`: a compose file of your own, or a `docker run`, without `cap_add: [NET_ADMIN]` (`--cap-add NET_ADMIN`), or a runtime that refuses it, such as some rootless Docker or Podman setups.
+- The kernel has no iptables `filter` support (`ip_tables`, or the nftables compatibility modules) available to the container.
+- `ip6tables` fails while the container has IPv6 configured beyond `lo` (see below).
+
+Grant the capability where you can. Where you cannot, opt out and run chat agents' commands unrestricted by setting `ARTEX_EXEC_EGRESS=off` in `.env` next to `docker-compose.yml` or in the environment:
 
 ```sh
-docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d
+echo ARTEX_EXEC_EGRESS=off >> .env
+docker compose up -d
 ```
 
-Or unset `ARTEX_EXEC_EGRESS` (or set it to `off`) to run chat agents' commands unrestricted. `cannot restrict executors` instead names another missing requirement, such as `--proxy`, running `serve` as root, or `CAP_SETPCAP`.
+Outside Docker, unset `ARTEX_EXEC_EGRESS` or set it to `off`. `cannot restrict executors` instead names another missing requirement, such as `--proxy`, running `serve` as root, or `CAP_SETPCAP`.
 
 When the error comes from `ip6tables-restore` while `iptables-restore` worked, the kernel or container has no usable IPv6 netfilter but does have IPv6 configured beyond `lo`, so `serve` will not leave IPv6 open. Load the `ip6_tables` module (or the nftables equivalents) on the host, or disable IPv6 in the container (`sysctl net.ipv6.conf.all.disable_ipv6=1`, or a Docker network without IPv6); `serve` then restricts IPv4 only.
 

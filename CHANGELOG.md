@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Docker now confines chat agents' commands by default.** `docker-compose.yml` sets `ARTEX_EXEC_EGRESS=scope` and grants the container `NET_ADMIN`, so chat agents' `Bash` commands and `capture_command_output` can reach only the recording proxy, DNS and in-scope addresses. The shell's scope hook reads only the targets a command names and cannot see a host built at run time (`nmap $H`), so the firewall is the boundary that holds. The `docker-compose.egress.yml` overlay is removed, since the base file now does what it did; drop `-f docker-compose.egress.yml` from your commands. **Upgrade note:** `serve` still refuses to start when it cannot install the firewall, for example where the container cannot get `NET_ADMIN` (some rootless Docker or Podman setups) or the kernel lacks iptables support, and its error now names the opt-out: set `ARTEX_EXEC_EGRESS=off` in `.env` next to `docker-compose.yml`, or in the environment, to run commands unrestricted as before. Outside Docker the default stays `off`. The startup banner and `web-info` show the mode on a new `Egress:` line. See [Executor egress](https://artex-cc.com/docs/web-ui/#executor-egress).
+
 ## [0.11.1] - 2026-12-01
 
 ### Security
