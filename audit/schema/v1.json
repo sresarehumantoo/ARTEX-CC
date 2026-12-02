@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://artex-cc.com/schema/audit/v1.json",
+  "$id": "https://raw.githubusercontent.com/SREsAreHumanToo/ARTEX-CC/main/audit/schema/v1.json",
   "title": "ARTEX audit record, artex.audit/v1",
   "description": "One line of an ARTEX audit stream (target.jsonl, agent.jsonl, anthropic.jsonl): a flat OpenTelemetry log record with dotted keys. This file always describes the latest 1.x minor version and accepts every earlier 1.x record. Keys not listed here may appear in a later minor version, so consumers must ignore unknown keys.",
   "type": "object",

@@ -24,7 +24,7 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the audit golden fixtures in audit/testdata")
 
-const schemaURL = "https://artex-cc.com/schema/audit/v1.json"
+const schemaURL = "https://raw.githubusercontent.com/SREsAreHumanToo/ARTEX-CC/main/audit/schema/v1.json"
 
 // Volatile fields are replaced by these values before records are compared
 // with the fixtures. Each still satisfies the schema.
