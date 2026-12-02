@@ -136,6 +136,8 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
 	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone,
 		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\bclone\b`)))},
+	{"git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
+		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?=`), nil, nil},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
 	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex,

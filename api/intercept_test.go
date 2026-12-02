@@ -357,6 +357,28 @@ func TestShellRiskGitClone(t *testing.T) {
 	}
 }
 
+func TestShellRiskGitSSHCommand(t *testing.T) {
+	const reason = "git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)"
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{"git -c core.sshCommand='touch /tmp/pwn' clone git@github.com:x/y", true},
+		{"git clone -c core.sshCommand='touch /tmp/pwn' git@github.com:x/y", true},
+		{"git -c Core.SSHCommand=x fetch", true},
+		{"GIT_SSH_COMMAND='ssh -i k' git pull", true},
+		{"GIT_SSH=./x git fetch", true},
+		{"git config core.sshCommand 'ssh -v'", true},
+		{"git clone git@github.com:x/y", false},
+		{"git -c core.autocrlf=false status", false},
+	} {
+		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
+		if got != c.want {
+			t.Errorf("%s: git-ssh-command signal = %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
 func TestShellRiskDocumentParsing(t *testing.T) {
 	const reason = "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)"
 	for _, c := range []struct {
