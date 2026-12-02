@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Every MCP tool call now writes one `artex.tool_call` record to the agent audit stream (#360), failed calls included at `WARN` with `error.type`. Records carry the tool name, whether it mutates, duration, task, exploration and intent ids, Claude Code's tool use id, the caller's verified identity, and the arguments and MCP session id only as keyed HMAC digests under a new `audit-hmac.key` in the data directory. `serve --stdio` also stamps them with the `CLAUDE_CODE_SESSION_ID` it was spawned with as `session.id`, marked `reported` (#366); the value is stale after `/clear` and may be the first session's after `--continue`. The `tool called` info log line is now debug-level.
+
 ## [0.11.1] - 2026-12-01
 
 ### Security
