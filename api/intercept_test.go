@@ -1099,3 +1099,22 @@ func TestShellRiskProcessSubstitution(t *testing.T) {
 		t.Errorf("sudo in <(...) not scored: %+v", r)
 	}
 }
+
+func TestSignalRulesSeeWorkspaceScripts(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "x.py"), []byte("import pickle\npickle.loads(open('loot.pkl', 'rb').read())\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules := []InterceptRule{untrustedCodeSeed}
+	rules[0].Enabled = true
+	for _, cmd := range []string{"python3 x.py", "python3 x.py; python3 x.py"} {
+		r := newShellCommand(cmd, Workspace{Root: root, Cwd: root}).risk()
+		in, _ := json.Marshal(map[string]string{"command": cmd})
+		if got, _ := evaluateRules(rules, toolCall{ToolName: "Bash", ToolInput: in}, &r); got != "ask" {
+			t.Errorf("%s: %s, want ask (signals %v)", cmd, got, r.Signals)
+		}
+		if n := len(r.Signals); n != 1 {
+			t.Errorf("%s: signals %v, want deserialization once", cmd, r.Signals)
+		}
+	}
+}
