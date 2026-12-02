@@ -149,19 +149,36 @@ func (a *API) loadRules() ([]InterceptRule, error) {
 		}
 	}
 	var seeds appliedSeeds
-	seeded := false
-	if err := a.files.ReadJSON(seedsPath, &seeds); err != nil && !errors.Is(err, os.ErrNotExist) {
+	seeded, skip := false, false
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch err := a.files.ReadJSON(seedsPath, &seeds); {
+	case err == nil:
+		a.seedReadFailed.Store(false)
+	case errors.Is(err, os.ErrNotExist):
+		a.seedReadFailed.Store(false)
+	case errors.As(err, &syntaxErr) || errors.As(err, &typeErr):
 		// Failing here would block every chat tool call, and starting from an
-		// empty record could bring back a seed the operator deleted, so an
-		// unreadable record counts as every seed applied.
-		slog.Error("intercept: unreadable seed record, treating every seed rule as applied and rewriting it", "file", seedsPath, "err", err)
+		// empty record could bring back a seed the operator deleted, so a
+		// record that reads but does not parse counts as every seed applied.
+		slog.Error("intercept: corrupt seed record, treating every seed rule as applied and rewriting it", "file", seedsPath, "err", err)
 		seeds.Applied = nil
 		for _, m := range seedMigrations {
 			seeds.Applied = append(seeds.Applied, m.name)
 		}
 		seeded = true
+	default:
+		// A read error may pass, so leave the record as it is and try again
+		// on the next load.
+		if !a.seedReadFailed.Swap(true) {
+			slog.Error("intercept: cannot read the seed record; seed rules are not added until it can be read", "file", seedsPath, "err", err)
+		}
+		skip = true
 	}
 	for _, m := range seedMigrations {
+		if skip {
+			break
+		}
 		if slices.Contains(seeds.Applied, m.name) {
 			continue
 		}

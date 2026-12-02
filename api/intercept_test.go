@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -1116,5 +1118,77 @@ func TestSignalRulesSeeWorkspaceScripts(t *testing.T) {
 		if n := len(r.Signals); n != 1 {
 			t.Errorf("%s: signals %v, want deserialization once", cmd, r.Signals)
 		}
+	}
+}
+
+func TestUntrustedCodeSeedRecordReadError(t *testing.T) {
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	dir := t.TempDir()
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+	old := []InterceptRule{{ID: "r1", Pattern: "high", Scope: "risk", Action: "ask", Enabled: true}}
+	if err := a.files.WriteJSON(interceptRulesPath, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, seedsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rules, err := a.loadRules()
+		if err != nil || len(rules) != 1 {
+			t.Fatalf("rules %+v, err %v", rules, err)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(dir, seedsPath)); err != nil || !fi.IsDir() {
+		t.Errorf("the record was replaced: %v %v", fi, err)
+	}
+	if n := strings.Count(logs.String(), "level=ERROR"); n != 1 {
+		t.Errorf("%d error lines for two loads: %s", n, logs.String())
+	}
+	if err := os.Remove(filepath.Join(dir, seedsPath)); err != nil {
+		t.Fatal(err)
+	}
+	if rules, err := a.loadRules(); err != nil || len(rules) != 2 {
+		t.Errorf("the seed was not added once the record could be read: %+v %v", rules, err)
+	}
+}
+
+func TestUntrustedCodeSeedRecordWriteError(t *testing.T) {
+	dir := t.TempDir()
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+	old := []InterceptRule{{ID: "r1", Pattern: "high", Scope: "risk", Action: "ask", Enabled: true}}
+	if err := a.files.WriteJSON(interceptRulesPath, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, seedsPath+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rules, err := a.loadRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, r := range rules {
+			if r.Scope == "signal" {
+				n++
+			}
+		}
+		if len(rules) != 2 || n != 1 {
+			t.Errorf("rules %+v", rules)
+		}
+	}
+}
+
+func TestLoadRulesErrorNamesTheFile(t *testing.T) {
+	dir := t.TempDir()
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir))
+	if err := os.WriteFile(filepath.Join(dir, interceptRulesPath), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.loadRules(); err == nil || !strings.Contains(err.Error(), interceptRulesPath) {
+		t.Errorf("err = %v", err)
 	}
 }
