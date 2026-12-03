@@ -13,8 +13,6 @@ import (
 // went unwritten. A key idle for a whole window starts its count again.
 const DedupWindow = time.Hour
 
-const anonIdentity = "anon"
-
 // A Detector inspects every record written to the audit streams, except
 // alerts and heartbeats, and returns the alerts it raises. It runs on the
 // producer's goroutine, so it must be quick. An alert it leaves without an
@@ -32,7 +30,8 @@ type DetectorFunc func(rec *Record) []Alert
 func (f DetectorFunc) Detect(rec *Record) []Alert { return f(rec) }
 
 // Correlation raises an alert to at least Severity when its identity has also
-// raised every other signal in Signals within Window before it.
+// raised every other signal in Signals within Window before it. Alerts
+// without an identity correlate with each other.
 type Correlation struct {
 	Name     string
 	Signals  []string
@@ -131,15 +130,11 @@ func fromSubject(a *Alert, rec *Record) {
 }
 
 func (d *detections) raise(stream Stream, a Alert) (Event, bool) {
-	id := a.Identity
-	if id == "" {
-		id = anonIdentity
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.correlate(id, &a)
+	d.correlate(&a)
 
-	key := alertKey{a.Rule.Name, id, a.Domain}
+	key := alertKey{a.Rule.Name, a.Identity, a.Domain}
 	st := d.states[key]
 	if st == nil {
 		st = &alertState{first: a.Time}
@@ -162,8 +157,8 @@ func (d *detections) raise(stream Stream, a Alert) (Event, bool) {
 
 // correlate raises a's severity to the highest correlation it completes and
 // records the sighting of its signal.
-func (d *detections) correlate(id string, a *Alert) {
-	seen := d.seen[id]
+func (d *detections) correlate(a *Alert) {
+	seen := d.seen[a.Identity]
 	var best *Correlation
 	var related []string
 	for i := range d.correlations {
@@ -206,7 +201,7 @@ func (d *detections) correlate(id string, a *Alert) {
 	}
 	if seen == nil {
 		seen = map[string]sighting{}
-		d.seen[id] = seen
+		d.seen[a.Identity] = seen
 	}
 	if prev, ok := seen[a.Rule.Name]; !ok || !a.Time.Before(prev.at) {
 		seen[a.Rule.Name] = sighting{at: a.Time, subject: a.SubjectEventID}
