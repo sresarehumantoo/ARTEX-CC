@@ -950,19 +950,21 @@ func EgressMoveAlert(auditor tools.AuditEmitter) func(DNSMove) {
 		} else {
 			body += "; reachable only through the recording proxy"
 		}
-		ev := audit.Event{Time: time.Now(), Severity: audit.SeverityWarn, Name: audit.EventAlert, Body: body, Attrs: map[string]any{
-			"security_rule.name":            "egress.scope_dns_moved",
-			"security_rule.description":     "In-scope domain resolved outside its pinned addresses and the IP scope",
-			"security_rule.category":        "scope",
-			"artex.alert.severity":          "warning",
-			"artex.scope_rule_kind":         m.Kind,
-			"artex.scope_rule":              m.Value,
-			"server.address":                m.Name,
-			"artex.egress.address":          m.Addr.String(),
-			"artex.egress.pinned_addresses": pinned,
-			"artex.egress.action":           action,
-		}}
-		if err := auditor.Emit(audit.StreamAgent, ev); err != nil {
+		a := audit.Alert{
+			Rule:     audit.Rule{Name: "egress.scope_dns_moved", Description: "In-scope domain resolved outside its pinned addresses and the IP scope", Category: "scope"},
+			Severity: audit.AlertWarning,
+			Reason:   body,
+			Domain:   audit.RegisteredDomain(m.Name),
+			Attrs: map[string]any{
+				"artex.scope_rule_kind":         m.Kind,
+				"artex.scope_rule":              m.Value,
+				"server.address":                m.Name,
+				"artex.egress.address":          m.Addr.String(),
+				"artex.egress.pinned_addresses": pinned,
+				"artex.egress.action":           action,
+			},
+		}
+		if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 			slog.Warn("could not record an egress DNS move in the audit log", "name", m.Name, "err", err)
 		}
 	}
