@@ -786,11 +786,6 @@ func lastAddr(p netip.Prefix) netip.Addr {
 
 const maxConfigFileSize = 1 << 20
 
-var (
-	awsEndpointRe = regexp.MustCompile(`(?i)^\s*endpoint_url\s*[=:]\s*(.*)`)
-	awsCredProcRe = regexp.MustCompile(`(?i)^\s*credential_process\s*[=:]\s*(.*)`)
-)
-
 // configTools maps the names a word may give kubectl, helm and aws to the
 // config files they load.
 var configTools = map[string]string{"kubectl": "kube", "helm": "kube", "aws": "aws", "awscli": "aws"}
@@ -1487,41 +1482,72 @@ func unreadableConfig(path string) bool {
 }
 
 // parseAWSConfig reads the endpoint_url and credential_process values of
-// an AWS config or credentials file, with = or : between key and value as
-// in an INI file, and a value continued on the indented lines below its
-// key; a credential_process is also a command line the tool runs.
+// an AWS config or credentials file; a credential_process is a command line
+// the tool runs, whose targets the gate reads as it reads the command's.
 func parseAWSConfig(data []byte) (configRefs, error) {
 	var refs configRefs
-	lines := strings.Split(string(data), "\n")
-	for i, line := range lines {
-		value := func(m []string) string {
-			v := m[1]
-			for _, l := range lines[i+1:] {
-				if strings.TrimSpace(l) == "" || l == strings.TrimLeft(l, " \t") {
-					break
-				}
-				v += "\n" + l
-			}
-			return strings.TrimSpace(v)
-		}
-		if m := awsEndpointRe.FindStringSubmatch(line); m != nil {
-			if f := strings.Fields(value(m)); len(f) > 0 {
+	iniValues(data, func(key, value string) {
+		switch strings.ToLower(key) {
+		case "endpoint_url":
+			if f := strings.Fields(value); len(f) > 0 {
 				if h, ok := kubeServerHost(f[0]); ok {
 					refs.targets = append(refs.targets, h)
 				}
 			}
-		}
-		if m := awsCredProcRe.FindStringSubmatch(line); m != nil {
-			v := value(m)
-			extractTargets(v, func(t string) {
-				refs.targets = append(refs.targets, t)
-			})
-			if v != "" {
-				refs.commands = append(refs.commands, v)
+		case "credential_process":
+			if value != "" {
+				refs.commands = append(refs.commands, value)
 			}
 		}
-	}
+	})
 	return refs, nil
+}
+
+// iniValues calls fn with each key and value of an INI file as botocore
+// reads one, in one pass: = or : between key and value, and a value
+// continued on the indented lines below its key. An indented line that
+// itself reads as a key, as in a nested section such as s3 =, is also
+// passed on its own.
+func iniValues(data []byte, fn func(key, value string)) {
+	key := ""
+	var value strings.Builder
+	open := false
+	flush := func() {
+		if open {
+			fn(key, strings.TrimSpace(value.String()))
+		}
+		open = false
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		indented := trimmed != "" && line[0] != trimmed[0]
+		if indented {
+			if open {
+				value.WriteString("\n")
+				value.WriteString(line)
+			}
+			if k, v, ok := iniKey(trimmed); ok {
+				fn(k, v)
+			}
+			continue
+		}
+		flush()
+		if k, v, ok := iniKey(trimmed); ok {
+			key, open = k, true
+			value.Reset()
+			value.WriteString(v)
+		}
+	}
+	flush()
+}
+
+// iniKey splits an INI line at its first = or :.
+func iniKey(line string) (key, value string, ok bool) {
+	i := strings.IndexAny(line, "=:")
+	if i <= 0 || line[0] == '[' {
+		return "", "", false
+	}
+	return strings.TrimSpace(line[:i]), strings.TrimSpace(line[i+1:]), true
 }
 
 // configRefs is what a config file points a tool at: the network targets

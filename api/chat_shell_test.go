@@ -1107,13 +1107,12 @@ func TestConfigFileTargetsParsers(t *testing.T) {
 		}
 	})
 
-	t.Run("aws credential_process with IP", func(t *testing.T) {
+	t.Run("aws credential_process", func(t *testing.T) {
 		data := []byte("[profile prod]\ncredential_process = curl http://169.254.170.2/creds\n")
-		targets, _ := awsTargets(data)
-		// The URL and IPv4 regexes both match the IP; shellCommand.targets deduplicates.
-		want := []string{"169.254.170.2", "169.254.170.2"}
-		if !slices.Equal(targets, want) {
-			t.Errorf("got %v, want %v", targets, want)
+		refs, _ := parseAWSConfig(data)
+		want := []string{"curl http://169.254.170.2/creds"}
+		if !slices.Equal(refs.commands, want) {
+			t.Errorf("got %v, want %v", refs.commands, want)
 		}
 	})
 
@@ -1172,13 +1171,31 @@ func TestAWSConfigDelimiters(t *testing.T) {
 		{"[default]\nendpoint_url : http://192.0.2.50:1\n", []string{"192.0.2.50"}},
 		{"[default]\nendpoint_url=http://192.0.2.51:1 ; note\n", []string{"192.0.2.51"}},
 		{"[default]\nendpoint_url =\n  http://192.0.2.52:1\n", []string{"192.0.2.52"}},
-		{"[default]\ncredential_process : curl http://192.0.2.53/c\n", []string{"192.0.2.53", "192.0.2.53"}},
-		{"[default]\ncredential_process =\n  curl http://192.0.2.54/c\n", []string{"192.0.2.54", "192.0.2.54"}},
+		{"[default]\ncredential_process : curl http://192.0.2.53/c\n", []string{"curl http://192.0.2.53/c"}},
+		{"[default]\ncredential_process =\n  curl http://192.0.2.54/c\n", []string{"curl http://192.0.2.54/c"}},
 		{"[services s]\ns3 =\n  endpoint_url = http://192.0.2.55:1\n", []string{"192.0.2.55"}},
 		{"[default]\nENDPOINT_URL = evil.com:9000\n", []string{"evil.com"}},
 	} {
-		if got, _ := awsTargets([]byte(c.cfg)); !slices.Equal(got, c.want) {
+		refs, _ := parseAWSConfig([]byte(c.cfg))
+		if got := append(refs.targets, refs.commands...); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cfg, got, c.want)
+		}
+	}
+}
+
+func TestAWSConfigContinuationIsLinear(t *testing.T) {
+	for _, line := range []string{" a\n", " endpoint_url=a\n"} {
+		var b strings.Builder
+		b.WriteString("[default]\ncredential_process = x\n")
+		for b.Len() < maxConfigFileSize {
+			b.WriteString(line)
+		}
+		start := time.Now()
+		if _, err := parseAWSConfig([]byte(b.String())); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("1 MiB of %q continuation lines took %v", line, d)
 		}
 	}
 }
