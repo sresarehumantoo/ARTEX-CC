@@ -79,7 +79,7 @@ func TestExecFirewallLive(t *testing.T) {
 		}
 	}
 
-	if err := fw.Update(nil); err != nil {
+	if _, err := fw.Update(nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := dial(base+1, "198.51.100.7:80"); got != "refused" {
