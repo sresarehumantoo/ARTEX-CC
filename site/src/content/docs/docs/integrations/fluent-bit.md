@@ -5,16 +5,15 @@ sidebar:
   order: 3
 ---
 
-:::caution[Draft]
-Illustrative configuration against the draft `artex.audit/v1` schema. The audit stream has not shipped. See the [overview](/docs/integrations/).
+:::caution[Preview]
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 ## Tail, parse, send
 
-The `tail` input reads the active stream files, keeps its offsets in a database file and buffers to disk. The parser takes the record time as the event timestamp and keeps the original field.
+The `tail` input reads the active stream files, keeps its offsets in a database file and buffers to disk. The parser takes the record time as the event timestamp and keeps the original field. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `path`.
 
 ```yaml
-# Illustrative: written against the draft artex.audit/v1 schema.
 service:
   flush: 5
   storage.path: /var/lib/fluent-bit/storage
@@ -96,9 +95,17 @@ pipeline:
 
 The custom table and the data collection rule must exist first; see [Microsoft Sentinel](/docs/integrations/microsoft-sentinel/).
 
-## ARTEX's own telemetry
+## ARTEX's own log
 
-Fluent Bit's `prometheus_scrape` input can read ARTEX's `/metrics`, and the `opentelemetry` output forwards it. Server logs on stderr (`ARTEX_LOG_FORMAT=json`) can be read with the `systemd` input or from the container runtime's log files.
+ARTEX's server log is plain text on stderr. Read it with the `systemd` input or from the container runtime's log files if you want it next to the audit log.
+
+## Planned
+
+:::note[Not built yet]
+ARTEX has no metrics endpoint or structured server log today.
+:::
+
+With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), Fluent Bit's `prometheus_scrape` input could read ARTEX's `/metrics` and the `opentelemetry` output forward it. JSON server logs are tracked in [#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398).
 
 ## Validation
 
