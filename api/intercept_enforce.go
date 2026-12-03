@@ -332,10 +332,9 @@ var pipName = regexp.MustCompile(`^pip[0-9.]*$`)
 // pipCustomIndex reports a pip command, or PIP_* variable, that takes
 // packages from somewhere other than PyPI over https: an index or extra
 // index on another host, find-links, a git+ requirement or any other URL
-// it is given. Every word after
-// the first that names pip is read, so pip's own options, a subcommand
-// other than install, or a wrapper such as sudo -u pip before it cannot
-// hide one.
+// it is given. Every word after the first that names pip is read, so pip's
+// own options, a subcommand other than install, or a wrapper such as
+// sudo -u pip before it does not hide one.
 func pipCustomIndex(words []string) bool {
 	for _, w := range words {
 		k, v, _ := strings.Cut(w, "=")
@@ -405,7 +404,7 @@ var npmInstalls = []string{"install", "i", "in", "ins", "inst", "insta", "instal
 // npm_config_registry variable, that names a registry other than
 // npmjs.org. Every word after the first that names one of them is read,
 // whatever the subcommand, so options before it or a wrapper such as
-// sudo -u npm cannot hide a --registry, and one with no value counts.
+// sudo -u npm does not hide a --registry, and one with no value counts.
 func npmCustomRegistry(words []string) bool {
 	if slices.ContainsFunc(words, func(w string) bool {
 		k, v, ok := strings.Cut(w, "=")
