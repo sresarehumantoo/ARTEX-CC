@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -12,6 +13,11 @@ import (
 // inside it only count; when it ends, a record with the count reports any that
 // went unwritten. A key idle for a whole window starts its count again.
 const DedupWindow = time.Hour
+
+// maxAlertKeys bounds the dedup keys and the identities correlation tracks.
+// Past it, an alert with a new key is written without being tracked, so a
+// flood of distinct keys costs records, never memory or lost alerts.
+const maxAlertKeys = 4096
 
 // A Detector inspects every record written to the audit streams, except
 // alerts and heartbeats, and returns the alerts it raises. It runs on the
@@ -31,7 +37,7 @@ func (f DetectorFunc) Detect(rec *Record) []Alert { return f(rec) }
 
 // Correlation raises an alert to at least Severity when its identity has also
 // raised every other signal in Signals within Window before it. Alerts
-// without an identity correlate with each other.
+// without an identity are never correlated.
 type Correlation struct {
 	Name     string
 	Signals  []string
@@ -60,6 +66,7 @@ type detections struct {
 	correlations []Correlation
 
 	mu     sync.Mutex
+	closed bool
 	states map[alertKey]*alertState
 	seen   map[string]map[string]sighting
 }
@@ -74,18 +81,22 @@ func newDetections(opts Options) *detections {
 }
 
 // Alert writes a to stream as an artex.alert record, after correlation and
-// deduplication: a repeat of its (signal, identity or anon, registered
+// deduplication: a repeat of its (signal, identity and its trust, registered
 // domain) key within DedupWindow is counted but not written, unless
 // correlation or the detector raised its severity above the last one written,
-// or a.NoDedup is set.
-// Written records carry artex.alert.count, .first_seen and .last_seen.
+// or a.NoDedup is set. Written records carry artex.alert.count, .first_seen
+// and .last_seen. An alert with a severity other than the five levels is
+// rejected, and after Close every alert returns ErrClosed.
 func (l *Log) Alert(stream Stream, a Alert) error {
+	if a.Severity.rank() < 0 {
+		return fmt.Errorf("audit alert %s: unknown severity %q", a.Rule.Name, a.Severity)
+	}
 	if a.Time.IsZero() {
 		a.Time = l.opts.now()
 	}
-	ev, ok := l.detect.raise(stream, a)
+	ev, ok, err := l.detect.raise(stream, a)
 	if !ok {
-		return nil
+		return err
 	}
 	return l.Emit(stream, ev)
 }
@@ -130,36 +141,63 @@ func fromSubject(a *Alert, rec *Record) {
 	}
 }
 
-func (d *detections) raise(stream Stream, a Alert) (Event, bool) {
+// identityKey separates identities by trust, so a claimed label never
+// merges with a verified identity of the same name.
+func identityKey(a *Alert) string {
+	if a.Identity == "" {
+		return ""
+	}
+	trust, _ := a.Attrs["artex.attribution.identity_trust"].(string)
+	return trust + "\x00" + a.Identity
+}
+
+func (d *detections) raise(stream Stream, a Alert) (Event, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.correlate(&a)
+	if d.closed {
+		return Event{}, false, ErrClosed
+	}
+	id := identityKey(&a)
+	d.correlate(id, &a)
 
-	key := alertKey{a.Rule.Name, a.Identity, a.Domain}
+	key := alertKey{a.Rule.Name, id, a.Domain}
 	st := d.states[key]
 	if st == nil {
-		st = &alertState{first: a.Time}
+		st = &alertState{first: a.Time, last: a.Time}
+		if len(d.states) >= maxAlertKeys {
+			st.count = 1
+			return st.event(a), true, nil
+		}
 		d.states[key] = st
 	}
 	st.count++
 	if a.Time.After(st.last) {
 		st.last = a.Time
 	}
+	if a.Time.Before(st.first) {
+		st.first = a.Time
+	}
 	if !a.NoDedup && !st.written.IsZero() && a.Time.Sub(st.written) < DedupWindow && a.Severity.rank() <= st.writtenSev.rank() {
 		st.pending = &a
 		st.stream = stream
-		return Event{}, false
+		return Event{}, false, nil
 	}
 	st.pending = nil
-	st.written = a.Time
+	if a.Time.After(st.written) {
+		st.written = a.Time
+	}
 	st.writtenSev = a.Severity
-	return st.event(a), true
+	return st.event(a), true, nil
 }
 
 // correlate raises a's severity to the highest correlation it completes and
-// records the sighting of its signal.
-func (d *detections) correlate(a *Alert) {
-	seen := d.seen[a.Identity]
+// records the sighting of its signal. Alerts without an identity, and every
+// alert when no correlation is configured, are not tracked.
+func (d *detections) correlate(id string, a *Alert) {
+	if id == "" || len(d.correlations) == 0 {
+		return
+	}
+	seen := d.seen[id]
 	var best *Correlation
 	var related []string
 	for i := range d.correlations {
@@ -201,8 +239,11 @@ func (d *detections) correlate(a *Alert) {
 		}
 	}
 	if seen == nil {
+		if len(d.seen) >= maxAlertKeys {
+			return
+		}
 		seen = map[string]sighting{}
-		d.seen[a.Identity] = seen
+		d.seen[id] = seen
 	}
 	if prev, ok := seen[a.Rule.Name]; !ok || !a.Time.Before(prev.at) {
 		seen[a.Rule.Name] = sighting{at: a.Time, subject: a.SubjectEventID}
@@ -228,6 +269,9 @@ type pendingAlert struct {
 func (d *detections) flush(now time.Time, all bool) []pendingAlert {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if all {
+		d.closed = true
+	}
 	var out []pendingAlert
 	for k, st := range d.states {
 		if st.pending != nil && (all || now.Sub(st.written) >= DedupWindow) {

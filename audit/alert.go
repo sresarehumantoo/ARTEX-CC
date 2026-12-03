@@ -62,7 +62,8 @@ type Alert struct {
 	// Attrs holds the detector's own fields.
 	Attrs map[string]any
 	// NoDedup writes every occurrence in full, for alerts whose details
-	// matter each time, such as audit.tamper. It is still counted.
+	// matter each time, such as audit.tamper, or that their source already
+	// rate-limits. It is still counted.
 	NoDedup bool
 }
 
