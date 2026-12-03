@@ -1336,6 +1336,7 @@ func (c *shellCommand) configFileTargets() []string {
 			named("AWS_SHARED_CREDENTIALS_FILE", parseAWSConfig)
 			defaultFiles(".aws/config", parseAWSConfig)
 			defaultFiles(".aws/credentials", parseAWSConfig)
+			defaultFiles(".aws/cli/alias", parseAWSAlias)
 		default:
 			return targets
 		}
@@ -1539,6 +1540,22 @@ func iniValues(data []byte, fn func(key, value string)) {
 		}
 	}
 	flush()
+}
+
+// parseAWSAlias reads the aliases of an aws CLI alias file as the command
+// lines they run: one that starts with ! as a shell command line, and any
+// other as the aws command it stands for.
+func parseAWSAlias(data []byte) (configRefs, error) {
+	var refs configRefs
+	iniValues(data, func(_, value string) {
+		switch {
+		case strings.HasPrefix(value, "!"):
+			refs.commands = append(refs.commands, value[1:])
+		case value != "":
+			refs.commands = append(refs.commands, "aws "+value)
+		}
+	})
+	return refs, nil
 }
 
 // iniKey splits an INI line at its first = or :.
