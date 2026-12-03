@@ -2722,3 +2722,38 @@ func TestLongConfigCommandIsLinear(t *testing.T) {
 		}
 	}
 }
+
+func TestKubeconfigFlagIsOnePath(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	if err := os.WriteFile(filepath.Join(root, "c:o"), []byte("clusters:\n- cluster:\n    server: https://colon.evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"kubectl --kubeconfig 'c:o' get pods", "kubectl --kubeconfig=c:o get pods"} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Contains(got, "colon.evil.com") {
+			t.Errorf("%q: got %v, want colon.evil.com among them", cmd, got)
+		}
+	}
+}
+
+func TestConfigWrittenByTheCommandBlocks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	ws := Workspace{Root: root, Cwd: root}
+	for _, cmd := range []string{
+		"base64 -d enc > kc && KUBECONFIG=kc kubectl get pods",
+		"base64 -d enc > kc; kubectl --kubeconfig kc get pods",
+		"mkdir -p .kube && base64 -d enc > .kube/config && kubectl get pods",
+		"base64 -d enc | tee kc >/dev/null; kubectl --kubeconfig kc get pods",
+		"cp /tmp/x kc && kubectl --kubeconfig kc get pods",
+		"base64 -d enc >> ~/.aws/config; aws s3 ls",
+	} {
+		if c := newShellCommand(cmd, ws); c.cfgUnreadable == "" {
+			t.Errorf("%q: not blocked", cmd)
+		}
+	}
+	for _, cmd := range []string{"kubectl --kubeconfig missing.yml get pods", "kubectl get pods > out.txt"} {
+		if c := newShellCommand(cmd, ws); c.cfgUnreadable != "" {
+			t.Errorf("%q: blocked on %s", cmd, c.cfgUnreadable)
+		}
+	}
+}

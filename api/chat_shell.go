@@ -846,7 +846,7 @@ func (s *configScan) segment(seg segment) {
 	s.tools["aws"] = s.tools["aws"] || aws
 	flags := map[string]string{}
 	if kube {
-		flags["--kubeconfig"] = "KUBECONFIG"
+		flags["--kubeconfig"] = "--kubeconfig"
 		flags["--server"] = "server"
 		flags["-s"] = "server"
 		flags["--kube-apiserver"] = "server"
@@ -855,6 +855,7 @@ func (s *configScan) segment(seg segment) {
 		flags["--config"] = "AWS_CONFIG_FILE"
 	}
 	s.chdirs(seg)
+	s.writes(seg)
 	// A -- that is not an option's value ends the tool's own options, so
 	// the flags of a command it runs, such as kubectl exec's, are not its.
 	// A tool named after it starts reading them again.
@@ -900,6 +901,54 @@ func (s *configScan) segment(seg segment) {
 			}
 		}
 	}
+}
+
+var writeRedirect = regexp.MustCompile(`^(?:[0-9]*|&)(?:>>?|>\|)`)
+
+// writes gathers the files seg plainly writes, as write values: the target
+// of a > or >> redirection, the files tee writes, the last operand of cp,
+// mv, install or ln, and dd's of=.
+func (s *configScan) writes(seg segment) {
+	tee := false
+	for i, w := range seg.raw {
+		if m := writeRedirect.FindString(w); m != "" && !strings.HasPrefix(w[len(m):], "&") {
+			if m != w {
+				s.add(configValue{"write", w[len(m):], ""})
+			} else if i+1 < len(seg.raw) {
+				s.add(configValue{"write", seg.raw[i+1], ""})
+			}
+			continue
+		}
+		plain, _ := wordValues(w, nil, nil)
+		switch base := filepath.Base(plain[0]); {
+		case base == "tee":
+			tee = true
+		case base == "cp" || base == "mv" || base == "install" || base == "ln":
+			if last := seg.raw[len(seg.raw)-1]; last != w && !strings.HasPrefix(last, "-") {
+				s.add(configValue{"write", last, ""})
+			}
+		case strings.HasPrefix(plain[0], "of="):
+			s.add(configValue{"write", w, "of="})
+		case tee && !strings.HasPrefix(plain[0], "-"):
+			s.add(configValue{"write", w, ""})
+		}
+	}
+}
+
+// written is the set of paths the write values name, each relative one
+// below each of dirs.
+func (s *configScan) written(homes, dirs []string) map[string]bool {
+	out := map[string]bool{}
+	for _, v := range s.values {
+		if v.name != "write" {
+			continue
+		}
+		paths, _ := v.expand(homes, dirs, nil)
+		for _, p := range paths {
+			out[filepath.Clean(p)] = true
+		}
+	}
+	return out
 }
 
 // chdirs gathers the directories env -C or --chdir, or sudo -D or --chdir,
@@ -1278,8 +1327,16 @@ func (c *shellCommand) configFileTargets() []string {
 		}
 	}
 	var homes []string
+	var written map[string]bool
 	read := func(path string, parse func([]byte) (configRefs, error)) {
-		if seen[path] || !exists(path) {
+		if seen[path] {
+			return
+		}
+		if !exists(path) {
+			// The command may write it before the tool reads it.
+			if written[filepath.Clean(path)] {
+				block(path)
+			}
 			return
 		}
 		seen[path] = true
@@ -1306,7 +1363,7 @@ func (c *shellCommand) configFileTargets() []string {
 				continue
 			}
 			var vars func(string) ([]string, bool)
-			if name != "KUBECONFIG" {
+			if strings.HasPrefix(name, "AWS_") {
 				vars = func(n string) ([]string, bool) { return s.varValues(n, homes, dirs) }
 			}
 			paths, ok := v.expand(homes, dirs, vars)
@@ -1345,11 +1402,13 @@ func (c *shellCommand) configFileTargets() []string {
 		scanned = len(texts)
 		dirs = s.dirs(start, c.defaultHomes(), block)
 		homes = s.homes(c.defaultHomes(), dirs, block)
+		written = s.written(homes, dirs)
 		switch {
 		case s.tools["kube"] && !done["kube"]:
 			done["kube"] = true
 			targets = append(targets, s.servers(homes, dirs, block)...)
 			named("KUBECONFIG", parseKubeconfig)
+			named("--kubeconfig", parseKubeconfig)
 			defaultFiles(".kube/config", parseKubeconfig)
 		case s.tools["aws"] && !done["aws"]:
 			done["aws"] = true
