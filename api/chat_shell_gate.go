@@ -90,8 +90,8 @@ func shellSegments(cmd string) [][]string {
 }
 
 // shellPipeline splits cmd into its simple commands. It understands quotes,
-// $'...' escapes, backslashes, unquoted brace expansion and the separators
-// ; & | ( ) and newlines, which is enough to find each command's name and
+// $'...' escapes, backslashes, comments, unquoted brace expansion and the
+// separators ; & | ( ) and newlines, which is enough to find each command's name and
 // arguments and what a pipe feeds it; it expands nothing else. A $( or `
 // command substitution, or a <( or >( process substitution, is a segment
 // of its own, and the command it sits in goes on after it.
@@ -248,6 +248,10 @@ func shellPipeline(cmd string) []segment {
 			}
 		case c == ' ' || c == '\t':
 			endWord()
+		case c == '#' && !inWord:
+			for i+1 < len(cmd) && cmd[i+1] != '\n' {
+				i++
+			}
 		case c == '|':
 			pending := inWord || len(words) > 0
 			endSeg()

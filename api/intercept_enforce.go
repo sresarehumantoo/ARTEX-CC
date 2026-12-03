@@ -57,20 +57,33 @@ type riskSignal struct {
 }
 
 // inWords applies f to the words of each simple command in cmd, quotes
-// removed. The word reader drops what a substitution makes of a word,
-// expands nothing else and reads neither comments nor here-documents, so a
-// quote inside one can join the lines after it into a word. Where cmd holds
-// any of these, or its braces were too many to expand, the words may not be
-// what runs: then mentioned decides instead, from the text as written, so
-// such syntax can add the signal but never hide it.
-func inWords(f func([]string) bool, mentioned func(string) bool) func(string) bool {
+// removed and redirections skipped. The word reader expands no parameter,
+// substitution or glob, so where the command tool finds in a segment is
+// followed by a word holding a $ expansion or an option holding a glob, or
+// the segment holds a substitution or more braces than it expands, its
+// arguments are unknown and count as a match. The reader takes a here-doc's
+// lines for commands, so a quote in one can join the lines after it into a
+// word; where cmd holds one, mentioned decides from the text as written.
+func inWords(f func([]string) bool, tool func([]string) int, mentioned func(string) bool) func(string) bool {
 	return func(cmd string) bool {
-		segs := shellPipeline(cmd)
-		if (unreadShell.MatchString(cmd) || slices.ContainsFunc(segs, func(seg segment) bool { return seg.limited })) && mentioned(cmd) {
+		if hereDoc.MatchString(cmd) && mentioned(cmd) {
 			return true
 		}
-		return slices.ContainsFunc(segs, func(seg segment) bool { return f(dropRedirects(seg.words)) })
+		return slices.ContainsFunc(shellPipeline(cmd), func(seg segment) bool {
+			words := dropRedirects(seg.words)
+			if f(words) {
+				return true
+			}
+			i := tool(words)
+			return i >= 0 && (seg.subst || seg.limited || slices.ContainsFunc(words[i+1:], unknownWord))
+		})
 	}
+}
+
+var hereDoc = regexp.MustCompile(`<<($|[^<])`)
+
+func unknownWord(w string) bool {
+	return strings.Contains(w, "$") || strings.HasPrefix(w, "-") && strings.ContainsAny(w, "*?[")
 }
 
 // dropRedirects is words without their redirections and the files these
@@ -89,13 +102,46 @@ func dropRedirects(words []string) []string {
 	return out
 }
 
-var unreadShell = regexp.MustCompile("`|[$<>]\\(|\\$\\{|#|<<")
-
 // mentions reports whether cmd matches every one of res.
 func mentions(res ...*regexp.Regexp) func(string) bool {
 	return func(cmd string) bool {
 		return !slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return !re.MatchString(cmd) })
 	}
+}
+
+// named is the index of the first word that names one of tools, -1 for none.
+func named(tools ...string) func([]string) int {
+	return func(words []string) int {
+		return slices.IndexFunc(words, func(w string) bool { return slices.Contains(tools, filepath.Base(w)) })
+	}
+}
+
+// pipTool is the index of the first word that names pip or assigns one of
+// its index variables, -1 for none.
+func pipTool(words []string) int {
+	return slices.IndexFunc(words, func(w string) bool {
+		k, _, ok := strings.Cut(w, "=")
+		return pipName.MatchString(filepath.Base(w)) || ok && (k == "PIP_INDEX_URL" || k == "PIP_EXTRA_INDEX_URL" || k == "PIP_FIND_LINKS")
+	})
+}
+
+// npmTool is the index of the first word that names npm, yarn or pnpm or
+// assigns npm_config_registry, -1 for none.
+func npmTool(words []string) int {
+	return slices.IndexFunc(words, func(w string) bool {
+		k, _, ok := strings.Cut(w, "=")
+		return named("npm", "yarn", "pnpm")([]string{w}) == 0 || ok && strings.EqualFold(k, "npm_config_registry")
+	})
+}
+
+// cloneTool is the index of the first git in a command that also says
+// clone, -1 for none.
+func cloneTool(words []string) int {
+	g := named("git")(words)
+	if g < 0 || !slices.Contains(words[g+1:], "clone") {
+		return -1
+	}
+	return g
 }
 
 // shellRiskBase is the score of a command that matches no signal. A
@@ -146,17 +192,17 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
 	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
-	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry,
+	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry, npmTool,
 		mentions(regexp.MustCompile(`\b(npm|yarn|pnpm)\b`), regexp.MustCompile(`(?i)registry`)))},
 	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
-	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone,
+	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
 		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\bclone\b`)))},
 	{"git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
 		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?=`), nil, nil},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
-	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex,
+	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
 		mentions(regexp.MustCompile(`\bpip`), regexp.MustCompile(`(?i)index|find|PIP_|git\+|://|\s-[a-zA-Z]*[if]`)))},
 	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
