@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -66,9 +67,12 @@ func EgressUnavailable(drop, proxy bool) string {
 // Each serve gets a chain of its own, ARTEX-EXEC- and a random suffix, so
 // serves sharing a network namespace never remove each other's rules. The
 // jump's comment names the owner's pid and pid namespace, which is how a
-// later Install tells a chain left by a crashed serve from a live one.
+// later Install tells a chain left by a crashed serve from a live one, and
+// a digest of what the chain's rules are built from, which is how it tells
+// a live chain that already confines its uids the same way.
 type ExecFirewall struct {
 	chain, pidNS   string
+	policy         string
 	pid            int
 	uidFrom, uidTo int
 	nameservers    []netip.Addr
@@ -81,12 +85,18 @@ type ExecFirewall struct {
 	applied        string
 }
 
-func NewExecFirewall(baseUID int, nameservers []netip.Addr, proxies []netip.AddrPort) *ExecFirewall {
+// NewExecFirewall builds the firewall for the executor uids from baseUID.
+// source names where the allowed prefixes come from, such as the mode and
+// the engagement whose scope they follow; serves with the same source,
+// nameservers and proxies install the same rules.
+func NewExecFirewall(baseUID int, nameservers []netip.Addr, proxies []netip.AddrPort, source string) *ExecFirewall {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%v\n%v", source, nameservers, proxies))
 	return &ExecFirewall{
 		chain:       egressChain + "-" + hex.EncodeToString(suffix),
 		pidNS:       pidNamespace(),
+		policy:      hex.EncodeToString(sum[:6]),
 		pid:         os.Getpid(),
 		uidFrom:     baseUID,
 		uidTo:       baseUID + execIDRange - 1,
@@ -108,19 +118,32 @@ var egressFamilies = []egressFamily{{false, "iptables"}, {true, "ip6tables"}}
 
 // Install first removes the chains of serves that are gone, then loads its
 // own chain with allow and hooks it into OUTPUT in one iptables-restore per
-// family, for IPv4 and IPv6. Where ip6tables fails and the host has no IPv6
+// family, for IPv4 and IPv6: first, or behind a live serve's chain that
+// already applies the same rules to its uids (see placement). Where ip6tables fails and the host has no IPv6
 // beyond loopback, it restricts IPv4 only; otherwise a failure removes what
 // it installed.
 func (f *ExecFirewall) Install(allow []netip.Prefix) error {
-	for _, fam := range egressFamilies {
-		f.removeStale(fam)
-	}
 	f.families = nil
 	var all string
+	logged := false
 	for _, fam := range egressFamilies {
+		pos, behind := f.prepare(fam)
+		if behind != nil && !logged {
+			logged = true
+			slog.Info("a live serve's executor egress chain already confines these uids with the same rules; this serve's chain goes behind it and applies once it is removed", "chain", behind.name, "pid", behind.pid, "uids", f.UIDRange())
+		}
 		rules := egressRules(fam.v6, f.chain, f.nameservers, f.proxies, allow)
-		hooked := strings.TrimSuffix(rules, "COMMIT\n") + "-I OUTPUT 1 " + strings.Join(f.jumpArgs(), " ") + "\nCOMMIT\n"
-		if _, err := f.run(hooked, fam.iptables+"-restore", "--noflush"); err != nil {
+		hook := func(pos int) error {
+			hooked := strings.TrimSuffix(rules, "COMMIT\n") + "-I OUTPUT " + strconv.Itoa(pos) + " " + strings.Join(f.jumpArgs(), " ") + "\nCOMMIT\n"
+			_, err := f.run(hooked, fam.iptables+"-restore", "--noflush")
+			return err
+		}
+		err := hook(pos)
+		if err != nil && pos > 1 {
+			// OUTPUT may have lost rules since it was listed.
+			err = hook(1)
+		}
+		if err != nil {
 			if fam.v6 {
 				if !f.ipv6InUse() {
 					f.warn("ip6tables is unusable and the host has no IPv6 beyond loopback; executors' egress is restricted for IPv4 only", "err", err)
@@ -171,22 +194,23 @@ func (f *ExecFirewall) Remove() {
 	f.applied = ""
 }
 
-// removeStale deletes, for one family, the egress chains and jumps whose
-// owner is gone: those without an owner, from before chains were per
-// serve or left without a jump, and those whose owner shares this pid
-// namespace and no longer runs. A live chain whose uids overlap this one's
-// is reported, once for both families, since the most recently installed
-// jump decides for both.
-func (f *ExecFirewall) removeStale(fam egressFamily) {
+// prepare deletes, for one family, the egress chains and jumps whose owner
+// is gone: those without an owner, from before chains were per serve or
+// left without a jump, and those whose owner shares this pid namespace and
+// no longer runs. It returns the OUTPUT position for this chain's jump and
+// the chain it goes behind, if any. A live chain whose uids overlap this
+// one's and that is not equivalent is reported, once for both families,
+// since the most recently installed jump decides for both.
+func (f *ExecFirewall) prepare(fam egressFamily) (int, *egressChainInfo) {
 	listing, err := f.run("", fam.iptables, "-S")
 	if err != nil {
-		return
+		return 1, nil
 	}
+	var kept []egressChainInfo
+	var gone []int
 	for _, c := range parseEgressChains(listing) {
-		if c.pid != 0 && (c.pidNS == "" || c.pidNS != f.pidNS || f.alive(c.pid)) {
-			if !fam.v6 && c.uidFrom <= f.uidTo && f.uidFrom <= c.uidTo {
-				f.warn("another serve's executor egress chain covers some of the same uids; the most recently started serve's rules apply to them, so give each serve its own ARTEX_EXEC_UID range", "chain", c.name, "pid", c.pid)
-			}
+		if f.live(c) {
+			kept = append(kept, c)
 			continue
 		}
 		var b strings.Builder
@@ -197,10 +221,74 @@ func (f *ExecFirewall) removeStale(fam egressFamily) {
 		fmt.Fprintf(&b, "-F %s\n-X %s\nCOMMIT\n", c.name, c.name)
 		if _, err := f.run(b.String(), fam.iptables+"-restore", "--noflush"); err != nil {
 			f.warn("removing a stale executor egress chain failed", "chain", c.name, "err", err)
+			kept = append(kept, c)
 			continue
 		}
+		gone = append(gone, c.jumpPos...)
 		slog.Info("removed a stale executor egress chain", "chain", c.name, "family", fam.iptables)
 	}
+	for k := range kept {
+		for i, p := range kept[k].jumpPos {
+			for _, g := range gone {
+				if g < p {
+					kept[k].jumpPos[i]--
+				}
+			}
+		}
+	}
+	if !fam.v6 {
+		for _, c := range kept {
+			if f.live(c) && f.overlaps(c) && !f.equivalent(c) {
+				f.warn("another serve's executor egress chain covers some of the same uids; the most recently started serve's rules apply to them, so give each serve its own ARTEX_EXEC_UID range", "chain", c.name, "pid", c.pid)
+			}
+		}
+	}
+	return f.placement(kept)
+}
+
+// placement decides where in OUTPUT this chain's jump goes among the
+// chains left once stale ones are removed. When the first jump to cover
+// any of its uids is an equivalent chain's, it goes right behind it: that
+// chain already confines these uids with the same rules, this one takes
+// over the moment that jump is removed, so the uids are never left
+// unconfined, and a jump this serve leaves behind when it dies uncleanly
+// decides nothing while the other serve runs. Otherwise it goes first, so
+// its own rules apply.
+func (f *ExecFirewall) placement(chains []egressChainInfo) (int, *egressChainInfo) {
+	first, pos := -1, 0
+	for i, c := range chains {
+		if !f.overlaps(c) {
+			continue
+		}
+		for _, p := range c.jumpPos {
+			if first < 0 || p < pos {
+				first, pos = i, p
+			}
+		}
+	}
+	if first < 0 || !f.equivalent(chains[first]) {
+		return 1, nil
+	}
+	return pos + 1, &chains[first]
+}
+
+// live reports whether c may belong to a running serve: it names an owner
+// that is in another pid namespace, where it cannot be checked, or that
+// runs in this one.
+func (f *ExecFirewall) live(c egressChainInfo) bool {
+	return c.pid != 0 && (c.pidNS == "" || c.pidNS != f.pidNS || f.alive(c.pid))
+}
+
+func (f *ExecFirewall) overlaps(c egressChainInfo) bool {
+	return len(c.jumps) > 0 && c.uidFrom <= f.uidTo && f.uidFrom <= c.uidTo
+}
+
+// equivalent reports whether c belongs to another running serve in this
+// pid namespace that applies the same rules to every uid this firewall
+// covers.
+func (f *ExecFirewall) equivalent(c egressChainInfo) bool {
+	return c.pid != 0 && c.pid != f.pid && c.pidNS != "" && c.pidNS == f.pidNS && f.alive(c.pid) &&
+		c.policy != "" && c.policy == f.policy && c.uidFrom <= f.uidFrom && f.uidTo <= c.uidTo
 }
 
 func (f *ExecFirewall) jumpArgs() []string {
@@ -208,7 +296,7 @@ func (f *ExecFirewall) jumpArgs() []string {
 }
 
 func (f *ExecFirewall) owner() string {
-	return "artex-cc:pid=" + strconv.Itoa(f.pid) + ":pidns=" + f.pidNS
+	return "artex-cc:pid=" + strconv.Itoa(f.pid) + ":pidns=" + f.pidNS + ":policy=" + f.policy
 }
 
 // UIDRange is the uids the firewall applies to, as iptables writes it.
@@ -225,13 +313,15 @@ func (f *ExecFirewall) IPv4Only() bool { return len(f.families) == 1 }
 type egressChainInfo struct {
 	name           string
 	jumps          []string
+	jumpPos        []int
 	pid            int
-	pidNS          string
+	pidNS, policy  string
 	uidFrom, uidTo int
 }
 
 // parseEgressChains finds the egress chains in iptables -S output, with
-// the OUTPUT rules that jump to each and the owner and uids those name.
+// the OUTPUT rules that jump to each, their positions in OUTPUT counting
+// from 1, and the owner, policy and uids those name.
 func parseEgressChains(listing string) []egressChainInfo {
 	var out []egressChainInfo
 	byName := map[string]int{}
@@ -248,6 +338,7 @@ func parseEgressChains(listing string) []egressChainInfo {
 		suffix, ok := strings.CutPrefix(name, egressChain+"-")
 		return name == egressChain || ok && len(suffix) == 8 && strings.Trim(suffix, "0123456789abcdef") == ""
 	}
+	pos := 0
 	for line := range strings.SplitSeq(listing, "\n") {
 		line = strings.TrimSpace(line)
 		f := strings.Fields(line)
@@ -258,6 +349,7 @@ func parseEgressChains(listing string) []egressChainInfo {
 		if len(f) < 2 || f[0] != "-A" || f[1] != "OUTPUT" {
 			continue
 		}
+		pos++
 		vals := map[string]string{}
 		for i := 2; i+1 < len(f); i++ {
 			vals[f[i]] = strings.Trim(f[i+1], `"`)
@@ -268,6 +360,7 @@ func parseEgressChains(listing string) []egressChainInfo {
 		}
 		c := get(target)
 		c.jumps = append(c.jumps, line)
+		c.jumpPos = append(c.jumpPos, pos)
 		for kv := range strings.SplitSeq(strings.TrimPrefix(vals["--comment"], "artex-cc:"), ":") {
 			k, v, _ := strings.Cut(kv, "=")
 			switch k {
@@ -275,6 +368,8 @@ func parseEgressChains(listing string) []egressChainInfo {
 				c.pid, _ = strconv.Atoi(v)
 			case "pidns":
 				c.pidNS = v
+			case "policy":
+				c.policy = v
 			}
 		}
 		from, to, ok := strings.Cut(vals["--uid-owner"], "-")

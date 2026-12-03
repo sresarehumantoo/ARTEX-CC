@@ -380,8 +380,8 @@ type fakeFirewall struct {
 }
 
 func newFakeFirewall() *fakeFirewall {
-	ff := &fakeFirewall{ExecFirewall: NewExecFirewall(10001, nil, nil), failing: map[string]bool{}, listing: map[string]string{}, live: map[int]bool{}}
-	ff.chain, ff.pid, ff.pidNS = "ARTEX-EXEC-0a1b2c3d", 100, "4026531836"
+	ff := &fakeFirewall{ExecFirewall: NewExecFirewall(10001, nil, nil, ""), failing: map[string]bool{}, listing: map[string]string{}, live: map[int]bool{}}
+	ff.chain, ff.pid, ff.pidNS, ff.policy = "ARTEX-EXEC-0a1b2c3d", 100, "4026531836", "5c09e1a2b3c4"
 	ff.run = func(stdin string, args ...string) (string, error) {
 		c := strings.Join(args, " ")
 		if stdin != "" {
@@ -414,7 +414,7 @@ func (ff *fakeFirewall) restores(cmd string) []string {
 
 func TestExecFirewall(t *testing.T) {
 	ff := newFakeFirewall()
-	jump := "-m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=100:pidns=4026531836 -j ARTEX-EXEC-0a1b2c3d"
+	jump := "-m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=100:pidns=4026531836:policy=5c09e1a2b3c4 -j ARTEX-EXEC-0a1b2c3d"
 	if err := ff.Install(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -534,22 +534,136 @@ func TestExecFirewallRemovesStaleChains(t *testing.T) {
 	}
 }
 
+func TestExecFirewallGoesBehindAnEquivalentChain(t *testing.T) {
+	ff := newFakeFirewall()
+	ff.live[200] = true
+	ff.listing["iptables"] = `-P OUTPUT ACCEPT
+-N ARTEX-EXEC-dead0001
+-N ARTEX-EXEC-a11e0002
+-N DOCKER
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=300:pidns=4026531836:policy=5c09e1a2b3c4" -j ARTEX-EXEC-dead0001
+-A OUTPUT -j DOCKER
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=200:pidns=4026531836:policy=5c09e1a2b3c4" -j ARTEX-EXEC-a11e0002
+-A OUTPUT -d 192.0.2.1/32 -j ACCEPT
+`
+	ff.listing["ip6tables"] = `-P OUTPUT ACCEPT
+-N ARTEX-EXEC-a11e0002
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment "artex-cc:pid=200:pidns=4026531836:policy=5c09e1a2b3c4" -j ARTEX-EXEC-a11e0002
+`
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	for cmd, pos := range map[string]string{"iptables-restore": "3", "ip6tables-restore": "2"} {
+		got := ff.restores(cmd)
+		if len(got) == 0 || !strings.Contains(got[len(got)-1], " | -I OUTPUT "+pos+" -m owner --uid-owner 10001-60000 ") {
+			t.Errorf("%s did not hook the chain at %s, right behind the live equivalent chain:\n%s", cmd, pos, strings.Join(got, "\n"))
+		}
+	}
+	if len(ff.warnings) != 0 {
+		t.Errorf("warnings %q", ff.warnings)
+	}
+}
+
+func TestExecFirewallGoesFirstUnlessTheFrontChainIsEquivalent(t *testing.T) {
+	const self = "-m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=200:pidns=4026531836:policy=5c09e1a2b3c4\" -j ARTEX-EXEC-a11e0002"
+	for name, tc := range map[string]struct {
+		listing string
+		warns   int
+	}{
+		"different policy": {listing: "-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=200:pidns=4026531836:policy=aaaaaaaaaaaa\" -j ARTEX-EXEC-a11e0002\n", warns: 1},
+		"older serve":      {listing: "-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=200:pidns=4026531836\" -j ARTEX-EXEC-a11e0002\n", warns: 1},
+		"other pid ns":     {listing: "-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=200:pidns=99:policy=5c09e1a2b3c4\" -j ARTEX-EXEC-a11e0002\n", warns: 1},
+		"narrower uids":    {listing: "-A OUTPUT -m owner --uid-owner 10001-20000 -m comment --comment \"artex-cc:pid=200:pidns=4026531836:policy=5c09e1a2b3c4\" -j ARTEX-EXEC-a11e0002\n", warns: 1},
+		"own pid":          {listing: "-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=100:pidns=4026531836:policy=5c09e1a2b3c4\" -j ARTEX-EXEC-a11e0002\n", warns: 1},
+		"other chain ahead": {listing: "-A OUTPUT -m owner --uid-owner 50000-50010 -m comment --comment \"artex-cc:pid=201:pidns=4026531836:policy=aaaaaaaaaaaa\" -j ARTEX-EXEC-a11e0003\n" +
+			"-A OUTPUT " + self + "\n", warns: 1},
+		"stale chain ahead": {listing: "-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=300:pidns=4026531836:policy=5c09e1a2b3c4\" -j ARTEX-EXEC-dead0001\n" +
+			"-A OUTPUT " + self + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ff := newFakeFirewall()
+			ff.live[100], ff.live[200], ff.live[201] = true, true, true
+			ff.listing["iptables"] = tc.listing
+			if strings.Contains(tc.listing, "dead0001") {
+				orig := ff.run
+				ff.run = func(stdin string, args ...string) (string, error) {
+					if strings.Contains(stdin, "-X ARTEX-EXEC-dead0001") {
+						return "", errors.New("busy")
+					}
+					return orig(stdin, args...)
+				}
+				tc.warns = 1
+			}
+			if err := ff.Install(nil); err != nil {
+				t.Fatal(err)
+			}
+			got := ff.restores("iptables-restore")
+			if len(got) == 0 || !strings.Contains(got[len(got)-1], " | -I OUTPUT 1 -m owner --uid-owner 10001-60000 ") {
+				t.Errorf("not hooked first:\n%s", strings.Join(ff.calls, "\n"))
+			}
+			if len(ff.warnings) != tc.warns {
+				t.Errorf("warnings %q, want %d", ff.warnings, tc.warns)
+			}
+		})
+	}
+}
+
+func TestExecFirewallHooksFirstWhenOutputChanged(t *testing.T) {
+	ff := newFakeFirewall()
+	ff.live[200] = true
+	ff.listing["iptables"] = "-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment \"artex-cc:pid=200:pidns=4026531836:policy=5c09e1a2b3c4\" -j ARTEX-EXEC-a11e0002\n"
+	orig := ff.run
+	ff.run = func(stdin string, args ...string) (string, error) {
+		if strings.Contains(stdin, "-I OUTPUT 2 ") {
+			return "", errors.New("index of insertion too big")
+		}
+		return orig(stdin, args...)
+	}
+	if err := ff.Install(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ff.restores("iptables-restore"); len(got) != 1 || !strings.Contains(got[0], " | -I OUTPUT 1 ") {
+		t.Errorf("after a failed insertion behind the other chain:\n%s", strings.Join(ff.calls, "\n"))
+	}
+}
+
+func TestExecFirewallPolicy(t *testing.T) {
+	ns := []netip.Addr{netip.MustParseAddr("192.0.2.53")}
+	a := NewExecFirewall(10001, ns, nil, "scope pin=true db task=1")
+	if b := NewExecFirewall(10001, ns, nil, "scope pin=true db task=1"); a.policy != b.policy || a.chain == b.chain {
+		t.Errorf("same source: policies %q and %q, chains %q and %q", a.policy, b.policy, a.chain, b.chain)
+	}
+	for _, other := range []*ExecFirewall{
+		NewExecFirewall(10001, ns, nil, "scope pin=true db task=2"),
+		NewExecFirewall(10001, ns, nil, "proxy"),
+		NewExecFirewall(10001, nil, nil, "scope pin=true db task=1"),
+		NewExecFirewall(10001, ns, []netip.AddrPort{netip.MustParseAddrPort("192.0.2.80:8788")}, "scope pin=true db task=1"),
+	} {
+		if other.policy == a.policy {
+			t.Errorf("a different firewall shares policy %q", a.policy)
+		}
+	}
+	if len(a.policy) != 12 || strings.Trim(a.policy, "0123456789abcdef") != "" {
+		t.Errorf("policy %q", a.policy)
+	}
+}
+
 func TestParseEgressChains(t *testing.T) {
 	got := parseEgressChains(`-N ARTEX-EXEC-0000000a
 -N ARTEX-EXECUTOR
 -N ARTEX-EXEC-custom
 -N ARTEX-EXEC-0000000A
 -A OUTPUT -m comment --comment "artex-cc:pid=9" -j ARTEX-EXEC-custom
--A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=7:pidns=12 -j ARTEX-EXEC-0000000a
+-A OUTPUT -m owner --uid-owner 10001-60000 -m comment --comment artex-cc:pid=7:pidns=12:policy=0123456789ab -j ARTEX-EXEC-0000000a
 -A OUTPUT -m owner --uid-owner 5 -m comment --comment "artex-cc:pid=8:pidns=12" -j ARTEX-EXEC-0000000b
 `)
 	if len(got) != 2 {
 		t.Fatalf("got %+v", got)
 	}
-	if a := got[0]; a.name != "ARTEX-EXEC-0000000a" || a.pid != 7 || a.pidNS != "12" || a.uidFrom != 10001 || a.uidTo != 60000 || len(a.jumps) != 1 {
+	if a := got[0]; a.name != "ARTEX-EXEC-0000000a" || a.pid != 7 || a.pidNS != "12" || a.policy != "0123456789ab" || a.uidFrom != 10001 || a.uidTo != 60000 || !slices.Equal(a.jumpPos, []int{2}) {
 		t.Errorf("a: %+v", a)
 	}
-	if b := got[1]; b.name != "ARTEX-EXEC-0000000b" || b.pid != 8 || b.uidFrom != 5 || b.uidTo != 5 {
+	if b := got[1]; b.name != "ARTEX-EXEC-0000000b" || b.pid != 8 || b.policy != "" || b.uidFrom != 5 || b.uidTo != 5 || !slices.Equal(b.jumpPos, []int{3}) {
 		t.Errorf("b: %+v", b)
 	}
 }

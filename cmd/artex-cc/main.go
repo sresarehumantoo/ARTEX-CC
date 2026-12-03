@@ -766,7 +766,7 @@ func cmdServe(args []string) {
 	}
 	removeEgress, err := setupExecEgress(ctx, execCfg, proxyListen, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
-	}, auditLog)
+	}, store.RedactDSN(dsn)+" task="+strconv.FormatInt(engCfg.TaskID, 10), auditLog)
 	if err != nil {
 		slog.Error("restricting executors' egress failed; to run them unrestricted, set ARTEX_EXEC_EGRESS=off in the environment (for Docker Compose, in .env next to docker-compose.yml)", "err", err)
 		os.Exit(1)
@@ -1340,14 +1340,16 @@ var canLimitExecCaps = tools.CanLimitExecCaps
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
 // is none. proxyListen is where the recording proxy listens, empty when it
-// is off. Where the restriction was asked for but cannot apply, it fails
-// rather than let executors out unrestricted. Without CAP_SETPCAP the
+// is off. scopeSource names the database and engagement scope reads, so a
+// serve can tell another serve's chain built from the same scope. Where the
+// restriction was asked for but cannot apply, it fails rather than let
+// executors out unrestricted. Without CAP_SETPCAP the
 // executors keep the server's capability bounding set, which would let a
 // setuid or file-capability program hand one of them CAP_NET_ADMIN and
 // undo the restriction, so that fails too; with the mode off it is only
 // warned about, since executors ran with the full bounding set before it
 // was limited.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter) (func(), error) {
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen string, scope func(context.Context) ([]tools.ScopeRule, error), scopeSource string, auditor tools.AuditEmitter) (func(), error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -1377,7 +1379,11 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, proxyListen strin
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
-	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)
+	source := mode
+	if mode == api.EgressScope {
+		source += " pin=" + strconv.FormatBool(pin) + " " + scopeSource
+	}
+	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies, source)
 	pins := api.NewScopeEgress(pin, api.EgressMoveAlert(auditor))
 	scopeEgress := func() ([]netip.Prefix, error) {
 		rules, err := scope(ctx)

@@ -28,7 +28,7 @@ func TestSetupExecEgressRefusesWhatItCannotConfine(t *testing.T) {
 		t.Run(tc.mode+"/"+tc.pin, func(t *testing.T) {
 			t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
 			t.Setenv("ARTEX_EXEC_EGRESS_PIN", tc.pin)
-			remove, err := setupExecEgress(context.Background(), tc.ec, tc.proxy, noScope, nil)
+			remove, err := setupExecEgress(context.Background(), tc.ec, tc.proxy, noScope, "", nil)
 			if remove != nil {
 				t.Fatal("expected no firewall")
 			}
@@ -53,12 +53,12 @@ func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
 	t.Cleanup(func() { canLimitExecCaps = orig })
 
 	t.Setenv("ARTEX_EXEC_EGRESS", "off")
-	if remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil); remove != nil || err != nil {
+	if remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, "", nil); remove != nil || err != nil {
 		t.Fatalf("mode off without CAP_SETPCAP: %v", err)
 	}
 	for _, mode := range []string{"proxy", "scope"} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)
-		remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, nil)
+		remove, err := setupExecEgress(context.Background(), dropped, "127.0.0.1:8788", noScope, "", nil)
 		if remove != nil || err == nil || !strings.Contains(err.Error(), "CAP_SETPCAP") {
 			t.Errorf("%s without CAP_SETPCAP: err = %v", mode, err)
 		}
