@@ -15,6 +15,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The `env` block `artex-cc init` prints no longer lists the Anthropic hosts in `NO_PROXY`, so a CLI Claude Code session's own API traffic goes through the recording proxy into the Anthropic stream. Add them back to keep it off the proxy.
 - The audit log has a published schema (#358): `audit/schema/v1.json`, a JSON Schema (draft 2020-12) of the record envelope and every event emitted today, and golden fixtures in `audit/testdata/` that CI regenerates through the real emitters, validates against the schema and compares, so an undeclared or changed field fails the build. The new [Audit schema](https://artex-cc.com/docs/audit-schema/) page documents the fields by event, gap detection with `artex.seq` per `service.instance.id`, and the compatibility policy for `artex.schema_version`.
 
+### Fixed
+- A second `serve` that confines the same executor uids with the same rules as a live one in its pid namespace, such as the `--stdio` session the Docker stdio config starts inside the container, no longer puts its egress chain in front of the main `serve`'s (#541). It hooks its chain in right behind it and logs that it did, instead of warning about overlapping uids, so the main chain keeps deciding, the stdio session's `capture_command_output` is restricted by it, and the second chain takes over at once if the main one is removed. A jump left by a stdio session that dies uncleanly no longer freezes the main `serve`'s in-scope allow list. Chains now carry a digest of the mode, pinning, database, engagement, resolvers and proxy addresses in their jump comment (`policy=`); a chain from an older version, or one built from different settings, is treated as before. The Docker stdio config drops `--pg`, taking the database from the container's `ARTEX_PG` like the main process.
+
 ## [0.12.0] - 2026-12-02
 
 ### Added

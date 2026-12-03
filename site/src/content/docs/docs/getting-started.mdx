@@ -170,7 +170,6 @@ Or use the stdio transport through Docker:
       "args": [
         "compose", "exec", "-T", "artex",
         "/app/artex-cc", "serve", "--stdio",
-        "--pg", "postgres://ccartex:ccartex@postgres:5432/ccartex?sslmode=disable",
         "--data", "/app/data", "--proxy", "127.0.0.1:0"
       ]
     }
@@ -178,7 +177,7 @@ Or use the stdio transport through Docker:
 }
 ```
 
-The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
+The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic. It takes the database from the container's `ARTEX_PG`, like the main process. It also inherits the container's `ARTEX_EXEC_EGRESS`, and since the main process already confines the same executor uids with the same rules, it hooks its own firewall chain in behind the main one rather than in front of it, so `capture_command_output` stays restricted while either runs. If its log warns that another serve's chain covers the same uids, the two differ in their settings, such as a `--pg` or `ARTEX_EXEC_EGRESS` given to only one of them.
 
 You do not need to set a goal before the first start. The container creates an engagement named `Pentest engagement`, and the goals Claude works toward come from what you ask it, such as "pentest example.com, starting with reconnaissance", which it records with `set_goals`. To rename the engagement later, ask Claude to update the engagement goal (`update_engagement`). `ARTEX_GOAL` only pre-seeds that name, and only on the very first start of a fresh `data` volume; see [Configuration](/docs/configuration/#environment-variables).
 
