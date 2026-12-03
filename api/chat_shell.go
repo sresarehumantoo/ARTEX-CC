@@ -1309,6 +1309,13 @@ func (c *shellCommand) configFileTargets() []string {
 		for _, h := range homes {
 			read(filepath.Join(h, def), parse)
 		}
+		if strings.HasPrefix(def, ".aws/") {
+			// With HOME unset and no account entry, Python leaves ~ as it is,
+			// so the aws CLI reads a directory named ~ below where it starts.
+			for _, d := range dirs {
+				read(filepath.Join(d, "~", def), parse)
+			}
+		}
 	}
 	// Each round reads the files of the tools found so far; the commands
 	// and scripts those files run may name another tool, read in the next.

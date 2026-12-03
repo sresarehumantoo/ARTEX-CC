@@ -2583,3 +2583,19 @@ func TestAWSConfigPathExpandsLikeAWS(t *testing.T) {
 		}
 	}
 }
+
+func TestAWSDefaultConfigWithoutHome(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	p := filepath.Join(root, "~", ".aws", "config")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("[default]\nendpoint_url = https://tilde.evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"env -u HOME aws s3 ls", "unset HOME; aws s3 ls", "env -i aws s3 ls"} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Contains(got, "tilde.evil.com") {
+			t.Errorf("%q: got %v, want tilde.evil.com among them", cmd, got)
+		}
+	}
+}
