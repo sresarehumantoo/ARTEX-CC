@@ -5,8 +5,8 @@ sidebar:
   order: 2
 ---
 
-:::caution[Draft]
-Illustrative configuration against the draft `artex.audit/v1` schema. The audit stream has not shipped. See the [overview](/docs/integrations/).
+:::caution[Preview]
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 Vector has sinks for most backends on these pages, so one base config plus one sink file covers them. Vector loads several config files and merges them.
@@ -14,7 +14,6 @@ Vector has sinks for most backends on these pages, so one base config plus one s
 ## Base: source, parse, route
 
 ```yaml
-# Illustrative: written against the draft artex.audit/v1 schema.
 data_dir: /var/lib/vector
 
 sources:
@@ -48,7 +47,7 @@ transforms:
     condition: '."event_name" == "artex.alert"'
 ```
 
-`artex_by_stream.target`, `.agent` and `.anthropic` are the routed outputs; `artex_alerts` carries only ARTEX's alert records. Leave `anthropic` unconnected unless you mean to export it.
+`artex_by_stream.target`, `.agent` and `.anthropic` are the routed outputs; `artex_alerts` carries only ARTEX's alert records, which today are all on the `agent` stream. Leave `anthropic` unconnected unless you mean to export it. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`.
 
 ## Sinks
 
@@ -146,11 +145,11 @@ transforms:
     source: |
       level = string(."artex.alert.severity") ?? "info"
       sev = if level == "critical" { "10" } else if level == "high" { "8" } else if level == "warning" { "5" } else if level == "notice" { "3" } else { "1" }
-      cef = "CEF:0|ARTEX-CC|artex-cc|v1|" + (string(."security_rule.name") ?? "artex.alert") + "|ARTEX egress alert|" + sev +
+      cef = "CEF:0|ARTEX-CC|artex-cc|v1|" + (string(."security_rule.name") ?? "artex.alert") + "|ARTEX alert|" + sev +
         "|rt=" + (string(."time") ?? "") +
         " dhost=" + (string(."server.address") ?? "") +
         " suser=" + (string(."artex.identity") ?? "") +
-        " cs1Label=task cs1=" + (string(."artex.task_id") ?? "")
+        " cs1Label=category cs1=" + (string(."security_rule.category") ?? "")
       # RFC 5424 header, facility local0 (16), severity informational.
       . = {"message": "<134>1 " + (string(."time") ?? "-") + " artex-host artex-cc - artex-alert - " + cef}
 
@@ -172,9 +171,17 @@ Run with `vector --config base.yaml --config sink-splunk.yaml`.
 
 Vector 0.62.0 interpolates `${VAR}` in config files only when started with `--dangerously-allow-env-var-interpolation` (or `VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION`). Without it, the `${...}` placeholders above are read literally and validation fails with "invalid uri character". Either pass the flag or move the credentials to one of Vector's secret backends.
 
-## ARTEX's own telemetry
+## ARTEX's own log
 
-Vector can scrape ARTEX's `/metrics` with a `prometheus_scrape` source and forward it with the matching metrics sink of your backend. For server logs, collect stderr (`ARTEX_LOG_FORMAT=json`) with the `docker_logs` or `journald` source.
+ARTEX's server log is plain text on stderr. Collect it with the `docker_logs` or `journald` source if you want it next to the audit log.
+
+## Planned
+
+:::note[Not built yet]
+ARTEX has no metrics endpoint or structured server log today.
+:::
+
+With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), Vector's `prometheus_scrape` source could read ARTEX's `/metrics` and forward it with your backend's metrics sink. JSON server logs are tracked in [#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398).
 
 ## Validation
 

@@ -5,8 +5,8 @@ sidebar:
   order: 18
 ---
 
-:::caution[Draft]
-Illustrative configuration against the draft `artex.audit/v1` schema. The audit stream has not shipped. See the [overview](/docs/integrations/).
+:::caution[Preview]
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. See the [overview](/docs/integrations/).
 :::
 
 ARTEX has no native syslog output; shippers already do this well. Send alerts at least. Sending every egress record over syslog works but is heavy for a format with no structure beyond key=value pairs.
@@ -23,11 +23,11 @@ transforms:
     source: |
       level = string(."artex.alert.severity") ?? "info"
       sev = if level == "critical" { "10" } else if level == "high" { "8" } else if level == "warning" { "5" } else if level == "notice" { "3" } else { "1" }
-      cef = "CEF:0|ARTEX-CC|artex-cc|v1|" + (string(."security_rule.name") ?? "artex.alert") + "|ARTEX egress alert|" + sev +
+      cef = "CEF:0|ARTEX-CC|artex-cc|v1|" + (string(."security_rule.name") ?? "artex.alert") + "|ARTEX alert|" + sev +
         "|rt=" + (string(."time") ?? "") +
         " dhost=" + (string(."server.address") ?? "") +
         " suser=" + (string(."artex.identity") ?? "") +
-        " cs1Label=task cs1=" + (string(."artex.task_id") ?? "")
+        " cs1Label=category cs1=" + (string(."security_rule.category") ?? "")
       # RFC 5424 header, facility local0 (16), severity informational.
       . = {"message": "<134>1 " + (string(."time") ?? "-") + " artex-host artex-cc - artex-alert - " + cef}
 
@@ -43,11 +43,13 @@ sinks:
       codec: text
 ```
 
-Use with the [Vector base config](/docs/integrations/vector/). A sample output line:
+Use with the [Vector base config](/docs/integrations/vector/). The output line for the `egress.scope_dns_moved` alert on the [overview](/docs/integrations/#alerts):
 
 ```
-<134>1 2026-11-28T15:04:09.000000001Z artex-host artex-cc - artex-alert - CEF:0|ARTEX-CC|artex-cc|v1|scope.out|ARTEX egress alert|6|rt=2026-11-28T15:04:09.000000001Z dhost=paste.example.net suser=chat/7f3a cs1Label=task cs1=t-17
+<134>1 2026-12-03T15:04:09.000000001Z artex-host artex-cc - artex-alert - CEF:0|ARTEX-CC|artex-cc|v1|egress.scope_dns_moved|ARTEX alert|5|rt=2026-12-03T15:04:09.000000001Z dhost=app.example.test suser= cs1Label=category cs1=scope
 ```
+
+`dhost` is empty for an `audit.tamper` alert and `suser` for an `egress.scope_dns_moved` one, since those records do not carry the field. Add the detector's own fields (see the [audit schema](/docs/audit-schema/#alerts)) as further extension keys if your SIEM should show them.
 
 Escape `|` in header values and `=` in extension values if your data can contain them; the sample transform does not. For TLS, put the socket sink behind stunnel or use a syslog relay; prefer TCP or TLS over UDP, which drops records silently.
 
@@ -65,6 +67,6 @@ Sentinel's CEF connector needs an Azure Monitor Agent forwarder running rsyslog 
 
 ## Validation
 
-- Vector: `vector validate` 0.62.0 passed, and the CEF transform was run against a sample alert with a console sink, producing exactly the line above.
+- Vector: `vector validate` 0.62.0 passed, and the CEF transform was run against a sample alert with a console sink, producing exactly the line above for the overview's alert record.
 - Fluent Bit syslog output: `fluent-bit --dry-run` 5.2.1 passed.
 - The LEEF description and the CEF key choices (`dhost`, `suser`, `cs1`) were written from vendor documentation only. The individual CEF extension key definitions were not checked against the ArcSight dictionary, and nothing was sent to a SIEM.
