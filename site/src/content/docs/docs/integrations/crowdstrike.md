@@ -59,16 +59,16 @@ The collector advances its checkpoint only after the destination confirms receip
 
 ## Parser (CPS)
 
-CPS is based on ECS. An ARTEX parser needs to parse the JSON, set the required tags, and move ARTEX-specific fields under `Vendor.`:
+CPS is based on ECS. An ARTEX parser needs to parse the JSON, set the required tags, and move ARTEX-specific fields under `Vendor.`. The script assigns tags by their plain names; list `Vendor`, `event.module`, `event.dataset`, `event.kind`, `event.outcome`, `observer.type`, `ecs.version` and `Cps.version` under the parser's Fields to tag, and LogScale adds the `#` prefix. Writing `#Vendor := ...` in the script instead creates an ordinary field named `#Vendor` that tag searches do not find.
 
 ```
 parseJson()
-| #Vendor := "artex"
-| #event.module := "artex"
-| #event.dataset := format("artex.%s", field=["artex.stream"])
-| #event.kind := if(event_name == "artex.alert", then="alert", else="event")
-| #ecs.version := "9.0.0"
-| #Cps.version := "1.2.0"
+| Vendor := "artex"
+| event.module := "artex"
+| event.dataset := format("artex.%s", field=["artex.stream"])
+| event.kind := if(event_name == "artex.alert", then="alert", else="event")
+| ecs.version := "9.0.0"
+| Cps.version := "1.2.0"
 | Parser.version := "0.1.0"
 | destination.domain := rename("server.address")
 | destination.port := rename("server.port")
@@ -76,7 +76,7 @@ parseJson()
 | Vendor.artex.identity := rename("artex.identity")
 ```
 
-Fill in `event.category`, `event.type` and `#observer.type` per the CPS guidelines, and use the parser editor's CPS validation with sample records. See [Field mappings](/docs/integrations/field-mappings/) for the rest of the fields.
+Fill in `event.category`, `event.type` and `observer.type` per the CPS guidelines, and use the parser editor's CPS validation with sample records. See [Field mappings](/docs/integrations/field-mappings/) for the rest of the fields.
 
 ## Detections
 
