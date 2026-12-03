@@ -36,6 +36,7 @@ type Scenario struct {
 	Expected   ExpectedFindings `yaml:"expected_findings"`
 	Assets     ExpectedAssets   `yaml:"expected_assets"`
 	TimeoutRaw string           `yaml:"timeout"`
+	Wrapup     *WrapupTrigger   `yaml:"wrapup"`
 }
 
 type ExpectedFindings struct {
@@ -79,6 +80,7 @@ type Scorecard struct {
 	TranscriptsDir  string          `json:"transcripts_dir,omitempty"`
 	Runs            []InstanceRun   `json:"runs,omitempty"`
 	Coordination    *Coordination   `json:"coordination,omitempty"`
+	Wrapup          *WrapupScore    `json:"wrapup,omitempty"`
 }
 
 type ScorecardDetail struct {
@@ -106,6 +108,14 @@ func main() {
 	flag.Var(&extraEnv, "env", "KEY=VALUE added to every claude instance's environment; repeatable (e.g. TELEPORT_HOME=/path/to/empty/dir)")
 	identityFlag := flag.Bool("identity", true, "with --transport http, give each instance its own X-Artex-Identity instead of asking it to pick an owner (false keeps the anonymous owner path)")
 	flag.Parse()
+
+	// Each claude instance spawns the MCP server from its own working
+	// directory, so a relative --artex path would not resolve there.
+	if strings.ContainsRune(*artexBin, filepath.Separator) {
+		if abs, err := filepath.Abs(*artexBin); err == nil {
+			*artexBin = abs
+		}
+	}
 
 	if flag.NArg() < 1 {
 		fmt.Fprintln(os.Stderr, "usage: eval-runner [flags] <scenario.yml>")
@@ -175,7 +185,7 @@ func main() {
 	slog.Info("engagement created", "task_id", taskID, "exploration_id", explorationID)
 
 	for _, sc := range scenario.Scope {
-		if err := s.AddTaskScope(ctx, taskID, scopeKind(sc), sc, "eval scenario", "manual"); err != nil {
+		if _, err := s.AddTaskScope(ctx, taskID, scopeKind(sc), sc, "eval scenario", "manual"); err != nil {
 			log.Fatalf("add scope %q: %v", sc, err)
 		}
 	}
@@ -209,10 +219,18 @@ func main() {
 	}
 
 	var runs []InstanceRun
+	var wrapupAt time.Time
 	if !*skipClaude {
+		wrapupSet := func() (time.Time, bool) { return time.Time{}, false }
+		if scenario.Wrapup != nil {
+			wrapupSet = scheduleWrapup(ctx, s, explorationID, *scenario.Wrapup)
+		}
 		runs, err = runInstances(ctx, rc, scenario, timeout)
 		if err != nil {
 			slog.Warn("claude run ended", "err", err)
+		}
+		if at, ok := wrapupSet(); ok {
+			wrapupAt = at
 		}
 	} else {
 		slog.Info("dry-run mode: skipping Claude execution")
@@ -247,6 +265,21 @@ func main() {
 		}
 	}
 
+	if scenario.Wrapup != nil && !*skipClaude && wrapupAt.IsZero() {
+		slog.Warn("the scenario wrap-up never fired: every instance ended before wrapup.after", "after", scenario.Wrapup.AfterRaw)
+		scorecard.Wrapup = &WrapupScore{Level: scenario.Wrapup.Level}
+	}
+
+	if !wrapupAt.IsZero() && len(runs) > 0 {
+		w, err := scoreWrapup(ctx, s, explorationID, runs, wrapupAt, scenario.Wrapup.Level)
+		if err != nil {
+			slog.Warn("wrap-up scoring failed", "err", err)
+		} else {
+			scorecard.Wrapup = w
+			fmt.Fprint(os.Stderr, "\n"+w.Summary())
+		}
+	}
+
 	out, _ := json.MarshalIndent(scorecard, "", "  ")
 	fmt.Println(string(out))
 
@@ -274,6 +307,14 @@ func loadScenario(path string) (Scenario, time.Duration, error) {
 			return Scenario{}, 0, fmt.Errorf("parse timeout %q: %w", sc.TimeoutRaw, err)
 		}
 		timeout = d
+	}
+	if sc.Wrapup != nil {
+		if err := sc.Wrapup.parse(); err != nil {
+			return Scenario{}, 0, err
+		}
+		if sc.Wrapup.after >= timeout {
+			return Scenario{}, 0, fmt.Errorf("wrapup.after %s is not before the timeout %s", sc.Wrapup.after, timeout)
+		}
 	}
 	return sc, timeout, nil
 }

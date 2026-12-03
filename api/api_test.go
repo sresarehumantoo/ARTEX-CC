@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ import (
 )
 
 type mockStore struct {
+	reactivateHintErr error
+	listHints         []tools.Hint
 	graphOverview     *tools.Overview
 	graphOverviewErr  error
 	rootDesc          string
@@ -44,6 +47,13 @@ type mockStore struct {
 	addNodeErr        error
 	addConstraintID   int64
 	addConstraintErr  error
+	targetChanges     []tools.TargetChange
+	wrapup            []tools.WrapupRow
+	wrapupErr         error
+	signals           []tools.WrapupSignal
+	wrapupMu          sync.Mutex
+	scopeChecks       [][]string
+	inScope           []string
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -100,6 +110,9 @@ func (m *mockStore) ListChanges(context.Context, int64, int64, tools.ChangeCurso
 func (m *mockStore) ListClaims(context.Context, int64, string) ([]tools.HeldClaim, error) {
 	return nil, nil
 }
+func (m *mockStore) IntentLeases(context.Context, int64, []int64, string) ([]tools.ClaimLease, error) {
+	return nil, nil
+}
 func (m *mockStore) RecordTargetChange(context.Context, int64, tools.TargetChangeInput) (*tools.TargetChangeRecord, error) {
 	return nil, nil
 }
@@ -107,7 +120,10 @@ func (m *mockStore) RecordTargetRestore(context.Context, int64, []int64, string,
 	return nil, nil
 }
 func (m *mockStore) ListTargetChanges(context.Context, int64, bool) ([]tools.TargetChange, error) {
-	return nil, nil
+	return m.targetChanges, nil
+}
+func (m *mockStore) AdoptTargetChanges(context.Context, int64, int64, string, []int64) (*tools.AdoptResult, error) {
+	return &tools.AdoptResult{}, nil
 }
 func (m *mockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]tools.Node, error) {
 	return m.listNodes, m.listNodesErr
@@ -139,8 +155,13 @@ func (m *mockStore) AddConstraint(_ context.Context, _ int64, _ string, _ string
 func (m *mockStore) ListConstraints(_ context.Context, _ int64) ([]tools.Constraint, error) {
 	return m.listConstraints, m.listConstraintErr
 }
-func (m *mockStore) AddTaskScope(context.Context, int64, string, string, string, string) error {
-	return nil
+func (m *mockStore) ListScopeEntries(context.Context, int64) ([]tools.ScopeEntry, error) {
+	return nil, nil
+}
+func (m *mockStore) ApproveScopeEntry(context.Context, int64, string, int64) error { return nil }
+func (m *mockStore) DeleteScopeEntry(context.Context, int64, string, int64) error  { return nil }
+func (m *mockStore) AddTaskScope(context.Context, int64, string, string, string, string) (bool, error) {
+	return false, nil
 }
 func (m *mockStore) ListTaskScope(context.Context, int64) ([]int64, error) { return nil, nil }
 func (m *mockStore) ListScopeRules(context.Context, int64) ([]tools.ScopeRule, error) {
@@ -148,6 +169,14 @@ func (m *mockStore) ListScopeRules(context.Context, int64) ([]tools.ScopeRule, e
 }
 func (m *mockStore) IsInScope(context.Context, int64, string) (bool, string, string, error) {
 	return false, "", "", nil
+}
+func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]tools.ScopeCheck, error) {
+	m.scopeChecks = append(m.scopeChecks, targets)
+	out := make([]tools.ScopeCheck, len(targets))
+	for i, t := range targets {
+		out[i].InScope = slices.Contains(m.inScope, t)
+	}
+	return out, nil
 }
 func (m *mockStore) SaveCredential(context.Context, int64, tools.CredentialInput) (int64, error) {
 	return 0, nil
@@ -174,6 +203,10 @@ func (m *mockStore) BindFindingTraffic(context.Context, int64, string, string, s
 func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]tools.TrafficBinding, error) {
 	return m.listFindingTraff, nil
 }
+
+func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
+	return nil, nil
+}
 func (m *mockStore) FindingTrafficCount(context.Context, int64) (int, error) { return 0, nil }
 func (m *mockStore) CompleteEngagement(context.Context, int64, string) error { return nil }
 func (m *mockStore) UpdateEngagement(context.Context, int64, *string, *string) error {
@@ -194,6 +227,20 @@ func (m *mockStore) ListFindingsForReport(context.Context, int64) ([]tools.Repor
 }
 func (m *mockStore) UpdateNodeFields(context.Context, int64, string, map[string]any) error {
 	return nil
+}
+func (m *mockStore) ReopenNode(_ context.Context, _, id int64, _, _ string) (*tools.ReopenResult, error) {
+	return &tools.ReopenResult{ID: id}, nil
+}
+func (m *mockStore) ListHints(context.Context, int64) ([]tools.Hint, error)          { return m.listHints, nil }
+func (m *mockStore) ConsumeHint(context.Context, int64, int64, string, string) error { return nil }
+func (m *mockStore) ReactivateHint(context.Context, int64, int64, string, string) error {
+	return m.reactivateHintErr
+}
+func (m *mockStore) ReleaseIntent(context.Context, int64, int64, string, string, string) error {
+	return nil
+}
+func (m *mockStore) ReleaseHolderClaims(context.Context, string) (int64, error) {
+	return 0, nil
 }
 func (m *mockStore) ExportEngagementData(context.Context, int64) (*tools.EngagementExport, error) {
 	return nil, nil
@@ -1432,4 +1479,44 @@ func TestHandleAssetDetail_StoreError(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status: want 500, got %d", rec.Code)
 	}
+}
+
+func (m *mockStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	m.wrapupMu.Lock()
+	defer m.wrapupMu.Unlock()
+	return m.getWrapupLocked()
+}
+
+func (m *mockStore) getWrapupLocked() (*tools.WrapupRows, error) {
+	if m.wrapupErr != nil {
+		return nil, m.wrapupErr
+	}
+	return &tools.WrapupRows{Rows: slices.Clone(m.wrapup), Now: time.Now()}, nil
+}
+
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.WrapupRows, error) {
+	m.wrapupMu.Lock()
+	defer m.wrapupMu.Unlock()
+	if m.wrapupErr != nil {
+		return nil, m.wrapupErr
+	}
+	m.signals = append(m.signals, sig)
+	writes, err := tools.PlanWrapup(m.wrapup, sig, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range writes {
+		if i := slices.IndexFunc(m.wrapup, func(r tools.WrapupRow) bool { return r.Window == w.Window }); i >= 0 {
+			m.wrapup[i] = w
+		} else {
+			m.wrapup = append(m.wrapup, w)
+		}
+	}
+	return m.getWrapupLocked()
+}
+
+func (m *mockStore) wrapupSignals() []tools.WrapupSignal {
+	m.wrapupMu.Lock()
+	defer m.wrapupMu.Unlock()
+	return slices.Clone(m.signals)
 }

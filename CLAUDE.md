@@ -1,4 +1,4 @@
-ARTEX is an MCP tool server for autonomous pentesting with Claude Code. 65 tools, PostgreSQL backend, recording proxy, evidence capture. You bring the brain, ARTEX brings the hands.
+ARTEX is an MCP tool server for autonomous pentesting with Claude Code. 71 tools, PostgreSQL backend, recording proxy, evidence capture. You bring the brain, ARTEX brings the hands.
 
 ## Quick setup
 
@@ -23,7 +23,7 @@ Add to `~/.claude.json` (or project `.mcp.json`):
       "args": [
         "serve", "--stdio",
         "--pg", "postgres://localhost/ccartex",
-        "--proxy", ":8788"
+        "--proxy", "127.0.0.1:8788"
       ]
     }
   }
@@ -32,7 +32,7 @@ Add to `~/.claude.json` (or project `.mcp.json`):
 
 Without `--proxy`, traffic capture tools are not registered.
 
-**Docker (all-in-one):** `docker compose up` starts PostgreSQL and ARTEX together. Use `http://localhost:9400/mcp` (type `http`) as the MCP endpoint with the bearer token from `/app/data/mcp-config.json` in the container (regenerated on every start), or the Docker stdio config from the [getting started](https://artex-cc.com/docs/getting-started/#docker) page.
+**Docker (all-in-one):** `docker compose up` starts PostgreSQL and ARTEX together with the web UI on. The `artex` container prints a banner on every start with the URL (`http://localhost:9400`) and, until a password is set, a one-time setup token; reprint it on a running container with `docker compose exec artex artex-cc web-info --data /app/data`. For MCP, use `http://localhost:9400/mcp` (type `http`) with the bearer token from `/app/data/mcp-config.json` in the container (generated once and kept in `/app/data/mcp-token`; delete that file and restart to rotate), or the Docker stdio config from the [getting started](https://artex-cc.com/docs/getting-started/#docker) page. Chat agents' shell commands in the container can reach only the recording proxy, DNS and in-scope addresses (`ARTEX_EXEC_EGRESS=scope`, with `NET_ADMIN` granted); if `serve` exits with `installing the firewall failed`, set `ARTEX_EXEC_EGRESS=off` in `.env`.
 
 ## Start a pentest
 
@@ -48,27 +48,50 @@ Claude calls `graph_overview` to orient, then drives the engagement: inserting a
 /loop 5m Continue the pentest: call graph_overview, assess progress, dispatch subagents for open intents, prove goals when evidence exists.
 ```
 
-Claude runs autonomously on a 5-minute loop. You can steer it with `add_hint` or walk away and review findings later.
+Claude runs autonomously on a 5-minute loop. You can steer it with a hint from the web UI or walk away and review findings later.
 
 ## Key flags
 
 | Flag | Purpose |
 |------|---------|
-| `--proxy :8788` | Start the recording MITM proxy for traffic capture |
+| `--proxy 127.0.0.1:8788` | Start the recording MITM proxy for traffic capture. A bare `:port` binds loopback; a non-loopback address needs `ARTEX_PROXY_AUTH=user:password`, which clients other than loopback must send |
 | `--data ./pentest` | Set the directory for traffic, evidence, and config |
 | `--debug` | Enable debug-level logging (verbose) |
 | `--pg DSN` | PostgreSQL connection string (or set `ARTEX_PG` env var) |
 | `--stdio` | Use the stdio transport instead of HTTP |
 | `--listen localhost:9400` | HTTP listen address, the default transport (or `ARTEX_LISTEN`; a non-loopback address needs `ARTEX_MCP_TOKEN` unless `--web` is set) |
-| `--web` | Serve the web UI and REST API alongside `/mcp`, which then uses a generated bearer token written to `mcp-config.json` in the data directory |
+| `--web` | Serve the web UI and REST API alongside `/mcp`, which then requires a bearer token, generated once into `mcp-token` in the data directory (or `ARTEX_MCP_TOKEN`) and written to `mcp-config.json` there |
 | `--auth` | Require password login for the web UI (or `ARTEX_AUTH`); always on when `--web` listens on a non-loopback address |
 | `--allowed-host HOST` | Accept this Host (and Origin on web UI writes) from a same-host reverse proxy; repeatable or comma-separated (or `ARTEX_ALLOWED_HOSTS`). Forces `--auth` with `--web`, needs `ARTEX_MCP_TOKEN` without it, rejected with `--stdio`. `X-Forwarded-Host` is never trusted |
 | `--require-identity` | Refuse intent claims from callers without a verified `X-Artex-Identity` header (or `ARTEX_REQUIRE_IDENTITY`; HTTP only, rejected with `--stdio`) |
 | `--claude-bin PATH` | Path to the `claude` CLI the web UI runner launches (or `ARTEX_CLAUDE_BIN`, default `claude`) |
+| `--audit-dir DIR` | Directory for the audit streams `target.jsonl`, `agent.jsonl` and `anthropic.jsonl` (or `ARTEX_AUDIT_DIR`, default `<data>/audit`). Always on; files rotate at 100 MiB or a new UTC day |
 | `--plugin-dir DIR` | Plugin directory (or `ARTEX_PLUGIN_DIR`, default `~/.artex/plugins`) |
 | `--no-plugins` | Disable plugin loading |
 | `--timeout 30` | Graceful shutdown timeout in seconds |
+| `ARTEX_COOKIE_SECURE` | Env var: force the web UI session cookie's `Secure` flag on (`true`) or off (`false`); unset, it is on when allowed hosts are set; `false` sends the cookie in cleartext over plain HTTP |
+| `ARTEX_AUDIT_HEARTBEAT` | Env var: how often each audit stream gets an `artex.heartbeat` record (at least `1s`, default `60s`) |
+| `ARTEX_AUDIT_RETENTION` | Env var: how long rotated audit files are kept, a Go duration that may start with days such as `7d` or `1d12h`; `0` keeps them forever (default `7d`). Per stream: `ARTEX_AUDIT_RETENTION_TARGET`, `_AGENT`, `_ANTHROPIC`. Pruned at startup and hourly; the active file is never deleted. Local files only |
+| `ARTEX_AUDIT_RETENTION_BYTES` | Env var: size cap per audit stream (bytes, or a `KiB`/`MiB`/`GiB` suffix); the oldest rotated files go first while a stream is over it (default `0`, no cap). Per stream: `ARTEX_AUDIT_RETENTION_BYTES_TARGET`, `_AGENT`, `_ANTHROPIC` |
 | `ARTEX_INTENT_LEASE` | Env var: how long a `start_intent` claim stays exclusive before another session may take it over, in whole minutes (for example `45m`; default `30m`) |
+| `ARTEX_WRAPUP` | Env var: `off` ignores automatic wrap-up signals (usage limits, budgets); manual wrap-up from `request_wrapup` or the web UI still works. Read per process, so set it on every `serve` sharing the database (default `on`) |
+| `ARTEX_WRAPUP_SOFT`, `ARTEX_WRAPUP_HARD`, `ARTEX_WRAPUP_WEEKLY_SOFT` | Env vars: utilization fractions at which the web UI runner sets wrap-up `soft` (five-hour, default `0.85`), `hard` (default `0.95`) and weekly `soft` (default `0.95`) |
+| `ARTEX_WRAPUP_GRACE` | Env var: at `hard`, how long a web UI conversation in a turn may go without activity before it is stopped; a tool call waiting for an Intercept approval counts as activity (at least `1s`, default `3m`) |
+| `ARTEX_WRAPUP_RESUME` | Env var: resume `limited` web UI conversations after their usage window resets (default off) |
+| `ARTEX_WRAPUP_BUDGET_USD` | Env var: web UI runner spend budget for the engagement, `soft` at the soft share (default 85%) and `hard` at 100% (default `0`, off) |
+| `ARTEX_AGENT_SCOPE_AUTO_APPROVE` | Env var: enforce agents' scope widening at once instead of holding it for approval on the web UI Scope tab, still marked auto-approved (`1`/`true`; overrides `init --agent-scope-auto-approve`). Reopens the prompt-injection scope risk on purpose; for unattended lab runs |
+| `ARTEX_CHAT_SHELL` | Env var: give web UI chat agents the `Bash` tool (`auto`, the default: only when `serve` runs as root on Linux, as in Docker, where each command runs as an unprivileged user; `on`; `off`). A `PreToolUse` hook blocks commands naming targets outside the approved scope |
+| `ARTEX_APPROVAL_TIMEOUT` | Env var: how long a chat tool call an Intercept `ask` rule matches waits for approval before it is denied (default `5m`) |
+| `ARTEX_CHAT_USER_CONFIG` | Env var: let web UI chat conversations load the server user's Claude Code settings, plugins, skills and `CLAUDE.md` (`1`/`true`; default off, so they load only the runner's own settings). Project and local settings never load, since the shell can write the workspace |
+| `ARTEX_EXEC_UID`, `ARTEX_EXEC_GID` | Env vars: where the range of uids and gids chat agents' `Bash` commands run as starts (default `10001`). Each conversation gets its own pair from the next 49999 ids, recorded in `chat-mcp/exec-ids.json` so it survives restarts; the base id itself is never given out |
+| `ARTEX_EXEC_ACCOUNTS` | Env var: add an `/etc/passwd` and `/etc/group` entry for each executor id as it is given out, so tools that look up the current user, such as `ssh`, work (`1`/`true`; the Docker image sets it) |
+| `ARTEX_EXEC_EGRESS` | Env var: block chat agents' `Bash` commands and `capture_command_output` from connecting anywhere but loopback, where the recording proxy listens, and DNS (`proxy`), or also the in-scope IPs, CIDRs and resolved domain names (`scope`), with an iptables chain on the executor uid range (default `off`, `scope` in Docker). Needs serve as root on Linux, `--proxy`, `iptables`, `CAP_NET_ADMIN` and `CAP_SETPCAP`; when any of them is missing, `serve` refuses to start, with or without `--web`, so where the container cannot install the firewall, set `off` in `.env` (`docker-compose.yml` grants `NET_ADMIN`). Without `ip6tables` and with no IPv6 beyond `lo`, only IPv4 is restricted. Each `serve` has its own `ARTEX-EXEC-<suffix>` chain, removed after its executors stop; a start removes chains whose owner is gone |
+| `ARTEX_EXEC_EGRESS_PIN` | Env var: in `scope` mode, hold each domain rule to the addresses its first resolution returned, so a target that repoints its own in-scope name gets only the proxy for the new address, with an `egress.scope_dns_moved` audit alert either way (`on`, the default, or `off` to follow every new address, for CDN-backed targets). Pins are kept in memory: editing a rule or restarting `serve` pins afresh |
+| `ARTEX_ANTHROPIC_HOSTS` | Env var: extra hosts for the recording proxy's Anthropic stream, comma-separated `host`, `host:port` or `*.domain` (for gateways, Bedrock or Vertex AI). Always included: `claude.ai`, subdomains of `anthropic.com`, `claude.ai` and `claude.com`, and the host of `ANTHROPIC_BASE_URL` |
+| `ARTEX_ANTHROPIC_BODIES` | Env var: keep request and response bodies in the Anthropic store `<data>/traffic-anthropic/` (`1`/`true`; default off, metadata and masked headers only) |
+| `ARTEX_UNOWNED_CHANGE_THRESHOLD` | Env var: how long an unrestored target change may go with no live claim before it is flagged, in whole minutes (default `10m`) |
+| `ARTEX_NOISE_PROFILE` | Env var: pace traffic to targets per host: `off`, `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40), any case. Applies to requests through the recording proxy (rate and jitter only) and to the `enrich_*` HTTP probe (also an in-flight cap and backoff on `429` and `503`); traffic that bypasses the proxy is not paced. An unknown name is logged at startup and treated as `off` (default `off`) |
+| `ARTEX_PROXY_REQUIRE_TAG` | Env var: answer `407` to any CONNECT or plain-HTTP request through the recording proxy without a valid attribution tag, loopback included (`1`/`true`; default off). A tag is a label sent as the proxy user with a MAC under `proxy-tag.key` as the password (`artex-cc identity proxy-tag LABEL` prints the URL); beyond loopback the `ARTEX_PROXY_AUTH` password follows the MAC after a dot. Tags are `claimed` in audit records, never proof of the sender |
 
 ## Credential encryption
 
@@ -77,6 +100,26 @@ Set `ARTEX_CREDENTIAL_KEY` (hex-encoded 32-byte AES-256-GCM key) to encrypt stor
 ## Proxy CA trust
 
 The `init` command generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.pem` and prints OS-specific trust instructions. Without trusting the CA, HTTPS interception through the recording proxy will fail with TLS errors.
+
+## Claude Code CLI through the proxy
+
+A CLI session's tools only use the recording proxy if the proxy variables are set. `init` prints an `env` block for `~/.claude/settings.json` (Claude Code applies it to itself and its tool commands, background agents included):
+
+```json
+{
+  "env": {
+    "HTTPS_PROXY": "http://127.0.0.1:8788",
+    "HTTP_PROXY": "http://127.0.0.1:8788",
+    "NO_PROXY": "localhost,127.0.0.1,::1",
+    "NODE_EXTRA_CA_CERTS": "<data>/runner-proxy-ca.pem",
+    "SSL_CERT_FILE": "<data>/runner-proxy-ca-bundle.pem",
+    "CURL_CA_BUNDLE": "<data>/runner-proxy-ca-bundle.pem",
+    "REQUESTS_CA_BUNDLE": "<data>/runner-proxy-ca-bundle.pem"
+  }
+}
+```
+
+Match the port to `--proxy`; a non-loopback proxy needs the `ARTEX_PROXY_AUTH` credentials in both URLs (`http://user:password@host:8788`). The bundle is the proxy CA plus the system CAs, written by `init` and rewritten by `serve --proxy`. `NO_PROXY` keeps loopback (HTTP MCP) off the proxy. Claude Code's own API calls go through it as the Anthropic stream (`claude.ai` and subdomains of `anthropic.com`, `claude.ai` and `claude.com`, the host of `ANTHROPIC_BASE_URL` in serve's environment, and `ARTEX_ANTHROPIC_HOSTS`): never written to the traffic index, so `traffic_*` and `traffic_clear` cannot reach them, and stored in `<data>/traffic-anthropic/` with credential headers masked before writing, metadata only unless `ARTEX_ANTHROPIC_BODIES` is set, plus an `artex.model_request` record in `anthropic.jsonl` with the prompt only as a keyed hash. Bedrock, Vertex AI or gateway hosts not named by `ANTHROPIC_BASE_URL` must be listed in `ARTEX_ANTHROPIC_HOSTS`, or they are recorded as target traffic. Non-HTTP tools (`nmap`, `ssh`), tools that ignore the proxy variables, and DNS bypass the proxy and are not recorded.
 
 ## Common issues
 
@@ -91,6 +134,8 @@ The `init` command generates a CA certificate at `traffic/_ca/mitmproxy-ca-cert.
 **Proxy CA not trusted:** HTTPS traffic through the proxy fails with certificate errors. Trust the CA cert (see `artex-cc init` output for the command).
 
 **Traffic tools missing:** The `traffic_*` tools and `bind_finding_traffic` only appear when `--proxy` is set on `serve`.
+
+**Proxy address already in use:** `serve` exits with "failed to open traffic proxy" when it cannot listen on the `--proxy` address, usually because another `--stdio` session's `serve` holds it. For several sessions on one engagement, run one HTTP `serve` with `--proxy` and connect every session to it. For different engagements, give each its own fixed port (`--data` defaults to the launch directory, so one user-level config with a fixed `--proxy` collides across projects). A throwaway `--proxy 127.0.0.1:0` only helps an extra session with the same `--data`, and only reads what the port owner records while it runs.
 
 ## Shell completion
 

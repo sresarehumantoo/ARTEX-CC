@@ -2,48 +2,15 @@ package egress
 
 import (
 	"context"
-	"encoding/base64"
-	"net/url"
-	"strings"
+	"errors"
+	"fmt"
+	"math"
+	"time"
 )
 
-// Bash commands reach targets through the recording proxy, outside the clients
-// this package governs. With traffic capture on, the proxy URL in their
-// environment carries a marker userinfo (MarkProxyURL). The proxy paces each
-// request of a marked client connection with Wait, and leaves unmarked
-// connections alone: WebFetch, the http custom tools and the enrich probe use
-// the plain proxy URL and are already paced by their governor, so no request
-// is paced twice. Best effort, not a security boundary: a command that ignores
-// the proxy, or drops the marker, is not paced.
-
-// PaceUser is the user and password of the marker userinfo.
-const PaceUser = "artex-pace"
-
-// MarkProxyURL returns raw with the marker userinfo. raw is returned unchanged
-// when it does not parse or already carries a userinfo.
-func MarkProxyURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil {
-		return raw
-	}
-	u.User = url.UserPassword(PaceUser, PaceUser)
-	return u.String()
-}
-
-// IsPaceMarker reports whether a Proxy-Authorization value is Basic
-// credentials for PaceUser.
-func IsPaceMarker(proxyAuthorization string) bool {
-	scheme, enc, ok := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
-	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return false
-	}
-	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
-	if err != nil {
-		return false
-	}
-	user, _, _ := strings.Cut(string(dec), ":")
-	return user == PaceUser
-}
+// ErrPaceBacklog is returned by Wait when the host's queue is longer than ctx
+// allows. No token was taken. It matches context.DeadlineExceeded too.
+var ErrPaceBacklog = fmt.Errorf("pacing backlog longer than the wait limit: %w", context.DeadlineExceeded)
 
 // Wait paces one request to hostKey under the current profile. See
 // Governor.Wait.
@@ -52,16 +19,41 @@ func Wait(ctx context.Context, hostKey string) error { return Current().Wait(ctx
 // Wait takes a token of the host's bucket plus the jitter, as a governed request
 // does, and counts the request in the host's noise counter. It takes no
 // in-flight slot, and nothing is cached, coalesced or retried. Off, it returns
-// at once and counts nothing. An error means ctx ended first; the request is
-// counted either way, since the caller sends it regardless.
+// at once and counts nothing.
+//
+// When the wait would outlast ctx's deadline, no token is taken: Wait holds the
+// request until the deadline and returns ErrPaceBacklog, so the caller can send
+// it unpaced without pushing every later request back. A wait cut short by ctx
+// gives its token back. The request is counted unless ctx was cancelled, which
+// means the client is gone and nothing is sent.
 func (g *Governor) Wait(ctx context.Context, hostKey string) error {
 	if g.off() {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	h := g.host(hostKey)
-	err := sleep(ctx, g.reserve(h)+g.jitter())
-	g.mu.Lock()
-	h.sent++
-	g.mu.Unlock()
+	limit := time.Duration(math.MaxInt64)
+	if dl, ok := ctx.Deadline(); ok {
+		limit = time.Until(dl)
+	}
+	jitter := g.jitter()
+	wait, ok := g.reserveWithin(h, limit-jitter)
+	var err error
+	if !ok {
+		<-ctx.Done()
+		err = ctx.Err()
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = ErrPaceBacklog
+		}
+	} else if err = sleep(ctx, wait+jitter); err != nil {
+		g.refund(h)
+	}
+	if !errors.Is(err, context.Canceled) {
+		g.mu.Lock()
+		h.sent++
+		g.mu.Unlock()
+	}
 	return err
 }

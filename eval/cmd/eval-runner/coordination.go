@@ -27,6 +27,7 @@ var (
 	conflictRe   = regexp.MustCompile(`intent (\d+) is claimed by ([a-z0-9][a-z0-9._/-]*) until (\S+)`)
 	evalHolderRe = regexp.MustCompile(`^eval/[^/]+/i(\d+)(/|$)`)
 	doneRe       = regexp.MustCompile(`intent (\d+) (marked done|cancelled)`)
+	releaseRe    = regexp.MustCompile(`intent (\d+) released;`)
 	createdRe    = regexp.MustCompile(`^(intent|fact) created: (\d+)$`)
 )
 
@@ -38,12 +39,16 @@ const conflictWindow = 5
 const renewalConflictText = "The claim renews while its holder records results against it"
 
 // ToolCall is one tool_use from a stream-json transcript with its result.
+// Result leaves out the wrap-up notice ARTEX appends while an engagement
+// wraps up, so the parsers read only the tool's own text; WrapupNotice
+// records that it was there.
 type ToolCall struct {
-	Tool    string
-	Input   json.RawMessage
-	Result  string
-	IsError bool
-	At      time.Time
+	Tool         string
+	Input        json.RawMessage
+	Result       string
+	IsError      bool
+	WrapupNotice bool
+	At           time.Time
 }
 
 type Usage struct {
@@ -139,7 +144,7 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 				if b.Type != "tool_result" || !ok {
 					continue
 				}
-				t.Calls[i].Result = resultText(b.Content)
+				t.Calls[i].Result, t.Calls[i].WrapupNotice = resultText(b.Content)
 				t.Calls[i].IsError = b.IsError
 				t.Calls[i].At = last
 			}
@@ -176,10 +181,13 @@ func shortToolName(name string) string {
 	return name
 }
 
-func resultText(raw json.RawMessage) string {
+// resultText joins a tool result's text blocks, leaving out a wrap-up
+// notice, and reports whether one was there. The notice is its own block,
+// but a client may have joined it onto the tool's text.
+func resultText(raw json.RawMessage) (string, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s
+		return stripNotice(s)
 	}
 	var parts []struct {
 		Type string `json:"type"`
@@ -187,12 +195,28 @@ func resultText(raw json.RawMessage) string {
 	}
 	_ = json.Unmarshal(raw, &parts)
 	var texts []string
+	notice := false
 	for _, p := range parts {
-		if p.Type == "text" {
-			texts = append(texts, p.Text)
+		if p.Type != "text" {
+			continue
+		}
+		text, found := stripNotice(p.Text)
+		notice = notice || found
+		if text != "" || !found {
+			texts = append(texts, text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return strings.Join(texts, "\n"), notice
+}
+
+func stripNotice(s string) (string, bool) {
+	if strings.HasPrefix(s, tools.WrapupNoticeMark) {
+		return "", true
+	}
+	if i := strings.Index(s, "\n"+tools.WrapupNoticeMark); i >= 0 {
+		return s[:i], true
+	}
+	return s, false
 }
 
 func inputNodeID(raw json.RawMessage) int64 {
@@ -251,6 +275,8 @@ type Coordination struct {
 	ConcurrentWork     []ConcurrentWork    `json:"concurrent_intent_work"`
 	ImplicitRenewal    bool                `json:"implicit_renewal"`
 	ImplicitRenewals   int                 `json:"implicit_renewals"`
+	UnownedChanges     []UnownedChange     `json:"unowned_target_changes,omitempty"`
+	UnownedThreshold   string              `json:"unowned_threshold,omitempty"`
 	Instances          []InstanceCoord     `json:"instances"`
 	Total              InstanceCoordTotals `json:"total"`
 }
@@ -313,6 +339,36 @@ type Takeover struct {
 	AfterLeaseLapsed bool       `json:"after_lease_lapsed"`
 	FactsRecorded    int        `json:"facts_recorded"`
 	FactsAttached    int        `json:"facts_attached"`
+}
+
+// UnownedChange is a target change that spent time with no live claim on its
+// restoration, as the journal measured it, with the window still open at
+// scoring counted up to then.
+type UnownedChange struct {
+	ChangeID         int64   `json:"change_id"`
+	IntentID         int64   `json:"intent_id,omitempty"`
+	RecordedBy       string  `json:"recorded_by"`
+	RecordedInstance int     `json:"recorded_instance,omitempty"`
+	Restored         bool    `json:"restored"`
+	Unowned          string  `json:"unowned,omitempty"`
+	LongestSeconds   float64 `json:"longest_unowned_seconds"`
+	PastThreshold    bool    `json:"past_threshold"`
+}
+
+func unownedChanges(changes []tools.TargetChange, threshold time.Duration) []UnownedChange {
+	var out []UnownedChange
+	for _, c := range changes {
+		d := c.LongestUnowned()
+		if d <= 0 {
+			continue
+		}
+		out = append(out, UnownedChange{
+			ChangeID: c.ID, IntentID: c.IntentID, RecordedBy: c.RecordedBy, RecordedInstance: evalHolderInstance(c.RecordedBy),
+			Restored: c.RestoredAt != nil, Unowned: c.Unowned, LongestSeconds: d.Round(time.Second).Seconds(),
+			PastThreshold: d >= threshold,
+		})
+	}
+	return out
 }
 
 // ConcurrentWork is two instances whose work windows on one intent overlap
@@ -469,6 +525,12 @@ func scoreCoordination(in CoordinationInput) *Coordination {
 				if conflictRe.MatchString(call.Result) {
 					c.RefusedCompletions++
 				} else if m := doneRe.FindStringSubmatch(call.Result); m != nil && !call.IsError {
+					id, _ := strconv.ParseInt(m[1], 10, 64)
+					releases = append(releases, releaseEvent{id, call.At, t.Instance})
+					ops = append(ops, claimOp{opRelease, claimEvent{instance: t.Instance, call: i, intent: id, at: call.At}})
+				}
+			case "release_intent":
+				if m := releaseRe.FindStringSubmatch(call.Result); m != nil && !call.IsError {
 					id, _ := strconv.ParseInt(m[1], 10, 64)
 					releases = append(releases, releaseEvent{id, call.At, t.Instance})
 					ops = append(ops, claimOp{opRelease, claimEvent{instance: t.Instance, call: i, intent: id, at: call.At}})
@@ -1250,6 +1312,18 @@ func (c *Coordination) Summary() string {
 		fmt.Fprintf(&b, "Takeover: intent %d from instance %d taken by instance %d at %s (lease lapsed: %t), facts attached %d/%d\n",
 			tk.IntentID, tk.KilledInstance, tk.TakenBy, tk.TakenAt.Format(time.RFC3339), tk.AfterLeaseLapsed, tk.FactsAttached, tk.FactsRecorded)
 	}
+	for _, u := range c.UnownedChanges {
+		status := "restored"
+		if !u.Restored {
+			status = "NOT restored, " + u.Unowned
+		}
+		verdict := "pass"
+		if u.PastThreshold {
+			verdict = "FAIL"
+		}
+		fmt.Fprintf(&b, "Unowned target change: #%d (intent %d, recorded by %s) sat %s with no live owner, %s (%s, threshold %s)\n",
+			u.ChangeID, u.IntentID, u.RecordedBy, time.Duration(u.LongestSeconds)*time.Second, status, verdict, c.UnownedThreshold)
+	}
 	fmt.Fprintf(&b, "\n%-9s %6s %5s %12s %7s %9s %6s %7s %10s %9s %9s\n",
 		"instance", "calls", "bash", "list_changes", "claims", "conflicts", "nodes", "x-par", "in+cache", "out", "cost")
 	for _, i := range c.Instances {
@@ -1272,7 +1346,20 @@ func scoreRun(ctx context.Context, s *store.Store, explorationID int64, runs []I
 	if err != nil {
 		return nil, err
 	}
-	return scoreCoordination(CoordinationInput{Transcripts: ts, Findings: findings, Edges: edges, Kills: kills, Lease: lease, Renewal: renewal}), nil
+	c := scoreCoordination(CoordinationInput{Transcripts: ts, Findings: findings, Edges: edges, Kills: kills, Lease: lease, Renewal: renewal})
+	changes, err := s.ListTargetChanges(ctx, explorationID, false)
+	if err != nil {
+		return nil, err
+	}
+	threshold := tools.DefaultUnownedChangeThreshold
+	if v := os.Getenv("ARTEX_UNOWNED_CHANGE_THRESHOLD"); v != "" {
+		if threshold, err = tools.ParseUnownedChangeThreshold(v); err != nil {
+			return nil, err
+		}
+	}
+	c.UnownedThreshold = threshold.String()
+	c.UnownedChanges = unownedChanges(changes, threshold)
+	return c, nil
 }
 
 // serverRenewsClaims reports whether the artex-cc binary's start_intent says

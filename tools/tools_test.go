@@ -87,6 +87,10 @@ func (m *mockStore) ListClaims(_ context.Context, _ int64, _ string) ([]HeldClai
 	return nil, nil
 }
 
+func (m *mockStore) IntentLeases(_ context.Context, _ int64, _ []int64, _ string) ([]ClaimLease, error) {
+	return nil, nil
+}
+
 func (m *mockStore) RecordTargetChange(_ context.Context, _ int64, _ TargetChangeInput) (*TargetChangeRecord, error) {
 	return nil, nil
 }
@@ -97,6 +101,10 @@ func (m *mockStore) RecordTargetRestore(_ context.Context, _ int64, _ []int64, _
 
 func (m *mockStore) ListTargetChanges(_ context.Context, _ int64, _ bool) ([]TargetChange, error) {
 	return nil, nil
+}
+
+func (m *mockStore) AdoptTargetChanges(_ context.Context, _, _ int64, _ string, _ []int64) (*AdoptResult, error) {
+	return &AdoptResult{}, nil
 }
 
 func (m *mockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]Node, error) {
@@ -159,8 +167,20 @@ func (m *mockStore) ListConstraints(_ context.Context, _ int64) ([]Constraint, e
 	return nil, nil
 }
 
-func (m *mockStore) AddTaskScope(_ context.Context, _ int64, _, _, _, _ string) error {
+func (m *mockStore) ListScopeEntries(_ context.Context, _ int64) ([]ScopeEntry, error) {
+	return nil, nil
+}
+
+func (m *mockStore) ApproveScopeEntry(_ context.Context, _ int64, _ string, _ int64) error {
 	return nil
+}
+
+func (m *mockStore) DeleteScopeEntry(_ context.Context, _ int64, _ string, _ int64) error {
+	return nil
+}
+
+func (m *mockStore) AddTaskScope(_ context.Context, _ int64, _, _, _, _ string) (bool, error) {
+	return false, nil
 }
 
 func (m *mockStore) ListTaskScope(_ context.Context, _ int64) ([]int64, error) {
@@ -174,9 +194,40 @@ func (m *mockStore) ListScopeRules(_ context.Context, _ int64) ([]ScopeRule, err
 func (m *mockStore) IsInScope(_ context.Context, _ int64, _ string) (bool, string, string, error) {
 	return true, "mock: always in scope", "", nil
 }
+func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]ScopeCheck, error) {
+	out := make([]ScopeCheck, len(targets))
+	for i := range out {
+		out[i] = ScopeCheck{InScope: true, Reason: "mock: always in scope"}
+	}
+	return out, nil
+}
 
 func (m *mockStore) UpdateNodeFields(_ context.Context, _ int64, _ string, _ map[string]any) error {
 	return nil
+}
+
+func (m *mockStore) ReopenNode(_ context.Context, _, _ int64, _, _ string) (*ReopenResult, error) {
+	return nil, nil
+}
+
+func (m *mockStore) ConsumeHint(_ context.Context, _, _ int64, _, _ string) error {
+	return nil
+}
+
+func (m *mockStore) ReactivateHint(_ context.Context, _, _ int64, _, _ string) error {
+	return nil
+}
+
+func (m *mockStore) ListHints(_ context.Context, _ int64) ([]Hint, error) {
+	return nil, nil
+}
+
+func (m *mockStore) ReleaseIntent(_ context.Context, _, _ int64, _, _, _ string) error {
+	return nil
+}
+
+func (m *mockStore) ReleaseHolderClaims(_ context.Context, _ string) (int64, error) {
+	return 0, nil
 }
 
 func (m *mockStore) ExportEngagementData(_ context.Context, _ int64) (*EngagementExport, error) {
@@ -220,6 +271,10 @@ func (m *mockStore) BindFindingTraffic(_ context.Context, _ int64, _, _, _ strin
 }
 
 func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]TrafficBinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }
 
@@ -359,4 +414,17 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 	if !strings.Contains(result.Content, `"findings_total"`) {
 		t.Fatalf("expected content to contain findings_total, got: %s", result.Content)
 	}
+	if !strings.Contains(result.Content, `"data_note":"`+overviewDataNote+`"`) {
+		t.Fatalf("expected content to carry the data note, got: %s", result.Content)
+	}
+}
+
+func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*WrapupRows, error) {
+	return &WrapupRows{Now: time.Now()}, nil
+}
+
+func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig WrapupSignal) (*WrapupRows, error) {
+	now := time.Now()
+	rows, err := PlanWrapup(nil, sig, now)
+	return &WrapupRows{Rows: rows, Now: now}, err
 }

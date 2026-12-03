@@ -19,7 +19,7 @@
 
 </div>
 
-ARTEX is an autonomous penetration testing platform that exposes [upstream ARTEX](https://github.com/BaaRai/ARTEX)'s pentest model as MCP tools Claude Code calls through your existing Claude subscription. Asset graph, exploration tracking, finding management, coverage recording, traffic capture, and report generation, exposed as 65 MCP tools. No separate LLM API key, no token budget, no agent loop of its own.
+ARTEX is an autonomous penetration testing platform that exposes [upstream ARTEX](https://github.com/BaaRai/ARTEX)'s pentest model as MCP tools Claude Code calls through your existing Claude subscription. Asset graph, exploration tracking, finding management, coverage recording, traffic capture, and report generation, exposed as 71 MCP tools. No separate LLM API key, no token budget, no agent loop of its own.
 
 You bring the brain. ARTEX brings the hands.
 
@@ -88,7 +88,15 @@ ARTEX + Claude Opus 5.5 against [Forest](https://app.hackthebox.com/machines/For
 brew install --cask sresarehumantoo/tap/artex-cc
 ```
 
-Docker Compose, pre-built binaries and `go install` are covered in [Getting started](https://artex-cc.com/docs/getting-started/).
+Or run everything, web UI included, with Docker from a checkout:
+
+```sh
+docker compose up
+```
+
+The `artex` container prints the URL to open (`http://localhost:9400`) and a one-time setup token for the first login. If the containers were already running, print it again with `docker compose exec artex artex-cc web-info --data /app/data`.
+
+Pre-built binaries, `go install` and more Docker options are covered in [Getting started](https://artex-cc.com/docs/getting-started/).
 
 ## Quick start
 
@@ -106,7 +114,7 @@ Add the server to Claude Code (`~/.claude.json` or a project `.mcp.json`):
   "mcpServers": {
     "artex": {
       "command": "artex-cc",
-      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"]
+      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"]
     }
   }
 }

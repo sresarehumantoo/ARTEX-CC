@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -369,49 +370,88 @@ func TestAddTaskScopeValidation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("zero task_id", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 0, "keyword", "test", "", "")
+		_, err := s.AddTaskScope(ctx, 0, "keyword", "test", "", "")
 		if err == nil || !strings.Contains(err.Error(), "task_id") {
 			t.Errorf("want task_id error, got %v", err)
 		}
 	})
 
 	t.Run("empty value", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "keyword", "", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "keyword", "", "", "")
 		if err == nil || !strings.Contains(err.Error(), "value must not be empty") {
 			t.Errorf("want empty value error, got %v", err)
 		}
 	})
 
 	t.Run("unknown kind", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "bogus", "test", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "bogus", "test", "", "")
 		if err == nil || !strings.Contains(err.Error(), "unknown scope kind") {
 			t.Errorf("want unknown kind error, got %v", err)
 		}
 	})
 
 	t.Run("invalid IP", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid IP") {
 			t.Errorf("want invalid IP error, got %v", err)
 		}
 	})
 
 	t.Run("invalid CIDR", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "cidr", "not-a-cidr", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "cidr", "not-a-cidr", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid CIDR") {
 			t.Errorf("want invalid CIDR error, got %v", err)
 		}
 	})
 
+	t.Run("public suffix", func(t *testing.T) {
+		for _, c := range []struct{ kind, value string }{
+			{"root_domain", "com"},
+			{"root_domain", "co.uk"},
+			{"subdomain", "*.com"},
+			{"subdomain", "*.github.io"},
+		} {
+			_, err := s.AddTaskScope(ctx, 1, c.kind, c.value, "", "")
+			if err == nil || !strings.Contains(err.Error(), "public suffix") {
+				t.Errorf("AddTaskScope(%s, %q) = %v, want public suffix error", c.kind, c.value, err)
+			}
+		}
+	})
+
+	t.Run("cidr too broad", func(t *testing.T) {
+		for _, v := range []string{"0.0.0.0/0", "::ffff:0.0.0.0/96", "8.0.0.0/8"} {
+			_, err := s.AddTaskScope(ctx, 1, "cidr", v, "", "")
+			if err == nil || !strings.Contains(err.Error(), "too broad") {
+				t.Errorf("AddTaskScope(cidr, %q) = %v, want too broad error", v, err)
+			}
+		}
+	})
+
+	t.Run("public ipv4 error suggests splitting", func(t *testing.T) {
+		_, err := s.AddTaskScope(ctx, 1, "cidr", "8.0.0.0/8", "", "")
+		if err == nil || !strings.Contains(err.Error(), "/16 rules") {
+			t.Errorf("want a hint to split into /16 rules, got %v", err)
+		}
+	})
+
+	t.Run("ip as domain", func(t *testing.T) {
+		for _, kind := range []string{"root_domain", "subdomain"} {
+			_, err := s.AddTaskScope(ctx, 1, kind, "10.10.10.10", "", "")
+			if err == nil || !strings.Contains(err.Error(), "ip or cidr entry") {
+				t.Errorf("AddTaskScope(%s, 10.10.10.10) = %v, want ip or cidr hint", kind, err)
+			}
+		}
+	})
+
 	t.Run("invalid subdomain dot only", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "subdomain", ".", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "subdomain", ".", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid subdomain") {
 			t.Errorf("want invalid subdomain error, got %v", err)
 		}
 	})
 
 	t.Run("wildcard root domain", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "root_domain", "*.example.com", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "root_domain", "*.example.com", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid root domain") {
 			t.Errorf("want invalid root domain error, got %v", err)
 		}
@@ -419,7 +459,7 @@ func TestAddTaskScopeValidation(t *testing.T) {
 
 	t.Run("invalid wildcard subdomain", func(t *testing.T) {
 		for _, v := range []string{"*", "*.", "api.*.example.com", "*.*.example.com"} {
-			err := s.AddTaskScope(ctx, 1, "subdomain", v, "", "")
+			_, err := s.AddTaskScope(ctx, 1, "subdomain", v, "", "")
 			if err == nil || !strings.Contains(err.Error(), "invalid subdomain") {
 				t.Errorf("%q: want invalid subdomain error, got %v", v, err)
 			}
@@ -427,9 +467,46 @@ func TestAddTaskScopeValidation(t *testing.T) {
 	})
 
 	t.Run("default source is agent", func(t *testing.T) {
-		err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
+		_, err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", "")
 		if err == nil || !strings.Contains(err.Error(), "invalid IP") {
 			t.Errorf("want invalid IP error, got %v", err)
 		}
 	})
+}
+
+func TestParseScopeCheckRuleSkipsTooBroad(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ kind, domain, net string }{
+		{"domain", "*.com", ""},
+		{"root_domain", "co.uk", ""},
+		{"subdomain", "*.np", ""},
+		{"cidr", "", "0.0.0.0/0"},
+		{"cidr", "", "::ffff:0.0.0.0/96"},
+		{"ip", "", "::/0"},
+	} {
+		r := parseScopeCheckRule(c.kind, c.domain, c.net)
+		if r == nil || !r.tooBroad || r.net != nil || r.domain != "" {
+			t.Errorf("parseScopeCheckRule(%s, %q, %q) = %+v, want a skipped rule", c.kind, c.domain, c.net, r)
+		}
+	}
+}
+
+func TestScopeBreadthLabRanges(t *testing.T) {
+	t.Parallel()
+	for _, d := range []string{"home.arpa", "*.home.arpa", "nas.home.arpa", "10.10.10.10"} {
+		if err := checkDomainBreadth(d); err != nil {
+			t.Errorf("checkDomainBreadth(%q) = %v, want nil", d, err)
+		}
+	}
+	for _, v := range []string{"127.0.0.0/8", "10.0.0.0/8", "::ffff:127.0.0.0/104"} {
+		if err := checkPrefixBreadth(netip.MustParsePrefix(v)); err != nil {
+			t.Errorf("checkPrefixBreadth(%s) = %v, want nil", v, err)
+		}
+	}
+	// A root_domain rule stored as an IP is not too broad, so it must not be
+	// reported as a skipped rule. Domain rules only match hostnames, so it never
+	// matches the address itself.
+	if r := parseScopeCheckRule("root_domain", "10.10.10.10", ""); r == nil || r.tooBroad {
+		t.Errorf("stored IP root_domain rule = %+v, want it kept", r)
+	}
 }

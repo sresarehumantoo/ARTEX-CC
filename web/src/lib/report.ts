@@ -1,4 +1,21 @@
-import type { Activity, Asset, EngagementData, Finding } from './types'
+import type { Activity, Asset, EngagementData, Finding, GraphNode, Hint } from './types'
+
+export function hintLabel(h: GraphNode): string {
+  const loose = h as GraphNode & { label?: string; text?: string }
+  return loose.label || loose.text || (h.payload?.text as string) || (h.payload?.label as string) || `Hint #${h.id}`
+}
+
+export function hintStatus(h: Hint): string {
+  const p = h.payload ?? {}
+  if (h.state === 'consumed') {
+    let s = `consumed by ${String(p.consumed_by ?? 'unknown')}`
+    if (typeof p.consumed_at === 'string') s += ` at ${p.consumed_at}`
+    if (typeof p.consume_note === 'string' && p.consume_note) s += `: ${p.consume_note}`
+    return s
+  }
+  if (h.expired) return `expired at ${String(p.expires_at)}`
+  return h.state
+}
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'] as const
 
@@ -42,6 +59,7 @@ export function generateReport(findings: Finding[], engagementData?: EngagementD
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.dismissed) md += `- **Dismissed**\n`
+    if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`
     if (f.merged_into) md += `- **Merged into:** #${f.merged_into}\n`
     md += `\n---\n\n`
   }
@@ -135,6 +153,7 @@ export function generateFullReport(
     md += `${f.summary}\n\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
+    if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`
     md += `\n`
   }
 
@@ -187,8 +206,7 @@ export function generateFullReport(
   if (engagement.hints.length > 0) {
     md += `### Hints\n\n`
     for (const h of engagement.hints) {
-      const text = (h.payload.text as string) ?? (h.payload.label as string) ?? `Hint #${h.id}`
-      md += `- ${text}\n`
+      md += `- ${hintLabel(h)} (${hintStatus(h)})\n`
     }
     md += `\n`
   }

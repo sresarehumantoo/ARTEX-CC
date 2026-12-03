@@ -13,13 +13,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/config"
 	"github.com/SREsAreHumanToo/ARTEX-CC/identity"
 	"github.com/SREsAreHumanToo/ARTEX-CC/mcpserver"
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 const (
@@ -30,6 +35,7 @@ const (
 
 var ErrRunnerAtCapacity = errors.New("too many running conversations")
 var ErrNotRunning = errors.New("conversation is not running")
+var ErrShuttingDown = errors.New("the server is shutting down")
 
 type ChatRunner interface {
 	Bind(store *ChatStore, hub *Hub)
@@ -52,18 +58,45 @@ type Runner struct {
 	mu        sync.Mutex
 	processes map[string]*runningConv
 	afterExit func(id string)
+	release   func(ctx context.Context, holder string) (int64, error)
+	onAlert   func(Alert)
+	wrapup    *runnerWrapup
+
+	shell          ShellConfig
+	userConfig     bool
+	shellExe       string
+	shellScript    string
+	shellEnvPath   string
+	execMu         sync.Mutex
+	execIDs        *execIDTable
+	scopeToken     string
+	scopeTokenPath string
+	hookURL        string
+	now            func() time.Time
+	// shuttingDown makes Start refuse once StopAll begins.
+	shuttingDown atomic.Bool
 }
 
 type runningConv struct {
 	cmd       *exec.Cmd
 	mcpConfig string
+	settings  string
 	stdin     io.WriteCloser
 	cancel    context.CancelFunc
 	sessionID string
+	model     string
 	done      chan struct{}
 	exited    atomic.Bool
 	stopping  atomic.Bool
 	stderr    *limitedBuffer
+	started   time.Time
+	lastCost  float64
+	// readUsage is set once the runner has acted on the process's first
+	// rate limit reading.
+	readUsage atomic.Bool
+	// toolResulted is set once the process has reported a tool result,
+	// after which claude has sent its first usage reading if it sends any.
+	toolResulted atomic.Bool
 }
 
 type limitedBuffer struct {
@@ -93,13 +126,118 @@ func NewRunner(claudeBin, mcpConfig, dataDir string, maxConversations int) *Runn
 	if maxConversations <= 0 {
 		maxConversations = defaultMaxConversations
 	}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
 	return &Runner{
 		claudeBin: claudeBin,
 		mcpConfig: mcpConfig,
 		dataDir:   dataDir,
 		maxConvs:  maxConversations,
 		processes: make(map[string]*runningConv),
+		now:       time.Now,
 	}
+}
+
+const chatWorkspacesDir = "chat-workspaces"
+
+func (r *Runner) workspace(id string) (string, error) {
+	dir := filepath.Join(r.dataDir, chatWorkspacesDir, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // id is a UUID-validated conversation id
+		return "", err
+	}
+	if err := r.chownWorkspace(id, dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// workspaceDenySettings denies Claude Code's file tools everything in the
+// data directory except the conversation's own workspace. Deny rules always
+// beat allow rules, a rule matching a directory covers everything below it,
+// and character classes cannot be negated, so the rules name every other
+// entry instead of the whole tree: what ARTEX writes there, whatever else is
+// there now, and every other UUID-named workspace. They also override an
+// operator's own allow rules. Bash is only checked against them on a
+// best-effort basis, so they are not a boundary against a shell.
+func workspaceDenySettings(dataDir, id string) (string, error) {
+	owned := append(config.OwnedPaths(), "traffic")
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return "", err
+	}
+	var present []string
+	for _, e := range entries {
+		if e.Name() != chatWorkspacesDir {
+			present = append(present, e.Name())
+		}
+	}
+	dirs := []string{dataDir}
+	if real, err := filepath.EvalSymlinks(dataDir); err == nil && real != dataDir {
+		dirs = append(dirs, real)
+	}
+	var deny []string
+	for _, d := range dirs {
+		base := "/" + filepath.ToSlash(d)
+		patterns := otherWorkspacePatterns(base+"/"+chatWorkspacesDir, id)
+		for _, n := range owned {
+			// The ?* form covers .tmp files and the temp file a key rotation writes.
+			patterns = append(patterns, base+"/"+n, base+"/"+n+"?*")
+		}
+		for _, n := range present {
+			patterns = append(patterns, base+"/"+n)
+		}
+		for _, p := range patterns {
+			deny = append(deny, "Read("+p+")", "Edit("+p+")")
+		}
+	}
+	data, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": deny}})
+	return string(data), err
+}
+
+// writeWorkspaceSettings writes the deny rules to a file next to the
+// conversation MCP configs, since for a crowded data directory they can
+// outgrow the limit on a single command-line argument.
+func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
+	data, err := workspaceDenySettings(r.dataDir, id)
+	if err != nil {
+		return "", err
+	}
+	if hooks := r.shellHooks(id); hooks != nil {
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(data), &settings); err != nil {
+			return "", err
+		}
+		settings["hooks"] = hooks
+		b, err := json.Marshal(settings)
+		if err != nil {
+			return "", err
+		}
+		data = string(b)
+	}
+	dir := filepath.Join(r.dataDir, "chat-mcp")
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // dir is the data dir's chat-mcp
+		return "", err
+	}
+	path := filepath.Join(dir, id+".settings.json")
+	return path, os.WriteFile(path, []byte(data), 0o600) //nolint:gosec // id is a UUID-validated conversation id
+}
+
+const uuidChars = "0123456789abcdef"
+
+// otherWorkspacePatterns matches every UUID-named entry of dir except keep:
+// names that first differ from keep at some position, its strict prefixes,
+// and names extending it.
+func otherWorkspacePatterns(dir, keep string) []string {
+	var out []string
+	for i := range len(keep) {
+		class := strings.ReplaceAll(uuidChars+"-", keep[i:i+1], "")
+		out = append(out, dir+"/"+keep[:i]+"["+class+"]*")
+		if i > 0 {
+			out = append(out, dir+"/"+keep[:i])
+		}
+	}
+	return append(out, dir+"/"+keep+"?*")
 }
 
 type mcpConfigFile struct {
@@ -147,9 +285,11 @@ func WriteMCPConfig(dataDir, listenAddr, token string) (string, error) {
 
 // conversationMCPConfig writes a copy of the runner's MCP config whose artex
 // server also sends a freshly minted chat/<id> identity, so the conversation
-// holds its own claims and keeps them when it resumes after a server restart.
+// holds its own claims. They end when its process exits, including at
+// shutdown through StopAll; resumed under the same identity, it can renew
+// any that nobody took over in the meantime.
 func (r *Runner) conversationMCPConfig(id string) (string, error) {
-	token, err := r.signer.Issue("chat/"+id, identity.DefaultTTL)
+	token, err := r.signer.Issue(conversationIdentity(id), identity.DefaultTTL)
 	if err != nil {
 		return "", err
 	}
@@ -197,6 +337,45 @@ func (r *Runner) SetIdentitySigner(s *identity.Signer) {
 	r.signer = s
 }
 
+// SetClaimReleaser sets how the runner ends a conversation's intent claims
+// once its claude process exits. Each conversation has its own identity, so
+// the exit means that holder is gone and other agents need not wait out the
+// lease to take its intents over.
+func (r *Runner) SetClaimReleaser(fn func(ctx context.Context, holder string) (int64, error)) {
+	r.release = fn
+}
+
+// SetAlertPublisher sets how the runner passes its alerts to other
+// processes, besides broadcasting them to this one's SSE clients.
+func (r *Runner) SetAlertPublisher(fn func(Alert)) {
+	r.onAlert = fn
+}
+
+func (r *Runner) releaseClaims(id, reason string) {
+	if r.release == nil || r.signer == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	holder := tools.IdentityHolder(conversationIdentity(id))
+	n, err := r.release(ctx, holder)
+	switch {
+	case err != nil:
+		slog.Warn("releasing intent claims of a conversation", "conversation", id, "reason", reason, "err", err)
+	case n > 0:
+		slog.Info("released intent claims of a conversation", "conversation", id, "reason", reason, "claims", n)
+		al := ClaimsReleased{Holder: tools.OwnerLabel(holder), Count: n, Reason: reason, ConversationID: id}.Alert()
+		publishGlobal(r.hub, al.Type, al.Data)
+		if r.onAlert != nil {
+			r.onAlert(al)
+		}
+	}
+}
+
+func conversationIdentity(id string) string {
+	return "chat/" + id
+}
+
 func (r *Runner) Available() bool {
 	_, err := exec.LookPath(r.claudeBin)
 	return err == nil
@@ -207,6 +386,17 @@ func (r *Runner) Running(id string) bool {
 	defer r.mu.Unlock()
 	rc, ok := r.processes[id]
 	return ok && !rc.exited.Load()
+}
+
+// processDone is closed when the conversation's running process ends, and
+// nil when none runs.
+func (r *Runner) processDone(id string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rc := r.processes[id]; rc != nil {
+		return rc.done
+	}
+	return nil
 }
 
 func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt string) error {
@@ -220,6 +410,9 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		r.mu.Unlock()
 		<-old.done
 		r.mu.Lock()
+	}
+	if r.shuttingDown.Load() {
+		return ErrShuttingDown
 	}
 	var settings LLMSettings
 	if r.settings != nil {
@@ -247,18 +440,29 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if model == "" {
 		model = settings.DefaultModel
 	}
+	workDir, err := r.workspace(id)
+	if err != nil {
+		return fmt.Errorf("create conversation workspace: %w", err)
+	}
+	settingsFile, err := r.writeWorkspaceSettings(id)
+	if err != nil {
+		return fmt.Errorf("write conversation settings: %w", err)
+	}
 	mcpConfig := r.mcpConfig
+	started := false
+	defer func() {
+		if !started {
+			os.Remove(settingsFile) //nolint:gosec // settingsFile was just written by writeWorkspaceSettings
+			if mcpConfig != r.mcpConfig {
+				os.Remove(mcpConfig) //nolint:gosec // mcpConfig was just written by conversationMCPConfig
+			}
+		}
+	}()
 	if r.signer != nil {
 		if mcpConfig, err = r.conversationMCPConfig(id); err != nil {
 			return fmt.Errorf("write conversation mcp config: %w", err)
 		}
 	}
-	started := false
-	defer func() {
-		if !started && mcpConfig != r.mcpConfig {
-			os.Remove(mcpConfig) //nolint:gosec // mcpConfig was just written by conversationMCPConfig
-		}
-	}()
 
 	args := []string{
 		"-p",
@@ -268,8 +472,11 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--max-turns", strconv.Itoa(maxTurns),
 		"--mcp-config", mcpConfig,
 		"--strict-mcp-config",
+		"--settings", settingsFile,
 		"--allowedTools", "mcp__artex__*",
 	}
+	args = append(args, r.shellArgs()...)
+	args = append(args, r.configArgs()...)
 	if model != "" {
 		args = append(args, "--model", model)
 	}
@@ -279,7 +486,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if conv.SessionID != "" {
 		args = append(args, "--resume", conv.SessionID)
 	}
-	var env []string
+	env := append(r.shellEnv(id), r.configEnv()...)
 	if settings.SubagentModel != "" {
 		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL="+settings.SubagentModel)
 	}
@@ -313,7 +520,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(runCtx, r.claudeBin, args...) //nolint:gosec // claudeBin is the operator's --claude-bin setting
-	cmd.Dir = r.dataDir
+	cmd.Dir = workDir
 	cmd.Env = append(os.Environ(), env...)
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
@@ -335,15 +542,26 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		return fmt.Errorf("start claude: %w", err)
 	}
 	started = true
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health == nil {
+			c.Health = &ChatHealth{}
+		}
+		c.Health.RequestedModel, c.Health.Model, c.Health.ModelMismatch = model, "", false
+		clearStaleHealth(c.Health, time.Now())
+	}); err != nil {
+		slog.Error("storing requested model", "conversation", id, "err", err)
+	}
 
 	rc := &runningConv{
 		cmd:       cmd,
 		mcpConfig: mcpConfig,
+		settings:  settingsFile,
 		stdin:     stdin,
 		cancel:    cancel,
 		sessionID: conv.SessionID,
 		done:      make(chan struct{}),
 		stderr:    stderr,
+		started:   r.now(),
 	}
 	r.processes[id] = rc
 	go r.pump(id, rc, stdout)
@@ -368,19 +586,32 @@ func (r *Runner) Send(id, message string) error {
 	if err != nil {
 		return err
 	}
+	// Set running first: a fast result written back before this returns
+	// would otherwise have its idle or limited status overwritten.
+	r.setStatus(id, ChatStatusRunning)
 	if _, err := rc.stdin.Write(append(line, '\n')); err != nil {
 		return fmt.Errorf("write to claude: %w", err)
 	}
-	r.setStatus(id, ChatStatusRunning)
 	return nil
 }
 
+// Stop is an operator's stop: it also cancels a scheduled resume and leaves
+// the conversation idle, even one the runner marked limited.
 func (r *Runner) Stop(id string) error {
+	r.CancelResume(id)
+	r.stopProcess(id)
+	r.forceIdle(id)
+	return nil
+}
+
+// stopProcess interrupts the conversation's process and waits for it to
+// exit, killing it after stopGracePeriod. It leaves a limited status alone.
+func (r *Runner) stopProcess(id string) {
 	r.mu.Lock()
 	rc := r.processes[id]
 	r.mu.Unlock()
 	if rc == nil {
-		return nil
+		return
 	}
 	rc.stopping.Store(true)
 	_ = interruptProcessGroup(rc.cmd)
@@ -390,10 +621,17 @@ func (r *Runner) Stop(id string) error {
 		rc.cancel()
 		<-rc.done
 	}
-	return nil
 }
 
-func (r *Runner) StopAll() {
+// StopAll stops every conversation for shutdown and refuses new starts from
+// then on. ctx's deadline bounds the wrap-up it first gives conversations in
+// a turn; see shutdownWrapup. The processes are listed again after that
+// wait, so none started in the meantime outlives serve.
+func (r *Runner) StopAll(ctx context.Context) {
+	r.shuttingDown.Store(true)
+	if ids := r.runningIDs(); len(ids) > 0 {
+		r.shutdownWrapup(ctx, ids)
+	}
 	r.mu.Lock()
 	ids := make([]string, 0, len(r.processes))
 	for id := range r.processes {
@@ -405,10 +643,11 @@ func (r *Runner) StopAll() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r.Stop(id) //nolint:errcheck
+			r.stopProcess(id)
 		}()
 	}
 	wg.Wait()
+	r.endShutdownRow(ctx)
 }
 
 func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
@@ -423,10 +662,13 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 	}
 	err := rc.cmd.Wait()
 	rc.exited.Store(true)
+	r.releaseClaims(id, ReleaseExited)
+	r.forgetActivity(id)
 	if r.afterExit != nil {
 		r.afterExit(id)
 	}
 	rc.cancel()
+	os.Remove(rc.settings)
 	if rc.mcpConfig != r.mcpConfig {
 		os.Remove(rc.mcpConfig)
 	}
@@ -437,6 +679,13 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 			msg = err.Error()
 		}
 		r.emit(id, ChatEvent{Kind: ChatKindError, Text: msg, IsError: true})
+	}
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health != nil {
+			clearStaleHealth(c.Health, time.Now())
+		}
+	}); err != nil && !errors.Is(err, ErrConversationNotFound) {
+		slog.Error("clearing conversation health", "conversation", id, "err", err)
 	}
 	r.setStatus(id, ChatStatusIdle)
 
@@ -462,11 +711,122 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 			slog.Error("storing session id", "conversation", id, "err", err)
 		}
 	}
+	switch parsed.model {
+	case "":
+	case rc.model:
+		parsed.model = ""
+	default:
+		rc.model = parsed.model
+	}
+	r.touch(id)
+	if res := parsed.result; res != nil && res.Usage != nil {
+		turn := costDelta(rc.lastCost, res.Usage.CostUSD)
+		rc.lastCost = res.Usage.CostUSD
+		res.Usage.TurnCostUSD = &turn
+	}
+	rateLimitChanged, stuck := r.observe(id, parsed)
+	if rateLimitChanged {
+		r.emit(id, ChatEvent{Kind: ChatKindRateLimit, RateLimit: parsed.rateLimit})
+	}
 	for _, ev := range parsed.events {
 		r.emit(id, ev)
 	}
-	if parsed.turnDone {
-		r.setStatus(id, ChatStatusIdle)
+	if !rc.toolResulted.Load() && slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
+		defer rc.toolResulted.Store(true)
+	}
+	if stuck {
+		r.releaseClaims(id, ReleaseStuck)
+	}
+	if parsed.rateLimit != nil {
+		hold := ""
+		if !rc.readUsage.Load() {
+			hold = id
+		}
+		r.wrapupRateLimit(hold, parsed.rateLimit)
+		rc.readUsage.Store(true)
+	}
+	if parsed.result != nil {
+		r.wrapupResult(id, parsed.result)
+	}
+}
+
+// stuckErrorResults is how many error results in a row mark a conversation
+// as stuck, so its intent claims are released before the process exits.
+const stuckErrorResults = 3
+
+// observe folds a line's degraded-agent signals into the conversation's
+// health and, at the end of a turn, its status. It reports whether the rate
+// limit status changed and whether the conversation is now stuck.
+func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool) {
+	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.result == nil {
+		return false, false
+	}
+	var status string
+	var changed bool
+	_, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health == nil {
+			c.Health = &ChatHealth{}
+		}
+		h := c.Health
+		before, beforeStatus := *h, c.Status
+		defer func() { changed = c.Status != beforeStatus || !reflect.DeepEqual(before, *h) }()
+		if p.model != "" {
+			h.Model = p.model
+			h.ModelMismatch = modelMismatch(h.RequestedModel, p.model)
+		}
+		if rl := p.rateLimit; rl != nil {
+			rateLimitChanged = h.RateLimit == nil || h.RateLimit.Status != rl.Status || h.RateLimit.RateLimitType != rl.RateLimitType
+			h.RateLimit = rl
+		}
+		if p.retry != nil {
+			h.APIRetries++
+			h.LastRetryError = p.retry.APIError
+		}
+		if p.refusal != "" {
+			h.Refusal = p.refusal
+		}
+		res := p.result
+		if res == nil {
+			status = c.Status
+			return
+		}
+		h.APIRetries, h.LastRetryError = 0, ""
+		if res.IsError {
+			h.ErrorResults++
+			h.TerminalReason, h.APIError = res.TerminalReason, res.APIError
+		} else {
+			h.ErrorResults = 0
+			h.TerminalReason, h.APIError, h.Refusal = "", "", ""
+			if h.RateLimit != nil && h.RateLimit.Status == "rejected" {
+				h.RateLimit = nil
+			}
+		}
+		c.Status = ChatStatusIdle
+		if res.APIError == "usage_limit_reached" {
+			c.Status = ChatStatusLimited
+		}
+		status = c.Status
+		stuck = (c.Status == ChatStatusLimited && beforeStatus != ChatStatusLimited) || h.ErrorResults == stuckErrorResults
+	})
+	if err != nil {
+		if !errors.Is(err, ErrConversationNotFound) {
+			slog.Error("updating conversation health", "conversation", id, "err", err)
+		}
+		return false, false
+	}
+	if changed {
+		r.publishStatus(id, status)
+	}
+	return rateLimitChanged, stuck
+}
+
+// clearStaleHealth drops signals that describe a process or limit window that
+// is over: retries of a turn that no longer runs, and a rate limit whose reset
+// time has passed.
+func clearStaleHealth(h *ChatHealth, now time.Time) {
+	h.APIRetries, h.LastRetryError = 0, ""
+	if h.RateLimit != nil && h.RateLimit.ResetsAt > 0 && h.RateLimit.ResetsAt <= now.Unix() {
+		h.RateLimit = nil
 	}
 }
 
@@ -477,6 +837,9 @@ func (r *Runner) emit(id string, ev ChatEvent) {
 func (r *Runner) setStatus(id, status string) {
 	var changed bool
 	_, err := r.store.Update(id, func(c *Conversation) {
+		if status == ChatStatusIdle && (c.Status == ChatStatusLimited || c.Status == ChatStatusHeld) {
+			return
+		}
 		changed = c.Status != status
 		c.Status = status
 	})
@@ -488,6 +851,26 @@ func (r *Runner) setStatus(id, status string) {
 	}
 	if changed {
 		r.publishStatus(id, status)
+	}
+}
+
+// forceIdle sets a stopped conversation idle, limited and held included,
+// dropping a held message.
+func (r *Runner) forceIdle(id string) {
+	var changed bool
+	_, err := r.store.Update(id, func(c *Conversation) {
+		changed = c.Status != ChatStatusIdle
+		c.Status = ChatStatusIdle
+		c.HeldMessage = ""
+	})
+	if err != nil {
+		if !errors.Is(err, ErrConversationNotFound) {
+			slog.Error("updating conversation status", "conversation", id, "err", err)
+		}
+		return
+	}
+	if changed {
+		r.publishStatus(id, ChatStatusIdle)
 	}
 }
 
@@ -522,23 +905,36 @@ func emitChatEvent(store *ChatStore, hub *Hub, id string, ev ChatEvent) {
 
 type parsedLine struct {
 	sessionID string
+	model     string
+	rateLimit *ChatRateLimit
+	retry     *ChatEvent
+	refusal   string
+	result    *ChatEvent
 	events    []ChatEvent
-	turnDone  bool
 }
 
 type claudeLine struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	SessionID string `json:"session_id"`
-	Message   struct {
-		Content json.RawMessage `json:"content"`
+	Type            string `json:"type"`
+	Subtype         string `json:"subtype"`
+	SessionID       string `json:"session_id"`
+	ParentToolUseID string `json:"parent_tool_use_id"`
+	Message         struct {
+		Content     json.RawMessage `json:"content"`
+		Model       json.RawMessage `json:"model"`
+		StopReason  json.RawMessage `json:"stop_reason"`
+		StopDetails json.RawMessage `json:"stop_details"`
 	} `json:"message"`
-	IsError      bool    `json:"is_error"`
-	Result       string  `json:"result"`
-	DurationMS   int64   `json:"duration_ms"`
-	NumTurns     int     `json:"num_turns"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	Usage        struct {
+	RateLimitInfo  json.RawMessage `json:"rate_limit_info"`
+	TerminalReason json.RawMessage `json:"terminal_reason"`
+	APIError       json.RawMessage `json:"api_error"`
+	APIErrorStatus json.RawMessage `json:"api_error_status"`
+	APIErrorType   json.RawMessage `json:"api_error_type"`
+	IsError        bool            `json:"is_error"`
+	Result         string          `json:"result"`
+	DurationMS     int64           `json:"duration_ms"`
+	NumTurns       int             `json:"num_turns"`
+	TotalCostUSD   float64         `json:"total_cost_usd"`
+	Usage          struct {
 		InputTokens         int `json:"input_tokens"`
 		OutputTokens        int `json:"output_tokens"`
 		CacheReadTokens     int `json:"cache_read_input_tokens"`
@@ -566,10 +962,33 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 	var out parsedLine
 	switch l.Type {
 	case "system":
-		if l.Subtype == "init" {
+		switch l.Subtype {
+		case "init":
 			out.sessionID = l.SessionID
+			var init struct {
+				Model json.RawMessage `json:"model"`
+			}
+			if json.Unmarshal(line, &init) == nil {
+				out.model = rawString(init.Model)
+			}
+		case "api_retry":
+			out.retry = parseAPIRetry(line)
+			if out.retry != nil {
+				out.events = append(out.events, *out.retry)
+			}
 		}
+	case "rate_limit_event":
+		out.rateLimit = parseRateLimitInfo(l.RateLimitInfo)
 	case "assistant", "user":
+		if l.Type == "assistant" {
+			// A subagent can run on another model than the conversation's.
+			if m := rawString(l.Message.Model); m != syntheticModel && l.ParentToolUseID == "" {
+				out.model = m
+			}
+			if rawString(l.Message.StopReason) == "refusal" {
+				out.refusal = refusalCategory(l.Message.StopDetails)
+			}
+		}
 		var blocks []claudeBlock
 		if json.Unmarshal(l.Message.Content, &blocks) != nil {
 			return out, nil
@@ -588,13 +1007,19 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 				out.events = append(out.events, ChatEvent{Kind: ChatKindToolResult, ToolID: b.ToolUseID, Text: flattenContent(b.Content), IsError: b.IsError})
 			}
 		}
+		for i := range out.events {
+			out.events[i].ParentToolUseID = l.ParentToolUseID
+		}
 	case "result":
 		out.sessionID = l.SessionID
-		out.turnDone = true
-		out.events = append(out.events, ChatEvent{
-			Kind:    ChatKindResult,
-			Text:    l.Result,
-			IsError: l.IsError,
+		ev := ChatEvent{
+			Kind:           ChatKindResult,
+			Text:           l.Result,
+			IsError:        l.IsError,
+			TerminalReason: rawString(l.TerminalReason),
+			APIError:       rawString(l.APIError),
+			APIErrorStatus: rawInt(l.APIErrorStatus),
+			APIErrorType:   rawString(l.APIErrorType),
 			Usage: &ChatUsage{
 				InputTokens:         l.Usage.InputTokens,
 				OutputTokens:        l.Usage.OutputTokens,
@@ -604,9 +1029,127 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 				DurationMS:          l.DurationMS,
 				NumTurns:            l.NumTurns,
 			},
-		})
+		}
+		out.result = &ev
+		out.events = append(out.events, ev)
 	}
 	return out, nil
+}
+
+// parseRateLimitInfo reads a rate_limit_event's rate_limit_info. Several of
+// its fields are undocumented, so a field of an unexpected shape is dropped
+// rather than failing the line.
+func parseRateLimitInfo(raw json.RawMessage) *ChatRateLimit {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	var rl ChatRateLimit
+	if json.Unmarshal(fields["status"], &rl.Status) != nil || rl.Status == "" {
+		return nil
+	}
+	_ = json.Unmarshal(fields["rateLimitType"], &rl.RateLimitType)
+	var util float64
+	if json.Unmarshal(fields["utilization"], &util) == nil {
+		rl.Utilization = &util
+	}
+	rl.ResetsAt = int64(rawInt(fields["resetsAt"]))
+	var windows map[string]json.RawMessage
+	if json.Unmarshal(fields["unifiedWindows"], &windows) == nil {
+		for name, w := range windows {
+			var wf map[string]json.RawMessage
+			var cw ChatRateWindow
+			if json.Unmarshal(w, &wf) != nil || json.Unmarshal(wf["utilization"], &cw.Utilization) != nil {
+				continue
+			}
+			cw.ResetsAt = int64(rawInt(wf["resetsAt"]))
+			_ = json.Unmarshal(wf["status"], &cw.Status)
+			if rl.Windows == nil {
+				rl.Windows = make(map[string]ChatRateWindow)
+			}
+			rl.Windows[name] = cw
+		}
+	}
+	return &rl
+}
+
+func parseAPIRetry(line []byte) *ChatEvent {
+	var r struct {
+		Attempt      json.RawMessage `json:"attempt"`
+		MaxRetries   json.RawMessage `json:"max_retries"`
+		RetryDelayMS json.RawMessage `json:"retry_delay_ms"`
+		ErrorStatus  json.RawMessage `json:"error_status"`
+		Error        json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(line, &r) != nil {
+		return nil
+	}
+	delay := time.Duration(rawInt(r.RetryDelayMS)) * time.Millisecond
+	return &ChatEvent{
+		Kind:           ChatKindAPIRetry,
+		Text:           fmt.Sprintf("API retry %d/%d in %s", rawInt(r.Attempt), rawInt(r.MaxRetries), delay),
+		APIError:       rawString(r.Error),
+		APIErrorStatus: rawInt(r.ErrorStatus),
+	}
+}
+
+// rawString and rawInt read optional stream-json fields leniently, so a field
+// of an unexpected type reads as empty instead of failing the whole line.
+func rawString(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+func rawInt(raw json.RawMessage) int {
+	var f float64
+	if json.Unmarshal(raw, &f) != nil {
+		return 0
+	}
+	return int(f)
+}
+
+func refusalCategory(raw json.RawMessage) string {
+	var d struct {
+		Category string `json:"category"`
+	}
+	if json.Unmarshal(raw, &d) == nil && d.Category != "" {
+		return d.Category
+	}
+	return "unspecified"
+}
+
+// syntheticModel is the model claude puts on assistant messages it writes
+// itself, such as an API error notice.
+const syntheticModel = "<synthetic>"
+
+var modelFamilies = map[string]bool{"opus": true, "sonnet": true, "haiku": true, "fable": true, "mythos": true}
+
+// modelMismatch reports whether claude runs a model other than the one
+// requested. An alias is compared by family and a full claude- ID by
+// equality, ignoring a context suffix such as [1m]. A request it cannot
+// resolve, or a model name that is not a claude- ID (as a gateway may
+// report), is never flagged.
+func modelMismatch(requested, actual string) bool {
+	trim := func(m string) string {
+		m, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(m)), "[")
+		return m
+	}
+	req, act := trim(requested), trim(actual)
+	rest, ok := strings.CutPrefix(act, "claude-")
+	if req == "" || !ok {
+		return false
+	}
+	if modelFamilies[req] {
+		family, _, _ := strings.Cut(rest, "-")
+		return family != req
+	}
+	if strings.HasPrefix(req, "claude-") {
+		return req != act
+	}
+	return false
 }
 
 func flattenContent(raw json.RawMessage) string {

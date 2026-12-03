@@ -46,12 +46,18 @@ var changeEvents = map[string]string{
 	"add_intent":      eventGraphChanged,
 	"record_fact":     eventGraphChanged,
 	"add_hint":        eventGraphChanged,
+	"ack_hint":        eventGraphChanged,
 	"set_goals":       eventGraphChanged,
 	"set_constraints": eventGraphChanged,
 	"prove_goal":      eventGraphChanged,
 	"start_intent":    eventGraphChanged,
 	"complete_intent": eventGraphChanged,
 	"cancel_intent":   eventGraphChanged,
+	"release_intent":  eventGraphChanged,
+
+	"request_wrapup": eventWrapupChanged,
+	"clear_wrapup":   eventWrapupChanged,
+	"wrapup_signal":  eventWrapupChanged,
 
 	"traffic_replay": eventTrafficChanged,
 	"traffic_clear":  eventTrafficChanged,
@@ -65,6 +71,12 @@ var changeEvents = map[string]string{
 	"capture_command_output": eventStoreChanged,
 	"goal_met":               eventStoreChanged,
 	"update_engagement":      eventStoreChanged,
+}
+
+// changeNames are the change names in changeEvents that are not tools:
+// processes without tools publish them, such as a wrap-up signal source.
+var changeNames = map[string]bool{
+	"wrapup_signal": true,
 }
 
 func changeEvent(toolName string) string {
@@ -135,11 +147,11 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	w.Write([]byte(": connected\n\n"))
-	flusher.Flush()
-
 	ch, unsubscribe := a.hub.Subscribe(globalTopic)
 	defer unsubscribe()
+
+	w.Write([]byte(": connected\n\n"))
+	flusher.Flush()
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()

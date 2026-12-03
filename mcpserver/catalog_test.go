@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogCount(t *testing.T) {
-	const want = 65
+	const want = 71
 	if got := len(Catalog()); got != want {
 		t.Fatalf("catalog has %d tools, want %d; update this count and the docs when adding or removing tools", got, want)
 	}
@@ -42,7 +42,20 @@ func TestCatalogEntries(t *testing.T) {
 			proxy++
 		}
 	}
-	if proxy != 12 {
-		t.Errorf("%d tools require the proxy, want 12", proxy)
+	if proxy != 13 {
+		t.Errorf("%d tools require the proxy, want 13", proxy)
+	}
+}
+
+func TestSessionToolsReadOnlyFlags(t *testing.T) {
+	got := map[string]bool{}
+	for _, tool := range SessionTools() {
+		got[tool.Name] = tool.ReadOnly
+	}
+	if ro, ok := got["list_sessions"]; !ok || !ro {
+		t.Errorf("list_sessions read-only = %v, present = %v", ro, ok)
+	}
+	if ro, ok := got["switch_engagement"]; !ok || ro {
+		t.Errorf("switch_engagement read-only = %v, present = %v", ro, ok)
 	}
 }

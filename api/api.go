@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -20,14 +21,23 @@ type API struct {
 	claudeBin string
 	hub       *Hub
 	changes   changeBatcher
+	unowned   unownedAlerts
 	logs      *LogBuffer
 	chat      *ChatStore
 	runner    ChatRunner
 
-	toolList []ToolInfo
+	toolList  []ToolInfo
+	gateTools map[string]bool
+
+	captureExec tools.ExecConfig
+
+	wrapupChanged   func()
+	approvals       approvalWaiters
+	approvalTimeout time.Duration
 
 	authRequired bool
 	allowedHosts []string
+	cookieSecure *bool
 	authMu       sync.Mutex
 	setupToken   string
 }
@@ -45,8 +55,30 @@ func WithRunner(r ChatRunner) Option {
 	return func(a *API) { a.runner = r }
 }
 
+// WithCaptureExec tells the runner hook how capture_command_output runs its
+// commands, so it gates them where they run.
+func WithCaptureExec(ec tools.ExecConfig) Option {
+	return func(a *API) { a.captureExec = ec }
+}
+
 func WithAllowedHosts(hosts []string) Option {
 	return func(a *API) { a.allowedHosts = hosts }
+}
+
+func WithCookieSecure(secure bool) Option {
+	return func(a *API) { a.cookieSecure = &secure }
+}
+
+// WithWrapupChanged installs a callback run after the web UI changes the
+// wrap-up state, so the MCP server in the same process drops its cache.
+// WithApprovalTimeout sets how long a tool call an intercept rule asks
+// about waits for the operator before it is denied.
+func WithApprovalTimeout(d time.Duration) Option {
+	return func(a *API) { a.approvalTimeout = d }
+}
+
+func WithWrapupChanged(fn func()) Option {
+	return func(a *API) { a.wrapupChanged = fn }
 }
 
 func WithClaudeBin(path string) Option {
@@ -71,6 +103,12 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
 			a.runner.Bind(a.chat, a.hub)
 			if r, ok := a.runner.(*Runner); ok {
 				r.SetSettings(a.llmSettings)
+				r.SetWrapup(a.store, a.explorationID, func(level string) {
+					if a.wrapupChanged != nil {
+						a.wrapupChanged()
+					}
+					a.Broadcast(eventWrapupChanged, map[string]any{"level": level})
+				})
 			}
 		}
 	}
@@ -88,6 +126,8 @@ func (a *API) Handler() http.Handler {
 	a.registerCredentialsRoutes(mux)
 	a.registerConstraintsRoutes(mux)
 	a.registerHintsRoutes(mux)
+	a.registerWrapupRoutes(mux)
+	a.registerScopeRoutes(mux)
 	a.registerEventsRoutes(mux)
 	a.registerLogsRoutes(mux)
 	a.registerTasksRoutes(mux)

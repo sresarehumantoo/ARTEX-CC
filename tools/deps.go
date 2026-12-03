@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,7 +21,7 @@ type Store interface {
 	// Companies
 	ListCompanies(ctx context.Context) ([]Company, error)
 	GetOrCreateCompany(ctx context.Context, name, logo string) (int64, error)
-	AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, skipped, invalid int, errors []string, err error)
+	AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, pending, invalid int, errors []string, err error)
 
 	// Findings
 	AddFinding(ctx context.Context, f FindingInput) (findingID, nodeID int64, err error)
@@ -50,15 +51,20 @@ type Store interface {
 	Edges(ctx context.Context, explorationID int64, limit int) ([]Edge, error)
 	ListChanges(ctx context.Context, explorationID, taskID int64, after ChangeCursor, limit int) ([]Change, error)
 	ListClaims(ctx context.Context, explorationID int64, owner string) ([]HeldClaim, error)
+	IntentLeases(ctx context.Context, explorationID int64, intentIDs []int64, host string) ([]ClaimLease, error)
 	Root(ctx context.Context, explorationID int64) (description, goal string, err error)
 	AddConstraint(ctx context.Context, explorationID int64, kind, text, origin string) (int64, error)
 	ListConstraints(ctx context.Context, explorationID int64) ([]Constraint, error)
 
 	// Task scope
-	AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) error
+	AddTaskScope(ctx context.Context, taskID int64, kind, value, reason, source string) (pending bool, err error)
 	ListTaskScope(ctx context.Context, taskID int64) ([]int64, error)
 	ListScopeRules(ctx context.Context, taskID int64) ([]ScopeRule, error)
 	IsInScope(ctx context.Context, taskID int64, target string) (bool, string, string, error)
+	CheckScope(ctx context.Context, taskID int64, targets []string) ([]ScopeCheck, error)
+	ListScopeEntries(ctx context.Context, taskID int64) ([]ScopeEntry, error)
+	ApproveScopeEntry(ctx context.Context, taskID int64, table string, id int64) error
+	DeleteScopeEntry(ctx context.Context, taskID int64, table string, id int64) error
 
 	// Credentials
 	SaveCredential(ctx context.Context, taskID int64, cred CredentialInput) (int64, error)
@@ -76,6 +82,8 @@ type Store interface {
 	// Finding-traffic bindings
 	BindFindingTraffic(ctx context.Context, findingID int64, snapshotID, role, note string, position int) error
 	ListFindingTraffic(ctx context.Context, findingID int64) ([]TrafficBinding, error)
+	// BoundSnapshotIDs lists every traffic snapshot some finding cites.
+	BoundSnapshotIDs(ctx context.Context) ([]string, error)
 	FindingTrafficCount(ctx context.Context, findingID int64) (int, error)
 
 	// Engagement management
@@ -93,11 +101,24 @@ type Store interface {
 
 	// Intent lifecycle
 	UpdateNodeFields(ctx context.Context, nodeID int64, state string, payloadMerge map[string]any) error
+	ReopenNode(ctx context.Context, explorationID, nodeID int64, by, reason string) (*ReopenResult, error)
+	ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error
+	ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error
+	ListHints(ctx context.Context, explorationID int64) ([]Hint, error)
+	ReleaseIntent(ctx context.Context, explorationID, nodeID int64, holder, by, note string) error
+	ReleaseHolderClaims(ctx context.Context, holder string) (int64, error)
 
 	// Target change journal
 	RecordTargetChange(ctx context.Context, explorationID int64, in TargetChangeInput) (*TargetChangeRecord, error)
 	RecordTargetRestore(ctx context.Context, explorationID int64, changeIDs []int64, observed, restoredBy string) ([]TargetRestoreOutcome, error)
 	ListTargetChanges(ctx context.Context, explorationID int64, unrestoredOnly bool) ([]TargetChange, error)
+	AdoptTargetChanges(ctx context.Context, explorationID, intentID int64, holder string, changeIDs []int64) (*AdoptResult, error)
+
+	// Wrap-up state: one row per window, read with the database clock.
+	// SetWrapup applies a validated signal with PlanWrapup under the
+	// exploration lock; callers go through SignalWrapup.
+	GetWrapup(ctx context.Context, explorationID int64) (*WrapupRows, error)
+	SetWrapup(ctx context.Context, explorationID int64, sig WrapupSignal) (*WrapupRows, error)
 
 	// Export/Import
 	ExportEngagementData(ctx context.Context, taskID int64) (*EngagementExport, error)
@@ -187,6 +208,33 @@ type ScopeRule struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ScopeCheck is IsInScope's answer for one target.
+type ScopeCheck struct {
+	InScope bool
+	Reason  string
+	Rule    string
+}
+
+// ScopeEntry is one row of a task's scope or of the scope of a company the
+// task covers, as the operator reviews it. Table is "task" or "company".
+type ScopeEntry struct {
+	ID      int64  `json:"id"`
+	Table   string `json:"table"`
+	Kind    string `json:"kind"`
+	Value   string `json:"value"`
+	Company string `json:"company,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Pending bool   `json:"pending"`
+	// AutoApproved marks an agent entry the auto-approve opt-in enforced
+	// without the operator's approval.
+	AutoApproved bool `json:"auto_approved,omitempty"`
+	// Ignored is why scope checks skip this entry as too broad, for example
+	// one stored before the breadth checks existed or brought in by an import.
+	Ignored   string    `json:"ignored,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // FindingInput holds the parameters for creating a finding.
 type FindingInput struct {
 	TaskID        int64   `json:"task_id"`
@@ -203,16 +251,17 @@ type FindingInput struct {
 
 // Finding is a stored vulnerability finding.
 type Finding struct {
-	ID            int64  `json:"id"`
-	NodeID        int64  `json:"node_id,omitempty"`
-	VulnClass     string `json:"vulnclass,omitempty"`
-	Severity      string `json:"severity,omitempty"`
-	Summary       string `json:"summary"`
-	State         string `json:"state,omitempty"`
-	Status        string `json:"status,omitempty"`
-	MergedInto    int64  `json:"merged_into,omitempty"`
-	Dismissed     bool   `json:"dismissed,omitempty"`
-	DismissReason string `json:"dismiss_reason,omitempty"`
+	ID                 int64  `json:"id"`
+	NodeID             int64  `json:"node_id,omitempty"`
+	VulnClass          string `json:"vulnclass,omitempty"`
+	Severity           string `json:"severity,omitempty"`
+	Summary            string `json:"summary"`
+	State              string `json:"state,omitempty"`
+	Status             string `json:"status,omitempty"`
+	MergedInto         int64  `json:"merged_into,omitempty"`
+	Dismissed          bool   `json:"dismissed,omitempty"`
+	DismissReason      string `json:"dismiss_reason,omitempty"`
+	SupersededByReopen int64  `json:"superseded_by_reopen,omitempty"`
 }
 
 // MergedFinding is the result of merging multiple findings into one.
@@ -242,6 +291,9 @@ type Overview struct {
 	Task              map[string]any   `json:"task,omitempty"`
 	Goals             []map[string]any `json:"goals,omitempty"`
 	Hints             []map[string]any `json:"hints,omitempty"`
+	HintsActive       int              `json:"hints_active"`
+	AgentHints        []map[string]any `json:"agent_hints,omitempty"`
+	AgentHintsActive  int              `json:"agent_hints_active,omitempty"`
 	OpenIntents       []map[string]any `json:"open_intents,omitempty"`
 	RunningIntents    []map[string]any `json:"running_intents,omitempty"`
 	RecentDone        []map[string]any `json:"recent_done_intents,omitempty"`
@@ -257,7 +309,13 @@ type Overview struct {
 	Credentials       []map[string]any `json:"task_credentials,omitempty"`
 	ChangesCursor     string           `json:"changes_cursor,omitempty"`
 
+	Wrapup     *WrapupView `json:"wrapup,omitempty"`
+	LastWrapup *LastWrapup `json:"last_wrapup,omitempty"`
+
 	UnrestoredTargetChanges []map[string]any `json:"unrestored_target_changes,omitempty"`
+	UnownedTargetChanges    *UnownedWarning  `json:"unowned_target_changes,omitempty"`
+
+	DataNote string `json:"data_note,omitempty"`
 }
 
 // Node is a vertex in the exploration graph (goal, hint, intent, fact, or finding).
@@ -268,6 +326,52 @@ type Node struct {
 	Payload map[string]any `json:"payload,omitempty"`
 	Origin  string         `json:"origin,omitempty"`
 }
+
+// Hint is a hint node as the web UI lists it. Expired is set from the
+// database clock for an active hint whose expires_at has passed.
+type Hint struct {
+	Node
+	Expired bool `json:"expired,omitempty"`
+}
+
+// ReopenResult reports what reopening an intent or goal changed: the goals
+// that lost their only live proof and the yielded facts and findings marked
+// superseded.
+type ReopenResult struct {
+	ID            int64   `json:"id"`
+	Kind          string  `json:"kind"`
+	ReopenedGoals []int64 `json:"reopened_goals,omitempty"`
+	Superseded    []int64 `json:"superseded,omitempty"`
+}
+
+// ErrNodeNotFound means the node does not exist in the engagement.
+var ErrNodeNotFound = errors.New("node not found")
+
+// ErrScopeEntryNotFound means the scope entry is not part of the task's
+// scope or of the scope of a company the task names.
+var ErrScopeEntryNotFound = errors.New("scope entry not found")
+
+// ErrNotReopenable means the node is not a done or stopped intent or a met goal.
+var ErrNotReopenable = errors.New("only done or stopped intents and met goals can be reopened")
+
+// MaxOverviewHints is how many active hints graph_overview lists, oldest
+// first (a reactivated hint counts from its reactivation); hints_active
+// counts them all.
+const MaxOverviewHints = 10
+
+// ErrNotHint means the node is not a hint.
+var ErrNotHint = errors.New("node is not a hint")
+
+// ErrHintConsumed means the hint was already consumed.
+var ErrHintConsumed = errors.New("hint is already consumed")
+
+// ErrHintActive means the hint is active and not expired, so there is
+// nothing to reactivate.
+var ErrHintActive = errors.New("hint is active")
+
+// ErrNotClaimHolder means release_intent was called by someone other than
+// the intent's claim holder.
+var ErrNotClaimHolder = errors.New("only the intent's claim holder can release it; if you claimed with an owner argument, pass the same owner")
 
 // NodeFilter holds query parameters for listing exploration nodes.
 type NodeFilter struct {
@@ -434,6 +538,8 @@ type ReportFinding struct {
 	Summary   string `json:"summary"`
 	Evidence  string `json:"evidence"`
 	Status    string `json:"status"`
+
+	SupersededByReopen int64 `json:"superseded_by_reopen,omitempty"`
 }
 
 // TrafficBinding links a finding to a captured traffic exchange used as evidence.
@@ -513,7 +619,13 @@ const (
 	KindFact    = "fact"
 	KindFinding = "finding"
 
-	StateHintActive = "active"
+	StateHintActive   = "active"
+	StateHintConsumed = "consumed"
+
+	// OriginWebUI marks hints the operator added through the web UI, the only
+	// hints graph_overview presents as operator direction.
+	OriginWebUI = "web-ui"
+	OriginAgent = "agent"
 
 	RelDerivedFrom = "derived_from"
 	RelYields      = "yields"

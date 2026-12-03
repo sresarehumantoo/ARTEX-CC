@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -589,10 +590,10 @@ func TestTaskScope(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "task-scope")
 
-	if err := s.AddTaskScope(ctx, taskID, "root_domain", "scope-test.example.com", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "scope-test.example.com", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope root_domain: %v", err)
 	}
-	if err := s.AddTaskScope(ctx, taskID, "ip", "10.10.10.1", "recon found it", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "ip", "10.10.10.1", "recon found it", "manual"); err != nil {
 		t.Fatalf("AddTaskScope ip: %v", err)
 	}
 
@@ -635,19 +636,19 @@ func TestTaskScopeValidation(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "task-scope-validate")
 
-	if err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", "agent"); err == nil {
 		t.Error("expected error for task_id=0")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "root_domain", "", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", "", "", "agent"); err == nil {
 		t.Error("expected error for empty value")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "unknown_kind", "value", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "unknown_kind", "value", "", "agent"); err == nil {
 		t.Error("expected error for unknown kind")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "ip", "not-an-ip", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "ip", "not-an-ip", "", "agent"); err == nil {
 		t.Error("expected error for invalid IP")
 	}
-	if err := s.AddTaskScope(ctx, taskID, "cidr", "not-a-cidr", "", "agent"); err == nil {
+	if _, err := s.AddTaskScope(ctx, taskID, "cidr", "not-a-cidr", "", "agent"); err == nil {
 		t.Error("expected error for invalid CIDR")
 	}
 }
@@ -658,7 +659,7 @@ func TestDeleteTaskScope(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "delete-scope")
 
-	_ = s.AddTaskScope(ctx, taskID, "root_domain", "delete-me.example.com", "", "agent")
+	_, _ = s.AddTaskScope(ctx, taskID, "root_domain", "delete-me.example.com", "", "agent")
 	ids, _ := s.ListTaskScope(ctx, taskID)
 	if len(ids) < 1 {
 		t.Fatal("expected at least 1 scope entry")
@@ -1093,6 +1094,14 @@ func TestFindingTrafficBindings(t *testing.T) {
 	if count != 1 {
 		t.Errorf("count = %d, want 1", count)
 	}
+
+	bound, err := s.BoundSnapshotIDs(ctx)
+	if err != nil {
+		t.Fatalf("BoundSnapshotIDs: %v", err)
+	}
+	if !slices.Contains(bound, "snap-123") {
+		t.Errorf("BoundSnapshotIDs = %v, want it to include snap-123", bound)
+	}
 }
 
 func TestListCoverageGaps(t *testing.T) {
@@ -1293,5 +1302,39 @@ func TestInterceptRules(t *testing.T) {
 
 	if err := s.DeleteInterceptRule(rule.ID); err != nil {
 		t.Fatalf("DeleteInterceptRule: %v", err)
+	}
+}
+
+func TestListUntestedAssetsSkipsTooBroadScope(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	task, err := s.CreateTask(ctx, "broad scope", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	// Rows written directly, as an engagement import or an older version would.
+	for _, q := range []string{
+		`INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '0.0.0.0/0', 'manual')`,
+		`INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '::ffff:0.0.0.0/96', 'manual')`,
+		`INSERT INTO task_scope (task_id, kind, net, source) VALUES ($1, 'cidr', '10.20.0.0/16', 'manual')`,
+	} {
+		if _, err := s.ExecContext(ctx, q, task.ID); err != nil {
+			t.Fatalf("insert scope: %v", err)
+		}
+	}
+	for _, ip := range []string{"8.8.8.8", "10.20.0.5"} {
+		if _, err := s.InsertAsset(ctx, task.ID, tools.AssetInput{Type: "ip", IP: ip}); err != nil {
+			t.Fatalf("InsertAsset(%s): %v", ip, err)
+		}
+	}
+
+	assets, total, err := s.ListUntestedAssets(ctx, task.ID, "", 50, 0)
+	if err != nil {
+		t.Fatalf("ListUntestedAssets: %v", err)
+	}
+	if total != 1 || len(assets) != 1 || assets[0].Label != "10.20.0.5" {
+		t.Errorf("got total=%d assets=%+v, want only 10.20.0.5", total, assets)
 	}
 }

@@ -71,8 +71,17 @@ type streamRow struct {
 	ctype     string // content type handed to spill for the binary check
 }
 
-func (s *sink) WebSocketStart(f *mproxy.Flow) { s.startStream(f, "websocket") }
-func (s *sink) SSEStart(f *mproxy.Flow)       { s.startStream(f, "sse") }
+func (s *sink) WebSocketStart(f *mproxy.Flow) {
+	if !s.t.anthropicOwns(f) {
+		s.startStream(f, "websocket")
+	}
+}
+
+func (s *sink) SSEStart(f *mproxy.Flow) {
+	if !s.t.anthropicOwns(f) {
+		s.startStream(f, "sse")
+	}
+}
 
 func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	st := s.stream(f)
@@ -109,6 +118,10 @@ func (s *sink) WebSocketEnd(f *mproxy.Flow) {
 }
 
 func (s *sink) SSEEnd(f *mproxy.Flow) {
+	if s.t.anthropicOwns(f) {
+		s.t.finishAnthropicSSE(f)
+		return
+	}
 	v, ok := s.streams.LoadAndDelete(f)
 	if !ok {
 		return
@@ -141,22 +154,24 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 		return
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)
+	rq.attr = s.t.attributionOf(f)
 	id, err := s.t.recordStreamStart(rq, rs, kind, lines)
 	s.applyStreamResponse(f, res)
 	if err != nil {
+		var re *recordError
+		errors.As(err, &re)
 		if rewritten, ruleIDs := appliedRules(lines); rewritten {
-			var re *recordError
-			errors.As(err, &re)
 			slog.Error("failed to record rewritten stream", "kind", kind, "host", f.Request.URL.Hostname(), "step", re.step, "rules", ruleIDs)
 			return
 		}
-		slog.Error("failed to record stream", "kind", kind, "url", f.Request.URL.String(), "err", err)
+		slog.Error("failed to record stream", "kind", kind, "host", f.Request.URL.Hostname(), "url", redactedURL(f.Request.URL), "step", re.step, "err", re.err)
 		return
 	}
 	st.id = id
 	if kind == "sse" {
 		st.reqBytes = int64(len(rq.body))
 	}
+	s.t.emitStreamStart(id, rq, rs, kind, f.StartTime)
 }
 
 // recordError names the step of a recording that failed. Its text is the step
@@ -326,8 +341,9 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		return "", &recordError{"clearing rewrite trace", err}
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0)
+	who, tagValid, client := attributionArgs(rq.attr)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,identity,tag_valid,client_addr)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, who, tagValid, client)
 	if err != nil {
 		return "", &recordError{"writing index", err}
 	}

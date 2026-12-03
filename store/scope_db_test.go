@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -34,6 +36,65 @@ func TestListScopeRulesDB(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("rule %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestListScopeRulesRefusesBroadRules(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+
+	mock.ExpectQuery(`FROM task_scope ts(.|\n)*UNION ALL(.|\n)*FROM company_scope cs`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "value", "reason"}).
+			AddRow("cidr", "0.0.0.0/0", "").
+			AddRow("domain", "*.com", "imported").
+			AddRow("root_domain", "10.10.10.10", "").
+			AddRow("subdomain", "*.home.arpa", ""))
+
+	got, err := s.ListScopeRules(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("ListScopeRules: %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("got %d rules, want 4 so the scope never reads as empty", len(got))
+	}
+	for i, want := range []string{"refused", "refused", "root_domain", "subdomain"} {
+		if got[i].Kind != want {
+			t.Errorf("rule %d (%s) kind = %q, want %q", i, got[i].Value, got[i].Kind, want)
+		}
+	}
+	if !strings.Contains(got[0].Reason, "too broad") || !strings.Contains(got[1].Reason, "public suffix") {
+		t.Errorf("refused rules should carry the reason, got %q and %q", got[0].Reason, got[1].Reason)
+	}
+}
+
+func TestListScopeEntriesMarksBroadRulesIgnored(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+
+	cols := []string{"id", "tbl", "kind", "value", "company", "source", "reason", "pending", "auto_approved", "created_at"}
+	now := time.Now()
+	mock.ExpectQuery(`FROM task_scope ts(.|\n)*UNION ALL(.|\n)*FROM company_scope cs`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow(int64(1), "task", "cidr", "0.0.0.0/0", "", "import", "", false, false, now).
+			AddRow(int64(2), "task", "root_domain", "example.com", "", "manual", "", false, false, now).
+			AddRow(int64(3), "task", "company", "Acme", "Acme", "manual", "", false, false, now).
+			AddRow(int64(4), "company", "domain", "*.com", "Acme", "agent", "", false, false, now).
+			AddRow(int64(5), "company", "cidr", "10.0.0.0/8", "Acme", "agent", "", false, false, now))
+
+	got, err := s.ListScopeEntries(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("ListScopeEntries: %v", err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("got %d entries, want 5", len(got))
+	}
+	for i, want := range []string{"too broad", "", "", "public suffix", ""} {
+		e := got[i]
+		if want == "" && e.Ignored != "" || want != "" && !strings.Contains(e.Ignored, want) {
+			t.Errorf("entry %s %s: ignored = %q, want %q", e.Kind, e.Value, e.Ignored, want)
 		}
 	}
 }
@@ -287,7 +348,7 @@ func TestLoadCompanyScopeRulesDB(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectQuery(`FROM company_scope WHERE company_id IN \((.|\n)*kind = 'company'(.|\n)*FROM tasks`).
+	mock.ExpectQuery(`FROM company_scope WHERE NOT pending AND company_id IN \((.|\n)*kind = 'company' AND NOT pending(.|\n)*FROM tasks`).
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}).
 			AddRow("domain", "corp.example.com", "").
@@ -310,25 +371,40 @@ func TestAddTaskScopeValidationErrors(t *testing.T) {
 	s, _ := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	if err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 0, "root_domain", "example.com", "", ""); err == nil {
 		t.Error("expected error for taskID 0")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "root_domain", "", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "root_domain", "", "", ""); err == nil {
 		t.Error("expected error for empty value")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "unknown_kind", "value", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "unknown_kind", "value", "", ""); err == nil {
 		t.Error("expected error for unknown kind")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "ip", "not-an-ip", "", ""); err == nil {
 		t.Error("expected error for invalid IP")
 	}
 
-	if err := s.AddTaskScope(ctx, 1, "cidr", "not-cidr", "", ""); err == nil {
+	if _, err := s.AddTaskScope(ctx, 1, "cidr", "not-cidr", "", ""); err == nil {
 		t.Error("expected error for invalid CIDR")
 	}
+}
+
+// expectTaskScopeInsert expects AddTaskScope's transaction; restrictCheck is
+// whether it asks if the task is already restricted.
+func expectTaskScopeInsert(mock sqlmock.Sqlmock, restrictCheck bool) {
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks WHERE id = \\$1 FOR NO KEY UPDATE").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	if restrictCheck {
+		mock.ExpectQuery("SELECT\\s+EXISTS").
+			WillReturnRows(sqlmock.NewRows([]string{"restricted"}).AddRow(false))
+	}
+	mock.ExpectQuery("INSERT INTO task_scope").
+		WillReturnRows(sqlmock.NewRows([]string{"pending"}).AddRow(false))
+	mock.ExpectCommit()
 }
 
 func TestAddTaskScopeRootDomain(t *testing.T) {
@@ -336,10 +412,9 @@ func TestAddTaskScopeRootDomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "root_domain", "example.com", "recon", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "root_domain", "example.com", "recon", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -349,10 +424,9 @@ func TestAddTaskScopeSubdomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "subdomain", "sub.example.com", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "subdomain", "sub.example.com", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -362,10 +436,9 @@ func TestAddTaskScopeIP(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "ip", "10.0.0.1", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "ip", "10.0.0.1", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -375,10 +448,9 @@ func TestAddTaskScopeCIDR(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "cidr", "10.0.0.0/24", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "cidr", "10.0.0.0/24", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -388,10 +460,9 @@ func TestAddTaskScopeKeyword(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, false)
 
-	if err := s.AddTaskScope(ctx, 1, "keyword", "some keyword", "", "manual"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "keyword", "some keyword", "", "manual"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -405,10 +476,9 @@ func TestAddTaskScopeCompanyByID(t *testing.T) {
 		WithArgs(int64(5)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(5)))
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "company", "5", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "company", "5", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -422,10 +492,9 @@ func TestAddTaskScopeCompanyByName(t *testing.T) {
 		WithArgs("acme corp").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
 
-	mock.ExpectExec("INSERT INTO task_scope").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectTaskScopeInsert(mock, true)
 
-	if err := s.AddTaskScope(ctx, 1, "company", "Acme Corp", "", "agent"); err != nil {
+	if _, err := s.AddTaskScope(ctx, 1, "company", "Acme Corp", "", "agent"); err != nil {
 		t.Fatalf("AddTaskScope: %v", err)
 	}
 }
@@ -439,8 +508,93 @@ func TestAddTaskScopeCompanyNotFound(t *testing.T) {
 		WithArgs(int64(999)).
 		WillReturnError(sql.ErrNoRows)
 
-	err := s.AddTaskScope(ctx, 1, "company", "999", "", "agent")
+	_, err := s.AddTaskScope(ctx, 1, "company", "999", "", "agent")
 	if err == nil {
 		t.Fatal("expected error for company not found")
+	}
+}
+
+func TestIsInScopeIgnoresStoredTooBroadRules(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"8.8.8.8", "anything.com"} {
+		s, mock := newRegexpMockStore(t)
+		mock.ExpectQuery("FROM task_scope WHERE task_id").
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}).
+				AddRow("cidr", "", "::ffff:0.0.0.0/96").
+				AddRow("subdomain", "*.com", ""))
+		mock.ExpectQuery("FROM company_scope").
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}))
+		mock.ExpectQuery("SELECT c.name FROM companies").
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"name"}))
+
+		inScope, reason, _, err := s.IsInScope(context.Background(), 1, target)
+		if err != nil {
+			t.Fatalf("IsInScope(%s): %v", target, err)
+		}
+		if inScope || !strings.Contains(reason, "skipped too-broad rules") {
+			t.Errorf("IsInScope(%s) = %v, %q; want out of scope with skipped rules named", target, inScope, reason)
+		}
+	}
+}
+
+func TestCheckScopeLoadsRulesOnce(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	mock.ExpectQuery("FROM task_scope WHERE task_id").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}).
+			AddRow("subdomain", "example.com", "").
+			AddRow("cidr", "", "10.0.0.0/24").
+			AddRow("subdomain", "*.com", ""))
+	mock.ExpectQuery("FROM company_scope").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "domain", "net"}))
+	mock.ExpectQuery("SELECT c.name FROM companies").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}))
+
+	skipped := tools.ScopeCheck{Reason: "target does not match any scope rule; skipped too-broad rules: *.com"}
+	domain := tools.ScopeCheck{InScope: true, Reason: "domain matches scope rule", Rule: "example.com"}
+	cases := []struct {
+		target string
+		want   tools.ScopeCheck
+	}{
+		{"sub.example.com", domain},
+		{"10.0.0.5", tools.ScopeCheck{InScope: true, Reason: "IP matches CIDR rule", Rule: "10.0.0.0/24"}},
+		{"other.org", skipped},
+		{"", tools.ScopeCheck{Reason: "could not parse target"}},
+		{"10.0.1.1", skipped},
+		{"https://www.example.com/x", domain},
+	}
+	var targets []string
+	for _, c := range cases {
+		targets = append(targets, c.target)
+	}
+	got, err := s.CheckScope(context.Background(), 1, targets)
+	if err != nil {
+		t.Fatalf("CheckScope: %v", err)
+	}
+	for i, c := range cases {
+		if got[i] != c.want {
+			t.Errorf("CheckScope(%q) = %+v, want %+v", c.target, got[i], c.want)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckScopeUnparsableTargetsQueryNothing(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	got, err := s.CheckScope(context.Background(), 1, []string{"", "  "})
+	if err != nil || len(got) != 2 || got[0].InScope || got[1].InScope {
+		t.Errorf("CheckScope = %+v, %v", got, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Error(err)
 	}
 }

@@ -1,16 +1,22 @@
 import { lazy, Suspense, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Crosshair, Layers, Server, Shield, Target } from 'lucide-react'
+import { Crosshair, Layers, RotateCcw, Server, Shield, Target } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, severityVariant } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog'
 import { Input } from '../components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
+import { Textarea } from '../components/ui/textarea'
 import { StatusBadge } from '../components/StatusBadge'
-import { getActivity, getEngagement } from '../lib/api'
-import type { GraphNode } from '../lib/types'
+import { WrapupControl } from '../components/WrapupControl'
+import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
+import { addScope, approveScope, deleteScope, getScope, SCOPE_KINDS, type ScopeEntry } from '../lib/api/scope'
+import { getActivity, getEngagement, getHints, reactivateHint } from '../lib/api'
+import { timeAgo } from '../lib/format'
+import type { GraphNode, Hint } from '../lib/types'
 
 const Findings = lazy(() => import('./Findings'))
 const Assets = lazy(() => import('./Assets'))
@@ -89,6 +95,9 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
                   Started {new Date(task.created_at).toLocaleString()}
                 </p>
               )}
+              <div className="mt-3">
+                <WrapupControl />
+              </div>
             </div>
           </div>
         </CardContent>
@@ -173,20 +182,113 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
   )
 }
 
-function HintsTab() {
+function ReactivateHintDialog({ hint, onOpenChange }: { hint: Hint | null; onOpenChange: (open: boolean) => void }) {
+  const qc = useQueryClient()
+  const [reason, setReason] = useState('')
+  const reactivate = useMutation({
+    mutationFn: ({ id, r }: { id: number; r: string }) => reactivateHint(id, r),
+    onSuccess: (_, { id }) => {
+      for (const key of ['hints', 'engagement', 'graph']) qc.invalidateQueries({ queryKey: [key] })
+      toast.success(`Hint #${id} is active again`)
+      setReason('')
+      onOpenChange(false)
+    },
+    onError: (err: Error) => toast.error(`Failed to reactivate: ${err.message}`),
+  })
+
+  return (
+    <Dialog open={hint !== null} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (hint) reactivate.mutate({ id: hint.id, r: reason.trim() })
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Reactivate hint #{hint?.id}?</DialogTitle>
+            <DialogDescription>
+              The hint goes back into graph_overview for agents to act on, with no expiry. Who consumed it moves into its history.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            autoFocus
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Why it still applies (optional)"
+            aria-label="Reason"
+          />
+          <DialogFooter>
+            <Button type="submit" disabled={reactivate.isPending}>
+              Reactivate
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function HintStatus({ hint }: { hint: Hint }) {
+  const p = hint.payload ?? {}
+  if (hint.state === 'consumed') {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Consumed by <span className="font-mono">{String(p.consumed_by ?? 'unknown')}</span>
+        {typeof p.consumed_at === 'string' && <span title={p.consumed_at}> {timeAgo(p.consumed_at)}</span>}
+        {typeof p.consume_note === 'string' && p.consume_note && <>: {p.consume_note}</>}
+      </p>
+    )
+  }
+  if (typeof p.expires_at === 'string') {
+    return (
+      <p className="text-xs text-muted-foreground" title={p.expires_at}>
+        {hint.expired ? 'Expired' : 'Expires'} {new Date(p.expires_at).toLocaleString()}
+      </p>
+    )
+  }
+  return null
+}
+
+export function HintsTab() {
   const qc = useQueryClient()
   const [text, setText] = useState('')
-  const engagement = useQuery({ queryKey: ['engagement'], queryFn: getEngagement, refetchInterval: 10_000 })
+  const [reactivating, setReactivating] = useState<Hint | null>(null)
+  const hintsQuery = useQuery({ queryKey: ['hints'], queryFn: getHints, refetchInterval: 10_000 })
   const add = useMutation({
     mutationFn: addHint,
     onSuccess: () => {
       setText('')
-      qc.invalidateQueries({ queryKey: ['engagement'] })
+      for (const key of ['hints', 'engagement']) qc.invalidateQueries({ queryKey: [key] })
       toast.success('Hint added')
     },
     onError: (err: Error) => toast.error(`Failed to add hint: ${err.message}`),
   })
-  const hints = engagement.data?.hints ?? []
+  const allHints = hintsQuery.data ?? []
+  const hints = allHints.filter((h) => h.origin === 'web-ui')
+  const agentHints = allHints.filter((h) => h.origin !== 'web-ui')
+  const hintRow = (h: Hint) => {
+    const expired = h.state === 'active' && !!h.expired
+    return (
+      <li key={h.id} className="flex items-start justify-between gap-3 py-2 text-sm">
+        <div className="min-w-0 space-y-0.5">
+          <p className={h.state === 'active' && !expired ? 'text-foreground' : 'text-muted-foreground'}>{hintText(h)}</p>
+          {h.origin && h.origin !== 'web-ui' && <p className="font-mono text-xs text-muted-foreground">{h.origin}</p>}
+          <HintStatus hint={h} />
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <StatusBadge domain="node" value={expired ? 'expired' : h.state} dot />
+          {(h.state === 'consumed' || expired) && (
+            <Button variant="outline" size="sm" onClick={() => setReactivating(h)}>
+              <RotateCcw />
+              Reactivate
+            </Button>
+          )}
+        </div>
+      </li>
+    )
+  }
 
   return (
     <div className="space-y-4">
@@ -209,13 +311,145 @@ function HintsTab() {
             <p className="text-sm text-muted-foreground">No hints yet.</p>
           ) : (
             <ul className="divide-y divide-border">
-              {hints.map((h) => (
-                <li key={h.id} className="flex items-start justify-between gap-3 py-2 text-sm">
-                  <span className="min-w-0 text-foreground">{hintText(h)}</span>
-                  <StatusBadge domain="node" value={h.state} dot />
-                </li>
-              ))}
+              {hints.map(hintRow)}
             </ul>
+          )}
+        </CardContent>
+      </Card>
+      {agentHints.length > 0 && (
+        <Card>
+          <CardContent className="space-y-2">
+            <p className="text-sm text-muted-foreground">Added by agents. Planners treat these as suggestions, not operator direction.</p>
+            <ul className="divide-y divide-border">{agentHints.map(hintRow)}</ul>
+          </CardContent>
+        </Card>
+      )}
+      <ReactivateHintDialog key={reactivating?.id} hint={reactivating} onOpenChange={(open) => !open && setReactivating(null)} />
+    </div>
+  )
+}
+
+export function ScopeTab() {
+  const qc = useQueryClient()
+  const scope = useQuery({ queryKey: ['scope'], queryFn: getScope, refetchInterval: 10_000 })
+  const [kind, setKind] = useState<string>('root_domain')
+  const [value, setValue] = useState('')
+  const [reason, setReason] = useState('')
+  const refresh = () => qc.invalidateQueries({ queryKey: ['scope'] })
+  const add = useMutation({
+    mutationFn: addScope,
+    onSuccess: () => {
+      setValue('')
+      setReason('')
+      refresh()
+      toast.success('Scope entry added')
+    },
+    onError: (err: Error) => toast.error(`Failed to add scope entry: ${err.message}`),
+  })
+  const approve = useMutation({
+    mutationFn: approveScope,
+    onSuccess: refresh,
+    onError: (err: Error) => toast.error(`Failed to approve: ${err.message}`),
+  })
+  const remove = useMutation({
+    mutationFn: deleteScope,
+    onSuccess: refresh,
+    onError: (err: Error) => toast.error(`Failed to remove: ${err.message}`),
+  })
+  const entries = scope.data ?? []
+  const pending = entries.filter((e) => e.pending)
+  const enforced = entries.filter((e) => !e.pending)
+  const ignored = enforced.filter((e) => e.ignored).length
+  const busy = approve.isPending || remove.isPending
+
+  const row = (e: ScopeEntry) => (
+    <li key={`${e.table}-${e.id}`} className="flex flex-wrap items-start justify-between gap-3 py-2 text-sm">
+      <div className="min-w-0">
+        <span className="font-mono text-foreground">{e.value}</span>{' '}
+        <span className="text-xs text-muted-foreground">
+          {e.kind}
+          {e.table === 'company' && e.company ? ` of ${e.company}` : ''}
+          {e.source ? `, ${e.source}` : ''}
+        </span>
+        {e.auto_approved && (
+          <Badge variant="medium" className="ml-2" title="Added by an agent and enforced without your approval (agent scope auto-approve)">
+            auto-approved
+          </Badge>
+        )}
+        {e.ignored && (
+          <Badge variant="critical" className="ml-2" title="Scope checks skip this entry because it is too broad">
+            ignored
+          </Badge>
+        )}
+        {e.reason && <p className="text-xs text-muted-foreground">{e.reason}</p>}
+        {e.ignored && <p className="text-xs text-rose-500">Ignored by scope checks: {e.ignored}</p>}
+      </div>
+      <div className="flex shrink-0 gap-2">
+        {e.pending && (
+          <Button size="xs" disabled={busy} onClick={() => approve.mutate(e)}>
+            Approve
+          </Button>
+        )}
+        <Button size="xs" variant={e.pending ? 'destructive' : 'outline'} disabled={busy} onClick={() => remove.mutate(e)}>
+          {e.pending ? 'Decline' : 'Remove'}
+        </Button>
+      </div>
+    </li>
+  )
+
+  return (
+    <div className="space-y-4">
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(ev) => {
+          ev.preventDefault()
+          const v = value.trim()
+          if (v) add.mutate({ kind, value: v, reason: reason.trim() })
+        }}
+      >
+        <SelectRoot value={kind} onValueChange={(v) => setKind(v as string)}>
+          <SelectTrigger className="w-36" aria-label="Kind">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {SCOPE_KINDS.map((k) => (
+              <SelectItem key={k} value={k}>
+                {k}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </SelectRoot>
+        <Input className="min-w-40 flex-1" value={value} onChange={(ev) => setValue(ev.target.value)} placeholder="example.com, 10.0.0.0/24 or company name" />
+        <Input className="min-w-40 flex-1" value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder="Reason (optional)" />
+        <Button type="submit" disabled={add.isPending || !value.trim()}>
+          Add
+        </Button>
+      </form>
+      {pending.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Pending approval</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-sm text-muted-foreground">Proposed by agents. Not enforced until approved.</p>
+            <ul className="divide-y divide-border">{pending.map(row)}</ul>
+          </CardContent>
+        </Card>
+      )}
+      <Card>
+        <CardContent>
+          {enforced.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No scope entries. Every target is allowed until the first host entry is added.</p>
+          ) : (
+            <>
+              {ignored > 0 && (
+                <p className="text-sm text-rose-500">
+                  {ignored === 1 ? '1 entry is' : `${ignored} entries are`} too broad to enforce and ignored by scope checks. Remove{' '}
+                  {ignored === 1 ? 'it' : 'them'} or replace {ignored === 1 ? 'it' : 'them'} with narrower entries.
+                </p>
+              )}
+              <ul className="divide-y divide-border">{enforced.map(row)}</ul>
+            </>
           )}
         </CardContent>
       </Card>
@@ -252,6 +486,7 @@ export default function Tasks() {
             <TabsTrigger value="coverage">Coverage</TabsTrigger>
             <TabsTrigger value="activity">Activity</TabsTrigger>
             <TabsTrigger value="hints">Hints</TabsTrigger>
+            <TabsTrigger value="scope">Scope</TabsTrigger>
           </TabsList>
         </div>
         <TabsContent value="overview">
@@ -279,6 +514,9 @@ export default function Tasks() {
         </TabsContent>
         <TabsContent value="hints">
           <HintsTab />
+        </TabsContent>
+        <TabsContent value="scope">
+          <ScopeTab />
         </TabsContent>
       </Tabs>
     </div>

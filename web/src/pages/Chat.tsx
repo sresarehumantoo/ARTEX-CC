@@ -6,7 +6,9 @@ import { Composer } from '../components/chat/Composer'
 import { ModelOptions } from '../components/chat/ModelOptions'
 import { ConversationList, RunningDot } from '../components/chat/ConversationList'
 import { UsageBar } from '../components/chat/UsageBar'
+import { HealthBar } from '../components/chat/HealthBar'
 import { Transcript } from '../components/chat/Transcript'
+import { WrapupGateDialog, useWrapupGate } from '../components/chat/WrapupPrompt'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { SelectRoot, SelectTrigger, SelectContent, SelectValue } from '../components/ui/select'
@@ -35,6 +37,8 @@ export default function Chat() {
   const conversation = conversations.find(c => c.id === activeId) ?? null
   const stream = useConversationStream(conversation?.id ?? null)
   const composer = useChatComposer(conversation?.id ?? null)
+  const pendingWrapup = useWrapupGate()
+  const [gateOpen, setGateOpen] = useState(false)
 
   const status = stream.status ?? conversation?.status ?? null
   const usage = useMemo(() => lastUsage(stream.events), [stream.events])
@@ -72,6 +76,7 @@ export default function Chat() {
             <Badge className="px-1.5 py-0 text-[10px]">{conversation.model}</Badge>
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
             <UsageBar usage={usage} />
+            <HealthBar status={status} health={conversation.health} />
             {status === 'running' && (
               <>
                 <span className="flex items-center gap-1.5 text-xs text-sky-600 dark:text-sky-400">
@@ -90,7 +95,7 @@ export default function Chat() {
           <Composer
             text={composer.text}
             onTextChange={composer.setText}
-            onSubmit={composer.submit}
+            onSubmit={() => (pendingWrapup && composer.text.trim() ? setGateOpen(true) : composer.submit())}
             onStop={() => composer.stop.mutate()}
             models={models}
             model={conversation.model ?? 'sonnet'}
@@ -98,6 +103,7 @@ export default function Chat() {
             status={status}
             sending={composer.send.isPending}
           />
+          <WrapupGateDialog open={gateOpen} onOpenChange={setGateOpen} onSend={composer.submit} />
         </div>
       ) : (
         <div className={`${PANE} flex min-h-0 flex-col items-center justify-center gap-3 p-6 text-center`}>

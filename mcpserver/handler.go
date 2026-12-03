@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -35,25 +36,43 @@ func callerSessionID(ctx context.Context) string {
 	return ""
 }
 
-func makeHandlerWithNotifier(t tools.Tool, notifier ToolNotifier) server.ToolHandlerFunc {
+// makeHandlerWithNotifier runs t and, while the engagement is wrapping up,
+// appends the wrap-up notice to every result, errors included, as a second
+// text block. It repeats on every call because subagents share the session.
+func makeHandlerWithNotifier(t tools.Tool, notifier ToolNotifier, wrapup *wrapupCache, calls *toolCallAudit) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		slog.Info("tool called", "tool", t.Name)
-		ctx = tools.WithSessionID(ctx, callerSessionID(ctx))
-		raw, err := json.Marshal(req.GetRawArguments())
-		if err != nil {
-			return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
+		start := time.Now()
+		res, args, errType := runTool(ctx, t, notifier, req)
+		calls.record(ctx, t, req, args, errType, start)
+		if changesWrapup(t.Name) {
+			wrapup.invalidate()
 		}
-
-		result, err := t.Run(ctx, json.RawMessage(raw))
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+		if level := wrapup.current(ctx); level != tools.WrapupNone {
+			res.Content = append(res.Content, mcp.NewTextContent(tools.WrapupNotice(level)))
 		}
-		if result.IsError {
-			return mcp.NewToolResultError(result.Content), nil
-		}
-		if notifier != nil && !t.ReadOnly {
-			notifier(t.Name, raw)
-		}
-		return mcp.NewToolResultText(result.Content), nil
+		return res, nil
 	}
+}
+
+// runTool returns the result, the arguments as passed to the tool, and the
+// error.type of a failed call ("" on success).
+func runTool(ctx context.Context, t tools.Tool, notifier ToolNotifier, req mcp.CallToolRequest) (*mcp.CallToolResult, json.RawMessage, string) {
+	slog.Debug("tool called", "tool", t.Name)
+	ctx = tools.WithSessionID(ctx, callerSessionID(ctx))
+	raw, err := json.Marshal(req.GetRawArguments())
+	if err != nil {
+		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil, errInvalidArguments
+	}
+
+	result, err := t.Run(ctx, json.RawMessage(raw))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), raw, errGoError
+	}
+	if result.IsError {
+		return mcp.NewToolResultError(result.Content), raw, errToolError
+	}
+	if notifier != nil && !t.ReadOnly {
+		notifier(t.Name, raw)
+	}
+	return mcp.NewToolResultText(result.Content), raw, ""
 }

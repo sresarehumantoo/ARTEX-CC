@@ -5,12 +5,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -350,7 +354,80 @@ func TestShutdown_NilTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &store.Store{DB: db}
-	shutdown(nil, s, time.Second)
+	shutdown(nil, s, nil, time.Second)
+}
+
+func TestOpenTraffic_AddressHeld(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	addr := held.Addr().String()
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), addr)
+	if err == nil {
+		tr.Close()
+		t.Fatal("openTraffic succeeded on a held address")
+	}
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "listen" {
+		t.Fatalf("err = %v, want a listen *net.OpError", err)
+	}
+	for _, want := range []string{"--proxy " + addr, "serve --stdio", "/docs/troubleshooting/"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %q, want it to mention %q", err, want)
+		}
+	}
+}
+
+func TestOpenTraffic_FreeAddress(t *testing.T) {
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+}
+
+func TestRunProxy_ShutdownIsNotAFailure(t *testing.T) {
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed atomic.Bool
+	canceled := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		runProxy(tr.Start, &failed, func() { close(canceled) })
+		close(done)
+	}()
+
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shutdown(tr, &store.Store{DB: db}, nil, time.Second)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runProxy did not return after shutdown")
+	}
+	if failed.Load() {
+		t.Fatal("a clean shutdown marked the proxy failed")
+	}
+	select {
+	case <-canceled:
+		t.Fatal("a clean shutdown canceled serve")
+	default:
+	}
+}
+
+func TestRunProxy_FailureCancels(t *testing.T) {
+	var failed atomic.Bool
+	canceled := false
+	runProxy(func() error { return errors.New("listen tcp: boom") }, &failed, func() { canceled = true })
+	if !failed.Load() || !canceled {
+		t.Fatalf("failed = %v, canceled = %v, want both", failed.Load(), canceled)
+	}
 }
 
 // writeHealthText additional branches
@@ -674,7 +751,7 @@ func TestShutdown_WithStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shutdown(nil, s, 5*time.Second)
+	shutdown(nil, s, nil, 5*time.Second)
 }
 
 func TestSetupURL(t *testing.T) {
@@ -708,6 +785,67 @@ func TestPrintMCPSnippets_RedactsPassword(t *testing.T) {
 	}
 }
 
+func TestClaudeSettingsEnv(t *testing.T) {
+	dir := t.TempDir()
+	certPath, err := generateCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := claudeSettingsEnv(dir, "http://127.0.0.1:8788", certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, kv := range env {
+		got[kv[0]] = kv[1]
+	}
+	if got["HTTPS_PROXY"] != "http://127.0.0.1:8788" || got["HTTP_PROXY"] != "http://127.0.0.1:8788" {
+		t.Errorf("proxy vars = %q, %q", got["HTTPS_PROXY"], got["HTTP_PROXY"])
+	}
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		if !strings.Contains(got["NO_PROXY"], host) {
+			t.Errorf("NO_PROXY %q lacks %s", got["NO_PROXY"], host)
+		}
+	}
+	if strings.Contains(got["NO_PROXY"], "anthropic") || strings.Contains(got["NO_PROXY"], "claude") {
+		t.Errorf("NO_PROXY %q keeps Claude Code's own traffic off the anthropic stream", got["NO_PROXY"])
+	}
+	ca, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"} {
+		p := got[name]
+		if !filepath.IsAbs(p) {
+			t.Errorf("%s = %q, want an absolute path", name, p)
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !bytes.HasPrefix(b, ca) {
+			t.Errorf("%s does not start with the proxy CA", name)
+		}
+	}
+
+	var buf bytes.Buffer
+	printClaudeEnv(&buf, env)
+	out := buf.String()
+	start := strings.Index(out, "{")
+	end := strings.LastIndex(out, "}")
+	var block struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(out[start:end+1]), &block); err != nil {
+		t.Fatalf("printed block is not JSON: %v\n%s", err, out)
+	}
+	if block.Env["NO_PROXY"] != got["NO_PROXY"] || block.Env["NODE_EXTRA_CA_CERTS"] != got["NODE_EXTRA_CA_CERTS"] {
+		t.Errorf("printed env = %v, want %v", block.Env, got)
+	}
+}
+
 func TestPrintMCPSnippets_NoPasswordUnchanged(t *testing.T) {
 	var buf bytes.Buffer
 	printMCPSnippets(&buf, "postgres://localhost/ccartex", ".")
@@ -727,5 +865,23 @@ func TestCmdInit_DryRun_JSONRedactsPassword(t *testing.T) {
 	})
 	if strings.Contains(out, "hunter2") {
 		t.Fatalf("password leaked into dry-run output:\n%s", out)
+	}
+}
+
+func TestAnthropicConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ANTHROPIC_BASE_URL", "https://gw.example.net:8443")
+	t.Setenv("ARTEX_ANTHROPIC_HOSTS", "bedrock.example")
+	t.Setenv("ARTEX_ANTHROPIC_BODIES", "")
+	c := anthropicConfig(dir)
+	if c.Dir != filepath.Join(dir, "traffic-anthropic") || c.Bodies || len(c.Key) == 0 {
+		t.Errorf("config = %+v", c)
+	}
+	if !slices.Contains(c.Hosts, "gw.example.net:8443") || !slices.Contains(c.Hosts, "bedrock.example") || !slices.Contains(c.Hosts, "*.anthropic.com") {
+		t.Errorf("hosts = %v", c.Hosts)
+	}
+	t.Setenv("ARTEX_ANTHROPIC_BODIES", "1")
+	if !anthropicConfig(dir).Bodies {
+		t.Error("ARTEX_ANTHROPIC_BODIES=1 left bodies off")
 	}
 }

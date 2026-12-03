@@ -43,10 +43,10 @@ func (s *Server) switchEngagementTool() tools.Tool {
 			reg := tools.NewRegistry()
 			tools.RegisterAll(reg, s.store, eng.ID, eng.ExplorationID)
 			if s.evidence != nil {
-				tools.RegisterEvidenceTools(reg, s.evidence, s.store, eng.ID)
+				tools.RegisterEvidenceTools(reg, s.evidence, s.store, eng.ID, s.execCfg, s.riskScorer)
 			}
 			if s.traffic != nil {
-				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID)
+				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID, eng.ExplorationID, s.audit)
 			}
 
 			// Held across re-registration so concurrent switches cannot leave the

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 const (
 	authFile       = "auth.json"
+	setupTokenFile = "setup-token.json"
 	sessionCookie  = "artex-session"
 	sessionTTL     = 7 * 24 * time.Hour
 	minPasswordLen = 8
@@ -58,17 +60,28 @@ func (a *API) setSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig)
 	if err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows r.TLS so plain-HTTP loopback still works
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts or ARTEX_COOKIE_SECURE, so http://localhost login works
 		Name:     sessionCookie,
 		Value:    expiry + "." + sig,
 		Path:     "/",
 		Expires:  exp,
 		MaxAge:   int(sessionTTL.Seconds()),
-		Secure:   r.TLS != nil,
+		Secure:   a.secureCookie(r),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
 	return nil
+}
+
+// secureCookie reports whether the session cookie should be Secure. Behind a
+// reverse proxy ARTEX sees plain HTTP on loopback, so allowed hosts stand in
+// for TLS there. X-Forwarded-Proto is not read, because ARTEX cannot tell a
+// proxy's header from one a client sent directly.
+func (a *API) secureCookie(r *http.Request) bool {
+	if a.cookieSecure != nil {
+		return *a.cookieSecure
+	}
+	return r.TLS != nil || len(a.allowedHosts) > 0
 }
 
 func validSession(r *http.Request, cfg AuthConfig) bool {
@@ -168,31 +181,69 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.authRequired && (a.setupToken == "" || subtle.ConstantTimeCompare([]byte(body.SetupToken), []byte(a.setupToken)) != 1) {
-		writeError(w, http.StatusForbidden, "invalid setup token: the server prints it in its logs at startup while no password is set")
+		writeError(w, http.StatusForbidden, "invalid setup token: the server prints it at startup while no password is set, and artex-cc web-info shows it again")
 		return
 	}
 	if a.storeAuth(w, r, body.Password) {
 		a.setupToken = ""
+		if err := a.files.Delete(setupTokenFile); err != nil {
+			slog.Warn("removing setup token file failed", "err", err)
+		}
 	}
 }
 
-// IssueSetupToken generates the one-time token that POST /api/auth/init
-// requires, or returns "" when auth is off or a password is already set.
+type setupTokenState struct {
+	Token string `json:"token"`
+}
+
+// IssueSetupToken returns the one-time token that POST /api/auth/init
+// requires, or "" when auth is off or a password is already set. The token is
+// kept owner-only in the data directory until a password is set, so a restart
+// prints the same one and web-info can show it again.
 func (a *API) IssueSetupToken() (string, error) {
-	if !a.authRequired || a.files == nil {
+	if a.files == nil {
 		return "", nil
 	}
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
-	if _, ok := a.loadAuth(); ok {
-		return "", nil
+	if _, ok := a.loadAuth(); ok || !a.authRequired {
+		return "", a.files.Delete(setupTokenFile)
+	}
+	if tok := readSetupToken(a.files); tok != "" {
+		a.setupToken = tok
+		return tok, nil
 	}
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	a.setupToken = hex.EncodeToString(b)
-	return a.setupToken, nil
+	tok := hex.EncodeToString(b)
+	if err := a.files.WriteJSON(setupTokenFile, setupTokenState{Token: tok}); err != nil {
+		return "", err
+	}
+	a.setupToken = tok
+	return tok, nil
+}
+
+func readSetupToken(files *FileStore) string {
+	var st setupTokenState
+	if err := files.ReadJSON(setupTokenFile, &st); err != nil {
+		return ""
+	}
+	if b, err := hex.DecodeString(st.Token); err != nil || len(b) != 16 {
+		return ""
+	}
+	return st.Token
+}
+
+// LoginState reports, from the data directory alone, whether a web UI password
+// is set and which setup token a running server accepts while none is.
+func LoginState(dataDir string) (passwordSet bool, setupToken string) {
+	a := &API{files: NewFileStore(dataDir)}
+	if _, ok := a.loadAuth(); ok {
+		return true, ""
+	}
+	return false, readSetupToken(a.files)
 }
 
 func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string) bool {
@@ -265,12 +316,12 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure follows r.TLS so plain-HTTP loopback still works
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts or ARTEX_COOKIE_SECURE, so http://localhost login works
 		Name:     sessionCookie,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
-		Secure:   r.TLS != nil,
+		Secure:   a.secureCookie(r),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})

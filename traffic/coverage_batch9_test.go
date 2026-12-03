@@ -5,12 +5,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -562,27 +567,90 @@ func TestProxyAddr(t *testing.T) {
 
 func TestProxyAddrResolvesPortZero(t *testing.T) {
 	t.Parallel()
-	tr := openTestTraffic(t)
-	u, err := url.Parse(tr.ProxyAddr())
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+
+	const n = 8
+	trs := make([]*Traffic, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { trs[i], errs[i] = Open(t.TempDir(), "127.0.0.1:0") })
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for i, tr := range trs {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		t.Cleanup(func() { tr.Close() })
+		u, err := url.Parse(tr.ProxyAddr())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Port() == "0" || seen[u.Port()] {
+			t.Fatalf("ProxyAddr = %q, want a distinct bound port", tr.ProxyAddr())
+		}
+		seen[u.Port()] = true
+		if ln, err := net.Listen("tcp", u.Host); err == nil {
+			ln.Close()
+			t.Fatalf("%s was free after Open, want it held for Start", u.Host)
+		}
+
+		go tr.Start()
+		t.Cleanup(func() { tr.Shutdown(context.Background()) })
+		client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(u)}}
+		res, err := client.Get(target.URL)
+		if err != nil {
+			t.Fatalf("GET through %s: %v", u.Host, err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(body) != "ok" {
+			t.Fatalf("GET through %s = %d %q, want the target's response", u.Host, res.StatusCode, body)
+		}
+	}
+}
+
+func TestOpenFailsWhenProxyAddrIsHeld(t *testing.T) {
+	t.Parallel()
+	held, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Port() == "0" {
-		t.Fatalf("ProxyAddr = %q, want the bound port", tr.ProxyAddr())
+	defer held.Close()
+	dir := filepath.Join(t.TempDir(), "traffic")
+	tr, err := Open(dir, held.Addr().String())
+	if err == nil {
+		tr.Close()
+		t.Fatal("Open succeeded on an address another listener holds")
 	}
-	go tr.Start()
-	t.Cleanup(func() { tr.Shutdown(context.Background()) })
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.Dial("tcp", u.Host)
-		if err == nil {
-			c.Close()
-			return
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) || opErr.Op != "listen" {
+		t.Fatalf("err = %v, want a listen *net.OpError", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("Open left %s behind: %v", dir, err)
+	}
+}
+
+func TestStartReturnsErrServerClosedAfterShutdown(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	errCh := make(chan error, 1)
+	go func() { errCh <- tr.Start() }()
+	if err := tr.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Fatalf("Start returned %v, want http.ErrServerClosed", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("dial %s: %v", u.Host, err)
-		}
-		time.Sleep(20 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return after Shutdown")
 	}
 }
 

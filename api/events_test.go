@@ -18,12 +18,14 @@ func TestChangeEvent(t *testing.T) {
 		"add_intent":             eventGraphChanged,
 		"record_fact":            eventGraphChanged,
 		"add_hint":               eventGraphChanged,
+		"ack_hint":               eventGraphChanged,
 		"set_goals":              eventGraphChanged,
 		"set_constraints":        eventGraphChanged,
 		"prove_goal":             eventGraphChanged,
 		"start_intent":           eventGraphChanged,
 		"complete_intent":        eventGraphChanged,
 		"cancel_intent":          eventGraphChanged,
+		"release_intent":         eventGraphChanged,
 		"traffic_replay":         eventTrafficChanged,
 		"traffic_clear":          eventTrafficChanged,
 		"add_company_scope":      eventStoreChanged,
@@ -60,7 +62,7 @@ func TestChangeEvents_MatchCatalog(t *testing.T) {
 		}
 	}
 	for name := range changeEvents {
-		if !names[name] {
+		if !names[name] && !changeNames[name] {
 			t.Errorf("changeEvents names unknown tool %s", name)
 		}
 	}

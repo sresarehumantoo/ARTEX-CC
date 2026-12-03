@@ -5,7 +5,7 @@ description: "Configure Claude Code, Cursor, Cline, Windsurf, Zed or any other M
 
 ARTEX is a standard MCP server, so any MCP client can use it. Every client below launches the same command; only the config file location and wrapper keys differ.
 
-Run `artex-cc init --pg "<dsn>" --goal "<goal>"` once first (see [Getting started](/docs/getting-started/)). Replace `postgres://localhost/ccartex` with your DSN in each example. Drop `"--proxy", ":8788"` if you do not need traffic capture; without it the traffic tools are not registered.
+Run `artex-cc init --pg "<dsn>" --goal "<goal>"` once first (see [Getting started](/docs/getting-started/)). Replace `postgres://localhost/ccartex` with your DSN in each example. Drop `"--proxy", "127.0.0.1:8788"` if you do not need traffic capture; without it the traffic tools are not registered.
 
 Client config formats change between releases. If a path or key below does not match your version, check the client's MCP documentation; the command and args stay the same.
 
@@ -18,7 +18,7 @@ For any MCP client that can launch a stdio server:
 
 `artex-cc` must be on the `PATH` of the client process. Editors launched from a desktop menu often do not inherit your shell `PATH`; use an absolute path for `command` if the server fails to start.
 
-For clients that support streamable HTTP, run `artex-cc serve --listen localhost:9400 --pg "<dsn>"` and point the client at `http://localhost:9400/mcp`. With `--web` (which `docker compose up` uses), `/mcp` also requires an `Authorization: Bearer <token>` header; the token is regenerated on every start and written to `mcp-config.json` in the data directory.
+For clients that support streamable HTTP, run `artex-cc serve --listen localhost:9400 --pg "<dsn>"` and point the client at `http://localhost:9400/mcp`. With `--web` (which `docker compose up` uses), `/mcp` also requires an `Authorization: Bearer <token>` header; the token is generated on first start, kept across restarts in `mcp-token` in the data directory (delete it and restart to rotate, or set `ARTEX_MCP_TOKEN`), and written to `mcp-config.json` there.
 
 Without `--web`, a loopback listener (`localhost`, `127.0.0.0/8` or `[::1]`) serves `/mcp` without authentication. Any other address, including `:9400`, `0.0.0.0`, `[::]`, a LAN IP or a hostname, exposes every tool to the network, so `serve` refuses to start unless `ARTEX_MCP_TOKEN` is set. Clients then send that token as `Authorization: Bearer <token>`:
 
@@ -108,7 +108,7 @@ artex-cc identity show --data ./pentest - < recon-1.token
 
 ### Requiring an identity
 
-`serve --require-identity` (or `ARTEX_REQUIRE_IDENTITY=1`) makes identities mandatory for claims. `start_intent`, `complete_intent` and `cancel_intent` then refuse any caller without a verified `X-Artex-Identity`, even one with an MCP session or an `owner` argument, and the error tells the agent to get a token from `artex-cc identity issue`. `list_changes` still returns changes but replaces `my_claims` with `claims_error`. Every other tool works as before. Agents see the requirement in `start_intent`'s description and in the orchestration guide resource. It is off by default.
+`serve --require-identity` (or `ARTEX_REQUIRE_IDENTITY=1`) makes identities mandatory for claims. `start_intent`, `complete_intent`, `cancel_intent`, `release_intent` and `ack_hint` then refuse any caller without a verified `X-Artex-Identity`, even one with an MCP session or an `owner` argument, and the error tells the agent to get a token from `artex-cc identity issue`. `list_changes` still returns changes but replaces `my_claims` with `claims_error`. Every other tool works as before. Agents see the requirement in `start_intent`'s description and in the orchestration guide resource. It is off by default.
 
 Web UI chat conversations and eval runner instances with identities (the default for `--transport http`) carry their own tokens and keep working. The eval runner's anonymous modes, stdio and `--identity=false`, cannot satisfy the requirement, so the runner clears an inherited `ARTEX_REQUIRE_IDENTITY` for the servers it starts in those modes.
 
@@ -123,7 +123,7 @@ File: `~/.claude.json` (user-wide) or `.mcp.json` in the project root.
   "mcpServers": {
     "artex": {
       "command": "artex-cc",
-      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"]
+      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"]
     }
   }
 }
@@ -140,7 +140,7 @@ File: `.cursor/mcp.json` in the project root, or `~/.cursor/mcp.json` for all pr
   "mcpServers": {
     "artex": {
       "command": "artex-cc",
-      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"]
+      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"]
     }
   }
 }
@@ -160,7 +160,7 @@ Cline is a VS Code extension. Open the MCP Servers panel, choose Configure MCP S
   "mcpServers": {
     "artex": {
       "command": "artex-cc",
-      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"],
+      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"],
       "disabled": false
     }
   }
@@ -181,7 +181,7 @@ File: `~/.codeium/windsurf/mcp_config.json`. You can also open it from the Casca
   "mcpServers": {
     "artex": {
       "command": "artex-cc",
-      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"]
+      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"]
     }
   }
 }
@@ -202,7 +202,7 @@ Zed calls MCP servers "context servers" and configures them in `settings.json` (
     "artex": {
       "source": "custom",
       "command": "artex-cc",
-      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"],
+      "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"],
       "env": {}
     }
   }

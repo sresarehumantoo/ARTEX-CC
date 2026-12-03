@@ -12,6 +12,7 @@ import {
   CheckCircle,
   Target,
   Crosshair,
+  AlertTriangle,
 } from 'lucide-react'
 import { DashboardSkeleton } from '../components/skeletons/DashboardSkeleton'
 import { Card, CardHeader, CardTitle, CardContent } from '../components/ui/card'
@@ -19,7 +20,7 @@ import { Badge, severityVariant } from '../components/ui/badge'
 import { getEngagement, getActivity, getAssets } from '../lib/api'
 import { cn } from '../lib/utils'
 import { StatusBadge } from '../components/StatusBadge'
-import type { Activity, EngagementData, GraphNode, IntentSummary } from '../lib/types'
+import type { Activity, EngagementData, GraphNode, IntentSummary, UnownedWarning, UnrestoredChange } from '../lib/types'
 
 function relativeTime(iso: string): string {
   const seconds = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
@@ -169,6 +170,29 @@ function timeLeft(iso: string): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m left`
 }
 
+export function HintsCard({ hints, total }: { hints: GraphNode[]; total: number }) {
+  const more = total - hints.length
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Hints</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ul className="space-y-1 text-sm text-foreground">
+          {hints.map((h) => (
+            <li key={h.id}>{(h as any).label || (h as any).text || (h.payload?.text as string) || JSON.stringify(h.payload ?? h)}</li>
+          ))}
+        </ul>
+        {more > 0 && (
+          <Link to="/tasks" className="mt-2 inline-block text-xs text-muted-foreground hover:text-foreground">
+            {more} more
+          </Link>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 export function RunningIntents({ intents }: { intents: IntentSummary[] }) {
   return (
     <Card>
@@ -214,6 +238,41 @@ export function RunningIntents({ intents }: { intents: IntentSummary[] }) {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+export function UnownedChangesBanner({ warning, changes }: { warning?: UnownedWarning; changes: UnrestoredChange[] }) {
+  const ids = warning?.over_threshold ?? []
+  if (!warning || ids.length === 0) return null
+  const byID = new Map(changes.map((c) => [c.id, c]))
+  const n = ids.length
+  return (
+    <div role="alert" className="rounded-lg border border-rose-200 dark:border-rose-800/50 bg-rose-50 dark:bg-rose-900/20 p-3 md:p-4">
+      <div className="flex items-start gap-3">
+        <AlertTriangle className="h-5 w-5 shrink-0 text-rose-500 mt-0.5" />
+        <div className="min-w-0 text-sm">
+          <p className="font-medium text-rose-700 dark:text-rose-300">
+            {n === 1 ? '1 target change has' : `${n} target changes have`} had no live owner for over{' '}
+            {warning.threshold_minutes} min and {n === 1 ? 'is' : 'are'} not restored
+          </p>
+          <ul className="mt-1 space-y-0.5 text-rose-600 dark:text-rose-400">
+            {ids.map((id) => {
+              const c = byID.get(id)
+              const text = c ? `#${id} ${c.target}: ${c.resource}` : `#${id}`
+              return (
+                <li key={id} className="truncate">
+                  {c?.intent_id ? (
+                    <Link to={`/graph?focus=${c.intent_id}`} className="hover:underline underline-offset-2">{text}</Link>
+                  ) : (
+                    text
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -604,6 +663,8 @@ export function Dashboard() {
 
       {e && (
         <>
+          <UnownedChangesBanner warning={e.unowned_target_changes} changes={e.unrestored_target_changes ?? []} />
+
           {e.goal && (
             <div className="rounded-lg border border-border bg-background p-3 md:p-4">
               <div className="flex items-start gap-3">
@@ -659,20 +720,7 @@ export function Dashboard() {
 
           <RecentFindings findings={e.finding_list} />
 
-          {e.hints.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Hints</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <ul className="space-y-1 text-sm text-foreground">
-                  {e.hints.map((h) => (
-                    <li key={h.id}>{(h as any).label || (h as any).text || (h.payload?.text as string) || JSON.stringify(h.payload ?? h)}</li>
-                  ))}
-                </ul>
-              </CardContent>
-            </Card>
-          )}
+          {e.hints.length > 0 && <HintsCard hints={e.hints} total={e.hints_active ?? e.hints.length} />}
         </>
       )}
 

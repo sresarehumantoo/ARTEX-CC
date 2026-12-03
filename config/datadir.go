@@ -22,6 +22,8 @@ var artexPaths = []string{
 	"auth.json",
 	"mcp_servers.json",
 	"mcp-config.json",
+	"mcp-token",
+	"setup-token.json",
 	"approvals.json",
 	"intercept_rules.json",
 	"chat-mcp",
@@ -39,6 +41,12 @@ var ownedPaths = append(slices.Clone(artexPaths),
 	"workspace",
 	"evidence",
 )
+
+// OwnedPaths returns the names ARTEX writes directly in the data directory,
+// apart from traffic/.
+func OwnedPaths() []string {
+	return slices.Clone(ownedPaths)
+}
 
 // PrepareDataDir creates dataDir 0711 when it is missing, so other users can
 // reach the public CA certificate under traffic/_ca and nothing else. On the

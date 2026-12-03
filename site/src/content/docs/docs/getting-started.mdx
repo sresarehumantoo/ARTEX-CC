@@ -66,7 +66,7 @@ You need PostgreSQL running locally (or anywhere reachable).
    artex-cc init --pg "postgres://localhost/ccartex" --goal "Pentest example.com"
    ```
 
-   `init` creates the schema, sets up the engagement, generates a CA certificate for HTTPS interception, and prints trust instructions for your OS. See [Proxy CA trust](/docs/configuration/#proxy-ca-trust). It also prints an MCP config snippet; a password in the DSN is shown there as `***`, so fill it in or pass the DSN through `ARTEX_PG` in the server's `env` instead.
+   `init` creates the schema, sets up the engagement, generates a CA certificate for HTTPS interception, and prints trust instructions for your OS. See [Proxy CA trust](/docs/configuration/#proxy-ca-trust). It also prints an MCP config snippet; a password in the DSN is shown there as `***`, so fill it in or pass the DSN through `ARTEX_PG` in the server's `env` instead. Last, it prints an `env` block for `~/.claude/settings.json` that sends Claude Code's tools through the recording proxy; see [Claude Code CLI through the proxy](/docs/configuration/#claude-code-cli-through-the-proxy).
 
 2. Add the MCP server to Claude Code, in `~/.claude.json` or a project `.mcp.json`:
 
@@ -75,13 +75,13 @@ You need PostgreSQL running locally (or anywhere reachable).
      "mcpServers": {
        "artex": {
          "command": "artex-cc",
-         "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", ":8788"]
+         "args": ["serve", "--stdio", "--pg", "postgres://localhost/ccartex", "--proxy", "127.0.0.1:8788"]
        }
      }
    }
    ```
 
-   `--proxy` starts a recording MITM proxy alongside the MCP server. Point your tools at `http://localhost:8788` to capture traffic. Without it, the traffic tools are not registered and ARTEX runs as a pure data server.
+   `--proxy` starts a recording MITM proxy alongside the MCP server. Point your tools at `http://localhost:8788` to capture traffic. A bare `:8788` also listens on `127.0.0.1` only; listening on another address requires proxy credentials (see [Recording proxy](/docs/configuration/#recording-proxy)). Without it, the traffic tools are not registered and ARTEX runs as a pure data server.
 
 3. Start Claude Code and ask:
 
@@ -97,13 +97,52 @@ For Cursor, Cline, Windsurf, Zed and other clients, see [MCP clients](/docs/mcp-
 
 ## Docker
 
-`docker compose up` starts PostgreSQL and ARTEX together. On first run it creates the database schema and a default engagement. The MCP server listens on `localhost:9400` and the recording proxy on `localhost:8788`.
-
-To set the engagement goal, pass `ARTEX_GOAL` on the first run (later runs reuse the engagement already in the `data` volume):
+From a checkout of the repository:
 
 ```sh
-ARTEX_GOAL="Pentest example.com" docker compose up
+docker compose up
 ```
+
+This starts PostgreSQL and ARTEX together, with the [web UI](/docs/web-ui/) on. On first run it creates the database schema and a default engagement. Once the server is up, the `artex` container prints a banner like this on every start:
+
+```
+------------------------------------------------------------------------
+  ARTEX-CC web UI
+
+  Open:         http://localhost:9400
+  First login:  http://localhost:9400/setup#token=<setup token>
+  Setup token:  <setup token>  (one time, then choose a password)
+  MCP:          http://localhost:9400/mcp  (bearer in /app/data/mcp-config.json)
+  Proxy:        localhost:8788  (credentials in /app/data/proxy-auth)
+  Show again:   docker compose exec artex artex-cc web-info --data /app/data
+------------------------------------------------------------------------
+```
+
+Open the **First login** link, which fills in the setup token, and choose a password. The setup token is generated on first run and kept owner-only in the `data` volume, so a restart prints the same one until a password is set; after that the banner says to log in with your password. If the containers were already running, `docker compose up` attaches without replaying earlier output, so the banner has scrolled past: print it again with `docker compose exec artex artex-cc web-info --data /app/data`, or find it in `docker compose logs artex` (plain `docker logs` needs the full container name, `artex-cc-artex-1`). A volume that already has a password, for example from an earlier run, shows a log-in line instead of a setup token. Forgot the password? `docker compose exec artex rm /app/data/auth.json`, then `docker compose restart artex` for a new setup token.
+
+Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (for example `ARTEX_WEB_PORT=19400 docker compose up`); the banner shows the ports you chose.
+
+The recording proxy listens on `localhost:8788` (or the `ARTEX_PROXY_PORT` you chose). Clients from outside the container, including the host, must send the proxy credentials the container generates on first run: read them with `docker compose exec artex cat /app/data/proxy-auth` and use them as `http://artex:<password>@localhost:8788`. To choose your own, start with `ARTEX_PROXY_AUTH=user:password docker compose up -d` (see [Docker overrides](/docs/configuration/#docker-overrides)). Tools inside the container use `http://127.0.0.1:8788` without credentials.
+
+To test a lab running on the Docker host itself, agents in the container can reach it as `host.docker.internal`, which the compose file maps to the host on Linux too. Add that name (or the host's address) to the engagement scope first, or tools refuse it like any other out-of-scope target.
+
+On an SELinux host (Fedora, RHEL), the container cannot read the bind-mounted `~/.claude` until it is relabeled. Add the overlay that does it:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.selinux.yml up
+```
+
+It uses the shared `:z` label rather than the private `:Z`, because `:Z` would make your real `~/.claude` readable only by this container and lock out Claude Code on the host. See [Troubleshooting](/docs/troubleshooting/#permission-denied-on-rootclaude-under-selinux).
+
+Chat agents' shell commands can connect only to the recording proxy, DNS and the approved scope: `docker-compose.yml` sets `ARTEX_EXEC_EGRESS=scope` and grants the container `NET_ADMIN` for the firewall, and the banner shows it on its `Egress:` line. If `serve` exits with `installing the firewall failed`, for example under rootless Docker or Podman, add `ARTEX_EXEC_EGRESS=off` to `.env` to run them unrestricted. See [Executor egress](/docs/web-ui/#executor-egress) and [Troubleshooting](/docs/troubleshooting/#serve-refuses-to-start-artex_exec_egress-installing-the-firewall-failed).
+
+To intercept HTTPS from the host, trust the proxy CA the container generated, after copying it out of the volume:
+
+```sh
+docker compose cp artex:/app/data/traffic/_ca/mitmproxy-ca-cert.pem ./artex-ca.pem
+```
+
+Then trust `artex-ca.pem` as in [Proxy CA trust](/docs/configuration/#proxy-ca-trust), or pass it per tool, for example `curl --cacert artex-ca.pem`.
 
 Connect Claude Code over HTTP:
 
@@ -119,7 +158,7 @@ Connect Claude Code over HTTP:
 }
 ```
 
-The container generates a new bearer token every time it starts and writes a ready-made config containing it to `/app/data/mcp-config.json`. Read it with `docker compose exec artex cat /app/data/mcp-config.json` and update the header after each restart.
+The container generates the bearer token on first start, keeps it in `/app/data/mcp-token` (owner-only) and reuses it on every restart, so this config keeps working. A ready-made config containing it is at `/app/data/mcp-config.json`: read it with `docker compose exec artex cat /app/data/mcp-config.json`. To rotate the token, run `docker compose exec artex rm /app/data/mcp-token` and `docker compose restart artex`, then update the header. Setting `ARTEX_MCP_TOKEN` uses your own token instead.
 
 Or use the stdio transport through Docker:
 
@@ -139,9 +178,9 @@ Or use the stdio transport through Docker:
 }
 ```
 
-The container's main process already runs the recording proxy on `:8788`, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
+The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic.
 
-The Docker image also enables the [web UI](/docs/web-ui/) at `http://localhost:9400`. On first visit it asks for a one-time setup token and a new password; the token is in the container logs (`docker compose logs artex`).
+You do not need to set a goal before the first start. The container creates an engagement named `Pentest engagement`, and the goals Claude works toward come from what you ask it, such as "pentest example.com, starting with reconnaissance", which it records with `set_goals`. To rename the engagement later, ask Claude to update the engagement goal (`update_engagement`). `ARTEX_GOAL` only pre-seeds that name, and only on the very first start of a fresh `data` volume; see [Configuration](/docs/configuration/#environment-variables).
 
 ## Next steps
 

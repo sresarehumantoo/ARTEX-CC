@@ -15,8 +15,9 @@ import (
 
 type intentMockStore struct {
 	mockStore
-	nodes  map[int64]*Node
-	claims map[int64]IntentClaim
+	nodes   map[int64]*Node
+	claims  map[int64]IntentClaim
+	changes []TargetChange
 }
 
 func newIntentMockStore() *intentMockStore {
@@ -38,8 +39,33 @@ func (m *intentMockStore) ClaimIntent(_ context.Context, id int64, owner string,
 	}
 	n.State = "running"
 	c := IntentClaim{NodeID: id, Owner: owner, ExpiresAt: time.Now().Add(lease), Renewed: live}
+	if held && !live && prev.Owner != owner {
+		c.TookOver, c.PreviousOwner = true, prev.Owner
+	}
 	m.claims[id] = c
 	return &c, nil
+}
+
+func (m *intentMockStore) ListTargetChanges(_ context.Context, _ int64, _ bool) ([]TargetChange, error) {
+	return m.changes, nil
+}
+
+func (m *intentMockStore) AdoptTargetChanges(_ context.Context, _, intentID int64, holder string, ids []int64) (*AdoptResult, error) {
+	if c, ok := m.claims[intentID]; !ok || c.Owner != holder {
+		return nil, fmt.Errorf("adopting target changes needs a live claim of yours on intent %d", intentID)
+	}
+	res := &AdoptResult{Refused: map[int64]string{}}
+	for _, id := range ids {
+		for i, c := range m.changes {
+			if c.ID == id && c.Unowned != "" {
+				m.changes[i].IntentID, m.changes[i].Unowned, m.changes[i].UnownedSince = intentID, "", nil
+				res.Adopted = append(res.Adopted, m.changes[i])
+			} else if c.ID == id {
+				res.Refused[id] = "owned"
+			}
+		}
+	}
+	return res, nil
 }
 
 func (m *intentMockStore) NodeDetail(_ context.Context, id int64) (*Node, error) {
@@ -70,6 +96,10 @@ func (m *intentMockStore) UpdateNodeFields(_ context.Context, id int64, state st
 		if n.Payload == nil {
 			n.Payload = map[string]any{}
 		}
+		if v == nil {
+			delete(n.Payload, k)
+			continue
+		}
 		n.Payload[k] = v
 	}
 	delete(m.claims, id)
@@ -89,7 +119,7 @@ func TestStartIntentLeaseDescription(t *testing.T) {
 		{30 * time.Minute, "exclusive for 30 minutes and renews"},
 	} {
 		IntentLease = tc.lease
-		if got := makeStartIntent(nil).Description; !strings.Contains(got, tc.want) {
+		if got := makeStartIntent(nil, 1).Description; !strings.Contains(got, tc.want) {
 			t.Errorf("lease %v: description %q does not contain %q", tc.lease, got, tc.want)
 		}
 	}
@@ -878,5 +908,93 @@ func TestCancelOpenIntentRecordsCanceller(t *testing.T) {
 	n := ms.nodes[10]
 	if n.State != "stopped" || n.Payload["cancelled_by"] != OwnerLabel("sess-a") || n.Payload["cancel_reason"] != "duplicate" {
 		t.Errorf("node = %+v", n)
+	}
+}
+
+func reopenedIntent() *Node {
+	return &Node{ID: 10, Kind: KindIntent, State: "open", Payload: map[string]any{
+		"summary":       "test login",
+		"reopen_reason": "the test missed the second form",
+		"reopened_by":   "web-ui",
+		"reopened_at":   "2026-11-28T10:00:00Z",
+		"closed_at":     "2026-11-28T09:00:00Z",
+		"history":       []any{map[string]any{"state": "done", "reason": "the test missed the second form"}},
+	}}
+}
+
+func TestStartIntentPrintsReopenReason(t *testing.T) {
+	t.Parallel()
+	ms := newIntentMockStore()
+	ms.nodes[10] = reopenedIntent()
+	reg := NewRegistry()
+	RegisterIntentTools(reg, ms, 1)
+	start, _ := reg.Lookup("start_intent")
+
+	r, _ := start.Run(testSessionCtx, json.RawMessage(`{"node_id": 10}`))
+	if r.IsError {
+		t.Fatalf("start_intent: %s", r.Content)
+	}
+	if strings.Count(r.Content, "\n") != 1 {
+		t.Errorf("result = %q, want the claim line and one JSON line", r.Content)
+	}
+	first, extra := splitClaimResult(t, r.Content)
+	if !strings.HasPrefix(first, "intent 10 is now running; claimed by ") {
+		t.Errorf("first line = %q, want the claim line unchanged", first)
+	}
+	if extra["reopen_reason"] != "the test missed the second form" {
+		t.Errorf("extra = %v, want the reopen reason", extra)
+	}
+}
+
+func TestStartIntentReopenReasonJoinsHandoff(t *testing.T) {
+	t.Parallel()
+	ms := newIntentMockStore()
+	ms.nodes[10] = reopenedIntent()
+	c := unownedChange(7, "intent_open", time.Minute)
+	c.IntentID = 10
+	ms.changes = append(ms.changes, c)
+	reg := NewRegistry()
+	RegisterIntentTools(reg, ms, 1)
+	start, _ := reg.Lookup("start_intent")
+
+	r, _ := start.Run(testSessionCtx, json.RawMessage(`{"node_id": 10}`))
+	if r.IsError || strings.Count(r.Content, "\n") != 1 {
+		t.Fatalf("result = %q, want the claim line and one JSON line", r.Content)
+	}
+	first, extra := splitClaimResult(t, r.Content)
+	if !strings.HasPrefix(first, "intent 10 is now running; claimed by ") {
+		t.Errorf("first line = %q, want the claim line unchanged", first)
+	}
+	inherited, _ := extra["inherited_target_changes"].([]any)
+	if extra["reopen_reason"] != "the test missed the second form" || len(inherited) != 1 || extra["handoff"] == nil {
+		t.Errorf("extra = %v, want the reopen reason next to the handoff", extra)
+	}
+}
+
+func TestCloseIntentClearsReopenFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ tool, in string }{
+		{"complete_intent", `{"node_id": 10, "result": "found it"}`},
+		{"cancel_intent", `{"node_id": 10, "reason": "redundant"}`},
+	} {
+		ms := newIntentMockStore()
+		ms.nodes[10] = reopenedIntent()
+		reg := NewRegistry()
+		RegisterIntentTools(reg, ms, 1)
+		tool, _ := reg.Lookup(tc.tool)
+
+		r, _ := tool.Run(testSessionCtx, json.RawMessage(tc.in))
+		if r.IsError {
+			t.Fatalf("%s: %s", tc.tool, r.Content)
+		}
+		p := ms.nodes[10].Payload
+		for _, k := range []string{"reopen_reason", "reopened_by", "reopened_at", "closed_at"} {
+			if _, ok := p[k]; ok {
+				t.Errorf("%s left %s in the payload: %v", tc.tool, k, p)
+			}
+		}
+		if h, _ := p["history"].([]any); len(h) != 1 {
+			t.Errorf("%s changed the history: %v", tc.tool, p["history"])
+		}
 	}
 }

@@ -29,9 +29,130 @@ The proxy CA is not trusted. Trust `traffic/_ca/mitmproxy-ca-cert.pem` using the
 
 ## Traffic tools are missing
 
-The `traffic_*` tools and `bind_finding_traffic` are only registered when `serve` runs with `--proxy`. Add `"--proxy", ":8788"` to the MCP server args.
+The `traffic_*` tools and `bind_finding_traffic` are only registered when `serve` runs with `--proxy`. Add `"--proxy", "127.0.0.1:8788"` to the MCP server args.
 
-If another process already holds the proxy port (for example the Docker container's main process), give the second process a throwaway port such as `127.0.0.1:0`. It still registers the traffic tools and reads the same captured traffic.
+## `serve` exits with `failed to open traffic proxy`
+
+`serve --proxy` binds the proxy address before it registers any tools, and exits if it cannot listen there. The usual cause is `address already in use`: with `--stdio`, every MCP client session starts its own `serve`, and a config that passes a fixed `--proxy` makes each of them ask for the same address. The error names the address; `ss -ltnp 'sport = :8788'` (Linux) or `lsof -iTCP:8788 -sTCP:LISTEN` shows which process holds it.
+
+Pick the fix by what the sessions share:
+
+- **Several sessions on one engagement:** run one `serve` over HTTP with the proxy, for example `artex-cc serve --listen localhost:9400 --data ./pentest --proxy 127.0.0.1:8788`, and connect every session to `http://localhost:9400/mcp` instead of launching `serve --stdio` per session. One process owns the proxy and the traffic store, and no session depends on another staying up. See [MCP clients](/docs/mcp-clients/#generic-stdio).
+- **Different engagements:** give each engagement its own fixed port in its project's MCP config, such as `127.0.0.1:8788` for one and `127.0.0.1:8789` for the next. `--data` defaults to the directory the client launched `serve` in, so a single user-level config with one `--proxy` makes every project compete for the same port, and pointing one project's clients at another project's proxy records its traffic into the wrong engagement's store.
+- **Fallback, same `--data` only:** an extra `serve --stdio` can take a throwaway `--proxy 127.0.0.1:0`. It still registers the traffic tools and reads what the process on the fixed port captured, because both share the traffic store under `--data`. Its clients must keep using the fixed port, so its traffic tools only see new traffic while that other process is running. The same applies when the Docker container's main process holds the port.
+
+## `serve` exits with `http server failed` and `address already in use`
+
+Another process holds the `--listen` port, often a second `serve` or a Docker container publishing `9400`. `serve --web` prints its banner before it binds, so the banner can appear just above this error. Find the holder with `ss -ltnp 'sport = :9400'` (Linux) or `lsof -iTCP:9400 -sTCP:LISTEN`, stop it, or pass another `--listen` port.
+
+## `docker compose up` fails with `port is already allocated`
+
+Something on the host already listens on `127.0.0.1:9400` or `127.0.0.1:8788`: a native `serve`, another checkout's compose project, or an older container of this one. `docker ps --filter publish=9400` lists containers that publish the port. Stop the other one, or publish this stack on other host ports with `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, for example `ARTEX_WEB_PORT=19400 ARTEX_PROXY_PORT=18788 docker compose up`. The banner and `web-info` show the ports you choose. `mcp-config.json` keeps the address inside the container (`http://127.0.0.1:9400/mcp`), so change the port in a copy of it you use on the host, and in any MCP client config that points at the old port.
+
+## No banner, or the setup token scrolled away
+
+`docker compose up` on a stack that is already running attaches to it without replaying earlier output, so the banner from its start is not shown. Print it again from the running container:
+
+```sh
+docker compose exec artex artex-cc web-info --data /app/data
+```
+
+Or search the logs with `docker compose logs artex`. For a native server, run `artex-cc web-info --data DIR` with the server's data directory. The setup token stays the same across restarts until a password is set, so a token from an earlier start still works.
+
+## The banner says "Log in" instead of showing a setup token
+
+The setup token only exists until a web UI password is set. If the `data` volume (or `--data` directory) already has one, for example from an earlier install or run, every start prints `Log in: with the password chosen at first login` instead. Log in on `/login` with that password. If you do not have it, reset it as in [Forgot the web UI password](#forgot-the-web-ui-password) to get a new setup token. A fresh volume always starts with a setup token.
+
+## `docker logs artex` finds no container
+
+The compose project is named `artex-cc`, so the container is `artex-cc-artex-1`, not `artex`. Use `docker compose logs artex` from the checkout, or `docker logs artex-cc-artex-1`.
+
+## Permission denied on `/root/.claude` under SELinux
+
+On Fedora, RHEL and other SELinux hosts, the bind-mounted `~/.claude` keeps its host label, so the container is denied access to it and web UI chat cannot start Claude Code. Start with the SELinux overlay, which relabels the mount with the shared `:z` option:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+```
+
+Do not change it to `:Z`: that labels the directory private to one container, and Claude Code on the host then loses access to its own config. The named volumes need no relabeling.
+
+## `serve` refuses to start: `ARTEX_EXEC_EGRESS=... installing the firewall failed`
+
+`ARTEX_EXEC_EGRESS` is set (`docker-compose.yml` sets `scope` by default), so `serve` must install the [executor egress](/docs/web-ui/#executor-egress) firewall, and it could not. `serve` exits rather than run chat agents' commands unrestricted. Common causes:
+
+- The container lacks `CAP_NET_ADMIN`: a compose file of your own, or a `docker run`, without `cap_add: [NET_ADMIN]` (`--cap-add NET_ADMIN`), or a runtime that refuses it, such as some rootless Docker or Podman setups.
+- The kernel has no iptables `filter` support (`ip_tables`, or the nftables compatibility modules) available to the container.
+- `ip6tables` fails while the container has IPv6 configured beyond `lo` (see below).
+
+Grant the capability where you can. Where you cannot, opt out and run chat agents' commands unrestricted by setting `ARTEX_EXEC_EGRESS=off` in `.env` next to `docker-compose.yml` or in the environment:
+
+```sh
+echo ARTEX_EXEC_EGRESS=off >> .env
+docker compose up -d
+```
+
+Outside Docker, unset `ARTEX_EXEC_EGRESS` or set it to `off`. `cannot restrict executors` instead names another missing requirement, such as `--proxy`, running `serve` as root, or `CAP_SETPCAP`.
+
+When the error comes from `ip6tables-restore` while `iptables-restore` worked, the kernel or container has no usable IPv6 netfilter but does have IPv6 configured beyond `lo`, so `serve` will not leave IPv6 open. Load the `ip6_tables` module (or the nftables equivalents) on the host, or disable IPv6 in the container (`sysctl net.ipv6.conf.all.disable_ipv6=1`, or a Docker network without IPv6); `serve` then restricts IPv4 only.
+
+## `serve` warns that it lacks `CAP_SETPCAP`
+
+`serve` runs as root but without `CAP_SETPCAP`, as under a runtime that drops it while keeping the rest, so it cannot take capabilities out of the bounding set of chat agents' commands and `capture_command_output`. They still run as unprivileged uids, but a setuid or file-capability program could hand them any capability `serve` holds. With `ARTEX_EXEC_EGRESS` off, `serve` warns and runs them with the full bounding set; with it on, `serve` refuses to start, since `CAP_NET_ADMIN` regained that way would undo the restriction. Grant the capability back (`cap_add: [SETPCAP]`, or remove it from `cap_drop`); Docker's default set includes it.
+
+## Agents' `nmap` or `ssh` fails with `connection refused` or `Operation not permitted`
+
+In Docker, [executor egress](/docs/web-ui/#executor-egress) is `scope` by default, so chat agents' commands reach directly only the in-scope IPs and CIDRs and the addresses in-scope domain names themselves resolve to. With no scope rules nothing is reachable beyond the proxy, and a `*.example.com` rule covers `example.com` alone. Add the target's IP or a CIDR to the scope; it takes effect within 30 seconds. HTTP and HTTPS through the proxy reach any host regardless. To lift the restriction, set `ARTEX_EXEC_EGRESS=off` in `.env`.
+
+## Agents cannot reach a lab on the Docker host
+
+From inside the container, `localhost` is the container. Use `host.docker.internal`, which `docker-compose.yml` maps to the host, and add it to the engagement scope, since the scope check treats it like any other target. The lab must listen on an address the Docker bridge can reach (not only `127.0.0.1`), and the host firewall must allow it.
+
+## Docker starts with an empty engagement after upgrading
+
+`docker-compose.yml` now names its project `artex-cc`. Earlier versions took the project name from the checkout's folder, so an existing stack kept its database and data in volumes named after that folder (for example `cc-artex_pgdata` and `cc-artex_data`), and the new `artex-cc_*` volumes start empty. The old volumes are still there: `docker volume ls`. Either keep using them by starting with the old project name:
+
+```sh
+COMPOSE_PROJECT_NAME=<old-folder> docker compose up -d
+```
+
+or copy them into the new names once, with the stack stopped:
+
+```sh
+docker compose -p <old-folder> down
+for v in pgdata data; do
+  docker volume create artex-cc_$v
+  docker run --rm -v <old-folder>_$v:/from -v artex-cc_$v:/to alpine sh -c 'cp -a /from/. /to/'
+done
+docker compose up -d
+```
+
+`<old-folder>` is the checkout folder's name in lowercase. Remove the old volumes with `docker volume rm` once the new stack works.
+
+## Setup fails with `invalid setup token`
+
+The token is not the one this server accepts. Use the token from the latest banner or `web-info`, or open its **First login** link, which fills it in. If a password has already been set, there is no setup token anymore: log in on `/login` instead. Each data directory has its own token, so a token from another checkout or volume does not work.
+
+## Forgot the web UI password
+
+Delete `auth.json` in the data directory and restart the server. The next start prints a new setup token, and every existing session ends. With Docker:
+
+```sh
+docker compose exec artex rm /app/data/auth.json
+docker compose restart artex
+```
+
+## Rotating the MCP bearer token
+
+With `--web`, the `/mcp` bearer is generated once and kept in `mcp-token` in the data directory. To replace it, delete that file and restart, then update every MCP client config with the new value from `mcp-config.json`:
+
+```sh
+docker compose exec artex rm /app/data/mcp-token
+docker compose restart artex
+docker compose exec artex cat /app/data/mcp-config.json
+```
+
+To use a token you choose, set `ARTEX_MCP_TOKEN` for `serve` (compose passes it through, for example `ARTEX_MCP_TOKEN=$(openssl rand -hex 32) docker compose up -d`). It takes precedence over `mcp-token` but does not overwrite it, so unsetting it later brings back the stored token.
 
 ## The server never appears in my MCP client
 
@@ -39,7 +160,7 @@ Run the exact command and args from the client config in a terminal to see the e
 
 ## HTTP clients get `401` from `/mcp`
 
-With `--web` (which the Docker image uses), `/mcp` requires `Authorization: Bearer <token>`. The token changes on every start; read the current one from `mcp-config.json` in the data directory:
+With `--web` (which the Docker image uses), `/mcp` requires `Authorization: Bearer <token>`. The token stays the same across restarts unless `mcp-token` in the data directory was deleted or `ARTEX_MCP_TOKEN` changed; read the current one from `mcp-config.json` in the data directory:
 
 ```sh
 docker compose exec artex cat /app/data/mcp-config.json
@@ -65,9 +186,20 @@ A browser write (POST, PUT, PATCH, DELETE) must come from an `Origin` that match
 
 `ARTEX_ALLOWED_HOSTS` is set in the environment, often exported from a shell profile for an HTTP server, and stdio MCP clients inherit it. Unset it for stdio configs (for example `"env": {"ARTEX_ALLOWED_HOSTS": ""}` in the MCP server entry), or set it only in the environment of the HTTP `serve`.
 
+## Login does not stick over plain HTTP
+
+The password is accepted, but the next page asks for it again. The session cookie is marked `Secure` and the browser reached the UI over plain HTTP, such as `http://<lan-ip>:9400`, so it drops the cookie. The fix depends on why the cookie is `Secure`:
+
+- **You set `ARTEX_COOKIE_SECURE=true`:** unset it.
+- **Allowed hosts are set** (`--allowed-host` or `ARTEX_ALLOWED_HOSTS`): reach the UI through the HTTPS reverse proxy host, such as `https://artex.example.com`, not the LAN IP or plain HTTP.
+
 ## Claude repeats work or forgets what it did
 
 Make sure it calls `graph_overview` at the start of each planning cycle. Clients that do not read MCP resources (Zed, for example) never receive the `artex://engagement` workflow guide, so start the conversation with "call `graph_overview`".
+
+## `graph_overview` keeps showing `unowned_target_changes`
+
+A change to a target was recorded but nobody holds a live claim on restoring it, usually because the agent that made it was killed or its claim lapsed during long shell work. The notice repeats, in its compact form, until each listed change is restored or owned again. Have an agent `start_intent` the change's intent (the takeover result lists the inherited changes with their baselines and backups), or `start_intent` one of its own intents with `adopt_changes`, restore each resource to its baseline and call `record_target_restore`. A change listed under `over_threshold` has gone longer than `ARTEX_UNOWNED_CHANGE_THRESHOLD` (default 10 minutes) without an owner; if your `/loop` runs slower than every 5 minutes, raise the threshold to about two loop intervals.
 
 ## Still stuck
 
