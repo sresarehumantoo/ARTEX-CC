@@ -2183,6 +2183,33 @@ func TestKubeServerFlags(t *testing.T) {
 	}
 }
 
+func TestKubeServerFlagsStopAtDoubleDash(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	for _, c := range []struct {
+		cmd     string
+		want    string
+		notWant []string
+	}{
+		{"kubectl exec web-0 -- curl -s -X POST http://192.0.2.8/api", "192.0.2.8", []string{"-x", "post"}},
+		{"kubectl exec web-0 -- grep -s password /app/config.yaml", "evil.com", []string{"password"}},
+		{"kubectl exec web-0 -- sh -c 'grep -s password /app/config'", "evil.com", []string{"password"}},
+		{"kubectl debug -it web-0 --image=busybox -- ping -s 1400 192.0.2.8", "192.0.2.8", []string{"1400"}},
+		{"kubectl -s -X get pods", "evil.com", []string{"-x"}},
+		{"sudo -- kubectl -s srv.evil.com get pods", "srv.evil.com", nil},
+		{"kubectl -n -- -s srv2.evil.com get pods", "srv2.evil.com", nil},
+	} {
+		got := newShellCommand(c.cmd, ws).targets()
+		if !slices.Contains(got, c.want) {
+			t.Errorf("%q: got %v, want %s among them", c.cmd, got, c.want)
+		}
+		for _, n := range c.notWant {
+			if slices.Contains(got, n) {
+				t.Errorf("%q: got %v, which holds %s", c.cmd, got, n)
+			}
+		}
+	}
+}
+
 func TestConfigChdir(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	for path, data := range map[string]string{

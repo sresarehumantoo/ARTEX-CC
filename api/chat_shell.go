@@ -853,11 +853,22 @@ func (s *configScan) segment(seg segment) {
 		flags["--config"] = "AWS_CONFIG_FILE"
 	}
 	s.chdirs(seg)
+	// A -- that is not an option's value ends the tool's own options, so
+	// the flags of a command it runs, such as kubectl exec's, are not its.
+	// A tool named after it starts reading them again.
+	stop, prev := false, ""
 	for i, w := range seg.raw {
+		plain, _ := wordValues(w, nil, nil)
+		switch first := plain[0]; {
+		case first == "--" && (!strings.HasPrefix(prev, "-") || strings.Contains(prev, "=")):
+			stop = true
+		case slices.ContainsFunc(commandNames(first), func(n string) bool { return configTools[n] != "" }):
+			stop = false
+		}
+		prev = plain[0]
 		if !strings.ContainsAny(w, "=-") {
 			continue
 		}
-		plain, _ := wordValues(w, nil, nil)
 		for _, p := range plain {
 			if name, _, ok := strings.Cut(p, "="); ok && slices.Contains(configVars, name) {
 				s.add(configValue{name, w, name + "="})
@@ -866,6 +877,9 @@ func (s *configScan) segment(seg segment) {
 			}
 			if strings.HasPrefix(p, "KUBERNETES_SERVICE_HOST=") {
 				s.add(configValue{"server", w, "KUBERNETES_SERVICE_HOST="})
+			}
+			if stop {
+				continue
 			}
 			// -s with its value attached, told from a bundle such as -sh
 			// by a value that looks like a host.
@@ -876,6 +890,9 @@ func (s *configScan) segment(seg segment) {
 				if strings.HasPrefix(p, flag+"=") {
 					s.add(configValue{name, w, flag + "="})
 				} else if p == flag && i+1 < len(seg.raw) {
+					if next, _ := wordValues(seg.raw[i+1], nil, nil); name == "server" && strings.HasPrefix(next[0], "-") {
+						continue
+					}
 					s.add(configValue{name, seg.raw[i+1], ""})
 				}
 			}
