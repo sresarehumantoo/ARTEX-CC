@@ -5,13 +5,11 @@ sidebar:
   order: 10
 ---
 
-:::caution[Draft]
-Illustrative configuration against the draft `artex.audit/v1` schema. The audit stream has not shipped. See the [overview](/docs/integrations/).
+:::caution[Preview]
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
-The audit stream belongs in the Splunk platform (Enterprise or Cloud Platform), where Enterprise Security also runs. Splunk Observability Cloud documents OTLP ingest for traces and metrics, not logs, and its Log Observer Connect reads logs stored in the Splunk platform. So ARTEX's metrics can go to Observability Cloud if you want them there, but audit records go to an index.
-
-The Splunk platform does not accept OTLP logs directly. Use one of these routes.
+The audit log belongs in the Splunk platform (Enterprise or Cloud Platform), where Enterprise Security also runs. Splunk Observability Cloud documents OTLP ingest for traces and metrics, not logs, and its Log Observer Connect reads logs stored in the Splunk platform, so audit records go to an index. Use one of these routes.
 
 ## Route 1: Universal Forwarder tailing the files
 
@@ -29,7 +27,7 @@ index = artex
 ignoreOlderThan = 7d
 ```
 
-The forwarder recognizes files by a CRC of their first 256 bytes. ARTEX rotates by rename and starts every line with a unique `time` and `log.record.uid`, so rotated files are neither skipped nor indexed twice. Give the `anthropic` stream its own index if you ingest it, so retention and role access can differ.
+The forwarder recognizes files by a CRC of their first 256 bytes. ARTEX rotates by rename (`target.jsonl` to `target.jsonl.<UTC time>`) and starts every line with a unique `time` and `log.record.uid`, so a renamed file is recognized rather than indexed twice. Monitor the active files by name. If you monitor the audit directory instead, add `whitelist = \.jsonl$`: the forwarder reads gzipped files, and ARTEX gzips older generations (`target.jsonl.<UTC time>.gz`), which would then be indexed a second time. Give the `anthropic` stream its own index if you ingest it, so retention and role access can differ.
 
 `props.conf` for the sourcetypes, in an add-on installed on search heads and indexers:
 
@@ -78,10 +76,9 @@ alert = enabled
 
 ## Route 2: Splunk OTel Collector
 
-The collector tails the files and sends to HEC. It sets the HEC sourcetype and index from `artex.stream` with a transform, so ARTEX never emits Splunk-specific `com.splunk.*` attributes. It also scrapes ARTEX's `/metrics` into a metrics index.
+The collector tails the files and sends to HEC. It sets the HEC sourcetype and index from `artex.stream` with a transform, so ARTEX never emits Splunk-specific `com.splunk.*` attributes.
 
 ```yaml
-# Illustrative: written against the draft artex.audit/v1 schema.
 receivers:
   file_log/artex:
     include:
@@ -98,12 +95,6 @@ receivers:
           layout: "2006-01-02T15:04:05.999999999Z07:00"
         severity:
           parse_from: attributes.severity_text
-  prometheus/artex:
-    config:
-      scrape_configs:
-        - job_name: artex
-          static_configs:
-            - targets: ["${env:ARTEX_METRICS_ADDR}"]
 
 extensions:
   file_storage:
@@ -125,10 +116,6 @@ exporters:
     token: "${env:SPLUNK_HEC_TOKEN}"
     endpoint: "${env:SPLUNK_HEC_URL}/services/collector"
     source: artex-cc
-  splunk_hec/metrics:
-    token: "${env:SPLUNK_HEC_TOKEN}"
-    endpoint: "${env:SPLUNK_HEC_URL}/services/collector"
-    index: artex_metrics
 
 service:
   extensions: [file_storage]
@@ -137,10 +124,6 @@ service:
       receivers: [file_log/artex]
       processors: [transform/splunk_meta, batch]
       exporters: [splunk_hec/logs]
-    metrics:
-      receivers: [prometheus/artex]
-      processors: [batch]
-      exporters: [splunk_hec/metrics]
 ```
 
 The sourcetypes it produces are `artex:target` and `artex:agent`, matching the add-on above.
@@ -162,43 +145,43 @@ sinks:
 
 Use with the [Vector base config](/docs/integrations/vector/).
 
-## Route 4: HEC from ARTEX's HTTP sink
-
-For small setups with no forwarder, ARTEX's planned HTTP sink can post NDJSON to HEC's raw endpoint, where each line becomes one event and metadata goes in the query string:
-
-```sh
-ARTEX_HTTP_SINK_URL="https://http-inputs-<stack>.splunkcloud.com/services/collector/raw?sourcetype=artex:target&index=artex"
-ARTEX_HTTP_SINK_HEADERS="Authorization=Splunk ${SPLUNK_HEC_TOKEN},X-Splunk-Request-Channel=<GUID>"
-ARTEX_HTTP_SINK_FORMAT=ndjson
-ARTEX_HTTP_SINK_EVENTS=all
-```
-
-Splunk Enterprise listens on port 8088 by default; paid Splunk Cloud Platform stacks use 443 on `http-inputs-<stack>.splunkcloud.com`. Indexer acknowledgment is not supported for generic clients on Splunk Cloud Platform, so the sink treats a 2xx as delivered and retries otherwise. The sink batches at 1 MB by default, below any HEC request limit reported for Splunk Cloud.
-
 ## Searches
 
 ```
-# ARTEX-raised alerts, high and critical
+# ARTEX alerts, high and critical
 index=artex event_name="artex.alert" "artex.alert.severity" IN (high, critical)
-| table _time security_rule.name user dest artex.task_id artex.subject_event_id
+| table _time security_rule.name artex.alert.severity user server.address body
 
-# Out-of-scope egress per agent, 5-minute buckets
-index=artex sourcetype="artex:target" "artex.in_scope"=false
-| timechart span=5m count by user
+# Hosts contacted per attribution tag, 5-minute buckets
+index=artex sourcetype="artex:target" event_name="artex.http"
+| timechart span=5m dc(dest) by user
 
-# The audit stream went quiet (a dead pipeline looks like idle agents otherwise)
-| tstats latest(_time) as last where index=artex by host
-| where last < relative_time(now(), "-15m")
+# A stream went quiet: no heartbeat in five minutes (the default interval is 60 seconds)
+index=artex event_name="artex.heartbeat" earliest=-1h
+| stats latest(_time) as last by sourcetype
+| where last < relative_time(now(), "-5m")
+
+# Lost records: a gap in artex.seq within one serve process and stream
+index=artex
+| stats min(artex.seq) as first max(artex.seq) as last dc(artex.seq) as seen by service.instance.id artex.stream
+| where last - first + 1 > seen
 ```
 
-In Enterprise Security 8, one event-based detection over `tag=alert app=artex` can map `artex.alert.severity` to a risk score with the agent identity (`user`) as the risk object, and a finding-based detection can raise a finding when one agent piles up several weaker signals.
+On `artex:target`, `user` is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags). Every command a chat agent runs carries the same `artex/exec` tag, so the per-tag search separates ARTEX's own clients and sessions you tagged yourself, not individual chat agents. On `artex:agent`, `user` on a tool call or `audit.tamper` alert is the caller's verified identity when it has one. The gap search counts within the search window, so a gap at its edge shows up only in a window that covers both sides.
 
-## ARTEX's own telemetry
+In Enterprise Security 8, one event-based detection over `tag=alert app=artex` can map `artex.alert.severity` to a risk score, with `user` as the risk object where the alert carries one.
 
-Route 2 already scrapes `/metrics` into a metrics index. If you use Observability Cloud, ARTEX's OTLP metrics can go there directly with `OTEL_EXPORTER_OTLP_HEADERS=X-SF-Token=<token>` and `ARTEX_METRICS_OTLP=on`.
+## Planned
+
+:::note[Not built yet]
+ARTEX has no HTTP sink, OTLP exporter or metrics endpoint today. These notes describe what the issues propose, and the setting names may change.
+:::
+
+- **HEC from ARTEX's HTTP sink** ([#386](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/386)). For small setups with no forwarder, the sink would post NDJSON to HEC's raw endpoint (`/services/collector/raw?sourcetype=artex:target&index=artex`), where each line becomes one event, with `Authorization: Splunk <token>` and an `X-Splunk-Request-Channel` header. Splunk Enterprise listens on port 8088 by default; paid Splunk Cloud Platform stacks use 443 on `http-inputs-<stack>.splunkcloud.com`. Indexer acknowledgment is not supported for generic clients on Splunk Cloud Platform, so the sink would treat a 2xx as delivered.
+- **Metrics** ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)). Route 2 could add a `prometheus` receiver for ARTEX's `/metrics` and a `splunk_hec` exporter to a metrics index, or ARTEX could send OTLP metrics to Observability Cloud with an `X-SF-Token` header.
 
 ## Validation
 
 - Splunk OTel Collector config: `otelcol validate` from `quay.io/signalfx/splunk-otel-collector` 0.165.1 passed with placeholder endpoints.
 - Vector sink: `vector validate` 0.62.0 passed, see [Vector](/docs/integrations/vector/).
-- `inputs.conf`, `props.conf`, `eventtypes.conf`, `tags.conf`, the HEC settings and the SPL were written from Splunk documentation only and have not been loaded into a Splunk instance.
+- `inputs.conf`, `props.conf`, `eventtypes.conf`, `tags.conf` and the SPL were written from Splunk documentation only and have not been loaded into a Splunk instance.
