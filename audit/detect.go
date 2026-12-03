@@ -76,7 +76,8 @@ func newDetections(opts Options) *detections {
 // Alert writes a to stream as an artex.alert record, after correlation and
 // deduplication: a repeat of its (signal, identity or anon, registered
 // domain) key within DedupWindow is counted but not written, unless
-// correlation or the detector raised its severity above the last one written.
+// correlation or the detector raised its severity above the last one written,
+// or a.NoDedup is set.
 // Written records carry artex.alert.count, .first_seen and .last_seen.
 func (l *Log) Alert(stream Stream, a Alert) error {
 	if a.Time.IsZero() {
@@ -144,7 +145,7 @@ func (d *detections) raise(stream Stream, a Alert) (Event, bool) {
 	if a.Time.After(st.last) {
 		st.last = a.Time
 	}
-	if !st.written.IsZero() && a.Time.Sub(st.written) < DedupWindow && a.Severity.rank() <= st.writtenSev.rank() {
+	if !a.NoDedup && !st.written.IsZero() && a.Time.Sub(st.written) < DedupWindow && a.Severity.rank() <= st.writtenSev.rank() {
 		st.pending = &a
 		st.stream = stream
 		return Event{}, false

@@ -61,6 +61,9 @@ type Alert struct {
 	ExchangeID     string
 	// Attrs holds the detector's own fields.
 	Attrs map[string]any
+	// NoDedup writes every occurrence in full, for alerts whose details
+	// matter each time, such as audit.tamper. It is still counted.
+	NoDedup bool
 }
 
 // Event is the alert as an artex.alert record, without the dedup counters

@@ -604,6 +604,7 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		Rule:     audit.Rule{Name: "audit.tamper", Description: "Tool call removed recorded traffic", Category: "audit"},
 		Severity: audit.AlertHigh,
 		Identity: IdentityName(ctx),
+		NoDedup:  true,
 	}
 	attrs := map[string]any{
 		"gen_ai.tool.name":                 "traffic_clear",
