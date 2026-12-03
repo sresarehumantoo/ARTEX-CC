@@ -955,6 +955,7 @@ func EgressMoveAlert(auditor tools.AuditEmitter) func(DNSMove) {
 			Severity: audit.AlertWarning,
 			Reason:   body,
 			Domain:   audit.RegisteredDomain(m.Name),
+			NoDedup:  true,
 			Attrs: map[string]any{
 				"artex.scope_rule_kind":         m.Kind,
 				"artex.scope_rule":              m.Value,
@@ -1042,6 +1043,7 @@ func EgressFirewallAlert(auditor tools.AuditEmitter, chain string, ev EgressFire
 		Severity: r.severity,
 		Reason:   body,
 		Attrs:    attrs,
+		NoDedup:  true,
 	}
 	if err := auditor.Alert(audit.StreamAgent, a); err != nil {
 		slog.Warn("could not record an egress firewall change in the audit log", "chain", chain, "err", err)

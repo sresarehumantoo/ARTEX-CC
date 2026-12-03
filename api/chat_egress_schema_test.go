@@ -26,7 +26,7 @@ func TestEgressMoveAlertMatchesSchema(t *testing.T) {
 	alert := EgressMoveAlert(log)
 	pinned := []netip.Addr{netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("198.51.100.2")}
 	alert(DNSMove{Kind: "root_domain", Value: "example.test", Name: "app.example.test", Pinned: pinned, Addr: netip.MustParseAddr("203.0.113.66")})
-	alert(DNSMove{Kind: "domain", Value: "cdn.example.org", Name: "cdn.example.org", Pinned: pinned[:1], Addr: netip.MustParseAddr("203.0.113.67"), Allowed: true})
+	alert(DNSMove{Kind: "domain", Value: "cdn.example.test", Name: "cdn.example.test", Pinned: pinned[:1], Addr: netip.MustParseAddr("203.0.113.67"), Allowed: true})
 
 	lines := schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 2)
 	schematest.Check(t, audit.EventAlert+".egress.scope_dns_moved", lines)
