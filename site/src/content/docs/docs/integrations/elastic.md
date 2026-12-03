@@ -102,7 +102,7 @@ Rules of your own (KQL unless noted):
 | `audit.tamper` | `event_name:artex.alert and security_rule.name:audit.tamper` |
 | `egress.scope_dns_moved` | `event_name:artex.alert and security_rule.name:egress.scope_dns_moved` |
 | A registered domain not seen before | New terms on `artex.registered_domain` in `logs-artex.target-*`, history window `now-14d` |
-| A stream went quiet | Observability log threshold rule: count of `event_name:artex.heartbeat` below 1 over 5 minutes, grouped by `data_stream.dataset` |
+| A stream went quiet | Observability custom threshold rule: Count with the KQL filter `event_name:artex.heartbeat` is below 1 over 5 minutes, grouped by `data_stream.dataset`, with "Alert me about the missing data" on, so a dataset that stops sending heartbeats raises a no-data alert. A grouped log threshold rule cannot catch this, since a group with no documents in the window never alerts |
 
 ## Planned
 
