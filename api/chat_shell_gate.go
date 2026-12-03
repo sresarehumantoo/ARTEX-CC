@@ -246,7 +246,7 @@ func shellPipeline(cmd string) []segment {
 				lit(cmd[i : i+1])
 				inWord = true
 			}
-		case c == ' ' || c == '\t' || c == '\r':
+		case c == ' ' || c == '\t':
 			endWord()
 		case c == '|':
 			pending := inWord || len(words) > 0

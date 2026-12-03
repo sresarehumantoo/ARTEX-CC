@@ -295,7 +295,7 @@ func customPipIndex(v string) bool {
 // expand is not trusted, nor one with whitespace, a percent escape or a
 // backslash, which another URL parser may split differently.
 func trustedURL(v string, schemes []string, hosts ...string) bool {
-	if strings.ContainsAny(v, "$`%\\ \t\n") {
+	if strings.ContainsAny(v, "$`%\\ \t\r\n") {
 		return false
 	}
 	u, err := url.Parse(v)
