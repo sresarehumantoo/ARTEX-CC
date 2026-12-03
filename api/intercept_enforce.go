@@ -371,7 +371,9 @@ func pipCustomIndex(words []string) bool {
 		case w == "--find-links" || strings.HasPrefix(w, "--find-links=") || strings.HasPrefix(w, "-f") && !strings.HasPrefix(w, "--"):
 			return true
 		case strings.HasPrefix(w, "git+"):
-			return true
+			if !trustedURL(strings.TrimPrefix(w, "git+"), []string{"https", "ssh"}, "github.com", "gitlab.com", "bitbucket.org") {
+				return true
+			}
 		case slices.ContainsFunc(strings.Fields(w), func(f string) bool { return strings.Contains(f, "://") && customPipIndex(f) }):
 			return true
 		}
@@ -398,7 +400,9 @@ func trustedURL(v string, schemes []string, hosts ...string) bool {
 // npm takes any unambiguous prefix of an option, so --reg is --registry.
 var npmRegistryFlag = regexp.MustCompile(`(?i)^--(@[^:=]*:)?reg(i(s(t(r(y)?)?)?)?)?$`)
 
-var npmInstalls = []string{"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "update", "up", "upgrade"}
+// npmInstalls are the subcommands that fetch and run packages; others,
+// such as view or whoami, only query a registry.
+var npmInstalls = []string{"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "ci", "clean-install", "ic", "install-clean", "isntall-clean", "install-ci-test", "cit", "update", "up", "upgrade", "exec", "x", "create", "init", "dlx"}
 
 // npmCustomRegistry reports an npm, yarn or pnpm command, or an
 // npm_config_registry variable, that names a registry other than
@@ -423,11 +427,14 @@ func npmCustomRegistry(words []string) bool {
 		return false
 	}
 	args := words[i+1:]
-	install := slices.ContainsFunc(args, func(w string) bool { return slices.Contains(npmInstalls, w) })
+	install := filepath.Base(words[i]) == "yarn" || slices.ContainsFunc(args, func(w string) bool { return slices.Contains(npmInstalls, w) })
+	if !install {
+		return false
+	}
 	for j := 0; j < len(args); j++ {
 		k, v, ok := strings.Cut(args[j], "=")
 		if !npmRegistryFlag.MatchString(k) {
-			if install && !strings.HasPrefix(args[j], "-") && (strings.Contains(args[j], "://") || strings.HasPrefix(args[j], "git+")) && customNpmRegistry(args[j]) {
+			if !strings.HasPrefix(args[j], "-") && (strings.Contains(args[j], "://") || strings.HasPrefix(args[j], "git+")) && customNpmRegistry(args[j]) {
 				return true
 			}
 			continue
