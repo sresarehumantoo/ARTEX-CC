@@ -1703,12 +1703,12 @@ type configRefs struct {
 
 // parseKubeconfig reads the fields of a kubeconfig that name hosts kubectl
 // reaches, wherever they sit in the file, since a key the gate would skip
-// by its place, its type or a repeat may still be the one kubectl reads:
-// each server, proxy-url and idp-issuer-url, each auth provider's config
-// values, and each exec plugin's command, args and env values. Keys match case-insensitively, as kubectl's JSON decoding does,
-// whatever their YAML type, and every document of the file counts. A file
-// that is not YAML is an error, since the gate cannot tell what kubectl
-// makes of it.
+// by its place or a repeat may still be the one kubectl reads: each server,
+// proxy-url and idp-issuer-url, each auth provider's config values, and
+// each exec plugin's command, args and env values. Keys match ignoring
+// case, which reads more than kubectl's case-sensitive decoding does, and
+// every document of the file counts. A file that is not YAML is an error,
+// since the gate cannot tell what kubectl makes of it.
 func parseKubeconfig(data []byte) (configRefs, error) {
 	var k kubeconfigScan
 	dec := yaml.NewDecoder(bytes.NewReader(data))
