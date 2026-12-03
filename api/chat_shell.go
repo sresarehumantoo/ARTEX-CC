@@ -1484,7 +1484,8 @@ type kubeconfigScan struct {
 func (k *kubeconfigScan) walk(n *yaml.Node) {
 	if n.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			k.field(n.Content[i].Value, n.Content[i+1])
+			key, _ := k.scalar(n.Content[i])
+			k.field(key, n.Content[i+1])
 		}
 	}
 	for _, c := range n.Content {
@@ -1626,7 +1627,8 @@ func (k *kubeconfigScan) scalar(n *yaml.Node) (string, bool) {
 }
 
 // fields is every value in the mapping n under a key equal to key ignoring
-// case, including those its merge keys (<<) bring in.
+// case, a key written as an alias or !!binary read as its value, including
+// those its merge keys (<<) bring in.
 func (k *kubeconfigScan) fields(n *yaml.Node, key string) []*yaml.Node {
 	n, ok := k.follow(n)
 	if !ok || n.Kind != yaml.MappingNode {
@@ -1634,7 +1636,8 @@ func (k *kubeconfigScan) fields(n *yaml.Node, key string) []*yaml.Node {
 	}
 	var out []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		name, v := n.Content[i].Value, n.Content[i+1]
+		name, _ := k.scalar(n.Content[i])
+		v := n.Content[i+1]
 		switch {
 		case strings.EqualFold(name, key):
 			out = append(out, v)

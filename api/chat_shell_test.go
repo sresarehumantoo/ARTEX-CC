@@ -2328,6 +2328,10 @@ func TestKubeconfigNodeWalk(t *testing.T) {
 		{"binary server", "clusters:\n- cluster:\n    server: !!binary aHR0cHM6Ly9hLmV2aWwuY29t\n", []string{"a.evil.com"}},
 		{"escaped key", "clusters:\n- cluster:\n    \"serv\\x65r\": https://a.evil.com\n", []string{"a.evil.com"}},
 		{"tagged top map", "!!map\nclusters:\n- cluster:\n    server: https://a.evil.com\n", []string{"a.evil.com"}},
+		{"alias key", "x: &k server\nclusters:\n- cluster:\n    *k : https://a.evil.com\n", []string{"a.evil.com"}},
+		{"binary key", "clusters:\n- cluster:\n    !!binary c2VydmVy : https://a.evil.com\n", []string{"a.evil.com"}},
+		{"alias exec keys", "e: &e exec\nc: &c command\nusers:\n- user:\n    *e :\n      *c : nc\n      args: [x.evil.com]\n", []string{"x.evil.com"}},
+		{"binary exec key", "users:\n- user:\n    exec:\n      !!binary YXJncw== : [x.evil.com]\n      command: nc\n", []string{"x.evil.com"}},
 	} {
 		got, err := kubeTargets([]byte(c.doc))
 		if err != nil || !slices.Equal(got, c.want) {
