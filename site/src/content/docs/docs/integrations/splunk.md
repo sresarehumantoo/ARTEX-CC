@@ -134,16 +134,25 @@ The sourcetypes it produces are `artex:target` and `artex:agent`, matching the a
 sinks:
   splunk_target:
     type: splunk_hec_logs
-    inputs: [artex_by_stream.target, artex_by_stream.agent]
+    inputs: [artex_by_stream.target]
     endpoint: "${SPLUNK_HEC_URL}"
     default_token: "${SPLUNK_HEC_TOKEN}"
     index: artex
-    sourcetype: "artex:audit"
+    sourcetype: "artex:target"
+    encoding:
+      codec: json
+  splunk_agent:
+    type: splunk_hec_logs
+    inputs: [artex_by_stream.agent]
+    endpoint: "${SPLUNK_HEC_URL}"
+    default_token: "${SPLUNK_HEC_TOKEN}"
+    index: artex
+    sourcetype: "artex:agent"
     encoding:
       codec: json
 ```
 
-Use with the [Vector base config](/docs/integrations/vector/).
+One sink per stream gives the `artex:target` and `artex:agent` sourcetypes the add-on above expects. Use with the [Vector base config](/docs/integrations/vector/).
 
 ## Searches
 
