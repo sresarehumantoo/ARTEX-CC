@@ -2757,3 +2757,21 @@ func TestConfigWrittenByTheCommandBlocks(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigAppendAndSplitString(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	if err := os.WriteFile(filepath.Join(root, "kc"), []byte("clusters:\n- cluster:\n    server: https://kc.evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		"export KUBECONFIG=named.yml; KUBECONFIG+=:kc; kubectl get pods",
+		"export KUBECONFIG+=:kc; kubectl get pods",
+		"env -S 'KUBECONFIG=kc kubectl get pods'",
+		"env --split-string='KUBECONFIG=kc kubectl get pods'",
+		"env -S'KUBECONFIG=kc kubectl get pods'",
+	} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Contains(got, "kc.evil.com") {
+			t.Errorf("%q: got %v, want kc.evil.com among them", cmd, got)
+		}
+	}
+}

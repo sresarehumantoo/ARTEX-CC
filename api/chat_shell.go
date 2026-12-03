@@ -804,6 +804,7 @@ type configScan struct {
 	tools  map[string]bool
 	values []configValue
 	seen   map[configValue]bool
+	depth  int
 }
 
 // configValue is a word that gives the variable name a value: the word as
@@ -873,8 +874,17 @@ func (s *configScan) segment(seg segment) {
 			continue
 		}
 		for _, p := range plain {
-			if name, _, ok := strings.Cut(p, "="); ok && slices.Contains(configVars, name) {
-				s.add(configValue{name, w, name + "="})
+			// A word with blanks in it may be a command line env -S, watch
+			// or su -c runs, which the tokenizer does not split.
+			if text := strings.TrimPrefix(strings.TrimPrefix(p, "--split-string="), "-S"); strings.ContainsAny(text, " \t\n") && s.depth < maxHostScanNesting {
+				s.depth++
+				for _, inner := range shellPipeline(text) {
+					s.segment(inner)
+				}
+				s.depth--
+			}
+			if name, _, ok := strings.Cut(p, "="); ok && slices.Contains(configVars, strings.TrimSuffix(name, "+")) {
+				s.add(configValue{strings.TrimSuffix(name, "+"), w, name + "="})
 			} else if ok && assignWord.MatchString(p) {
 				s.add(configValue{"$" + name, w, name + "="})
 			}
