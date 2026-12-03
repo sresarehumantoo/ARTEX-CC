@@ -5,8 +5,8 @@ sidebar:
   order: 15
 ---
 
-:::caution[Draft]
-Illustrative configuration against the draft `artex.audit/v1` schema. The audit stream has not shipped. See the [overview](/docs/integrations/).
+:::caution[Preview]
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 Sentinel stores data in a Log Analytics workspace. Custom data arrives through the Logs Ingestion API, which needs a data collection rule (DCR) and a target table, and Entra ID authentication. Because Azure wants an OAuth token rather than a static key, ARTEX does not post to it directly; a shipper does.
@@ -78,13 +78,13 @@ Fluent Bit's `azure_logs_ingestion` output posts the record keys as given, so ad
 
 ## Route 3: Azure Monitor Agent
 
-AMA can collect custom JSON log files: one JSON object per line, appended only. Do not let a rotated file keep a name that also matches the collection pattern, or AMA ingests it twice; ARTEX's rotated names (`target.jsonl.<timestamp>`) do not match `*.jsonl`. Non-Azure hosts need Azure Arc.
+AMA can collect custom JSON log files: one JSON object per line, appended only. Do not let a rotated file keep a name that also matches the collection pattern, or AMA ingests it twice; ARTEX's rotated names (`target.jsonl.<UTC time>`, and `target.jsonl.<UTC time>.gz` for older generations) do not match `*.jsonl`. Non-Azure hosts need Azure Arc.
 
 AMA can also forward syslog and CEF into `Syslog` or `CommonSecurityLog` through a Linux forwarder; see [Syslog, CEF and LEEF](/docs/integrations/syslog-cef-leef/) for producing CEF.
 
 ## Limits
 
-1 MB per call and 64 KB per field value (longer values are truncated). The shippers batch below that, and ARTEX bounds field sizes.
+1 MB per call and 64 KB per field value (longer values are truncated). The shippers batch below that, and ARTEX caps each record at 16 KiB.
 
 ## Detections
 
@@ -96,9 +96,13 @@ ArtexAudit_CL
 | summarize count() by security_rule_name, artex_identity, bin(TimeGenerated, 5m)
 ```
 
-## ARTEX's own telemetry
+## Planned
 
-Send metrics to Azure Monitor with an OTel Collector (`azure_auth` extension) or to a Prometheus-compatible store of your choice. Server logs can use the same route as audit records with `ARTEX_LOG_FORMAT=json`.
+:::note[Not built yet]
+ARTEX has no metrics endpoint or structured server log today.
+:::
+
+With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), an OTel Collector with the `azure_auth` extension could send them to Azure Monitor. JSON server logs ([#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)) could take the same route as audit records; today ARTEX's server log is plain text on stderr.
 
 ## Validation
 
