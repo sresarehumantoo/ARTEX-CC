@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- `serve` now warns at every start while `ARTEX_EXEC_EGRESS` is off, as it is when unset outside `docker-compose.yml` (which sets `scope`) or when set to `off`. `capture_command_output`, and the Bash tool when chat agents have one, run commands whose targets the scope gate knows only when the command names them. Without the executor firewall, a command, or a payload a target supplied, can connect to any host `serve` can reach, outside scope and, with `--proxy`, around the recording proxy, and nothing said so. The warning names what `scope` still needs: the privilege drop, `--proxy`, or both, whichever are missing; otherwise iptables, `CAP_NET_ADMIN` and `CAP_SETPCAP`, plus ip6tables where IPv6 is configured.
+
 ## [0.13.0] - 2026-12-03
 
 ### Security
