@@ -1,12 +1,12 @@
 ---
 title: Field mappings
-description: Draft mapping from the artex.audit/v1 record names (OpenTelemetry semantic conventions) to ECS, Splunk CIM, OCSF, CrowdStrike CPS and Google SecOps UDM.
+description: Mapping from the artex.audit/v1 record names (OpenTelemetry semantic conventions) to ECS, Splunk CIM, OCSF, CrowdStrike CPS and Google SecOps UDM.
 sidebar:
   order: 30
 ---
 
-:::caution[Draft]
-These tables are a draft against the unreleased `artex.audit/v1` schema. They have not been checked field by field against each standard's current version, and will be published as a reference with the audit stream.
+:::caution[Preview]
+The ARTEX side follows the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`. The other columns have not been checked field by field against each standard's current version.
 :::
 
 ARTEX writes one set of names: OpenTelemetry semantic conventions for standard fields, `gen_ai.*` where it applies (Development status upstream), and `artex.*` for everything else. It does not emit alias fields. Rename in your shipper or parser when a backend expects another schema; the vendor pages show where.
@@ -27,7 +27,6 @@ ARTEX writes one set of names: OpenTelemetry semantic conventions for standard f
 | `http.response.body.size` | `http.response.body.bytes` | `bytes_in` | `traffic.bytes_in` | `http.response.body.bytes` | `network.received_bytes` |
 | `user_agent.original` | `user_agent.original` | `http_user_agent` | `http_request.user_agent` | `user_agent.original` | `network.http.user_agent` |
 | `artex.identity` | `user.name` | `user` | `actor.user.name` | `user.name` | `principal.user.userid` |
-| `session.id` | `session.id` (custom) | `session_id` | `actor.session.uid` | `Vendor.session.id` | `network.session_id` |
 | `artex.*` | `artex.*` | `artex.*` | `unmapped.artex.*` | `Vendor.artex.*` | `additional.fields` |
 
 ## Alerts (`artex.alert`)
@@ -38,8 +37,9 @@ ARTEX writes one set of names: OpenTelemetry semantic conventions for standard f
 | `security_rule.category` | `rule.category` | `category` | `finding_info.types` | `rule.category` | `security_result.category_details` |
 | `artex.alert.severity` | `event.severity` (numeric) | `severity` | `severity_id` | `event.severity` | `security_result.severity` |
 | `body` | `message` | `description` | `message` | `message` | `metadata.description` |
-| `artex.subject_event_id` | `event.reference` (custom) | `artex.subject_event_id` | `evidences` | `Vendor.artex.subject_event_id` | `security_result.about` |
 | constant | `event.kind: alert` | tag `alert` | `class_uid: 2004` | `#event.kind: alert` | `metadata.event_type: GENERIC_EVENT` |
+
+On target traffic, `artex.identity` is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags) (trust `claimed` in `artex.attribution.identity_trust`), not an authenticated user; map it to a user field only if your content treats it that way.
 
 ARTEX severities are `info`, `notice`, `warning`, `high`, `critical`. The record's own `severity_text` (`INFO`, `WARN`, `ERROR`) is coarser and maps to ECS `log.level`. CIM expects `informational`, `low`, `medium`, `high`, `critical`; map `notice` to `low` and `warning` to `medium`.
 
@@ -49,6 +49,20 @@ ARTEX severities are `info`, `notice`, `warning`, `high`, `critical`. The record
 |---|---|---|---|---|
 | `gen_ai.tool.name` | `gen_ai.tool.name` | `command` | `api.operation` (API Activity, 6003) | `target.application` |
 | `gen_ai.operation.name` | `gen_ai.operation.name` | `action` | `activity_name` | `metadata.product_event_type` |
-| `agent_id` | `artex.agent_id` (custom) | `artex.agent_id` | `unmapped.agent_id` | `additional.fields` |
+| `artex.identity` | `user.name` | `user` | `actor.user.name` | `principal.user.userid` |
+| `session.id` | `session.id` (custom) | `session_id` | `actor.session.uid` | `network.session_id` |
+
+`session.id` is Claude Code's session id as reported under `serve --stdio` (trust `reported`), and can be stale after `/clear`.
+
+## Planned
+
+:::note[Not emitted yet]
+The schema declares these fields, but nothing writes them today.
+:::
+
+| ARTEX (OTel) | ECS | Splunk CIM | OCSF | CrowdStrike CPS | Google SecOps UDM |
+|---|---|---|---|---|---|
+| `artex.subject_event_id` on alerts ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373)) | `event.reference` (custom) | `artex.subject_event_id` | `evidences` | `Vendor.artex.subject_event_id` | `security_result.about` |
+| `agent_id` on hook events ([#390](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/390)) | `artex.agent_id` (custom) | `artex.agent_id` | `unmapped.agent_id` | `Vendor.artex.agent_id` | `additional.fields` |
 
 Agent ids are per-run Claude Code ids. Do not map them to OTel `gen_ai.agent.id`, which names a stable hosted agent, or to ECS `agent.*`, which names the shipper.
