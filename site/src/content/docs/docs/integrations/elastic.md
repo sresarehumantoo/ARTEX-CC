@@ -117,5 +117,6 @@ ARTEX has no OTLP exporter, egress detectors or metrics endpoint today. These no
 ## Validation
 
 - `filebeat test config` with Filebeat 9.5.6, placeholder host and key: "Config OK", including the `rename` processor and the global `add_fields` processor.
+- A Filebeat run with a console output against `agent.jsonl` alert records: both got `event.kind: alert`, `event.module: artex` and the record time as `@timestamp`.
 - API key privileges, data stream lifecycle and the rule table were written from Elastic documentation only.
 - Not run against a real cluster.

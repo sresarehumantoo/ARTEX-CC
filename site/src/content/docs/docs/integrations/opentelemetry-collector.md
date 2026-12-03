@@ -180,5 +180,5 @@ ARTEX has no OTLP exporter or metrics endpoint today. These notes describe what 
 ## Validation
 
 - `otelcol-contrib validate --config=collector.yaml` with otelcol-contrib 0.166.0: passed. A deliberately misspelled OTTL function failed validation, so the check does parse OTTL statements.
-- A run with the exporters replaced by `debug` and three sample records per stream: records were parsed with the right timestamps and severities, routed to the matching pipeline, the `url.full` query value stayed `REDACTED`, and the `anthropic` record kept only allow-listed attributes. Records from the file path came out with `event_name` and `body` as log record fields and the resource attributes on the resource.
+- A run with the exporters replaced by `debug` against the schema's golden fixtures (`audit/testdata/`), plus a record without `artex.engagement_id`: records were parsed with the right timestamps and severities, routed to the matching pipeline, came out with `event_name` and `body` as log record fields and the resource attributes on the resource, and the `anthropic` records kept only allow-listed attributes. The record without an engagement passed the guarded `move` without an error. JSON numbers arrive as doubles, as with any `json_parser` input.
 - Not run against a real backend.

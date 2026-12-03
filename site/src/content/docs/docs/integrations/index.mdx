@@ -107,7 +107,7 @@ ARTEX's own server log is plain text on stderr (`docker logs`, journald). Any of
 | Example records on these pages | Validated against `audit/schema/v1.json`, with every key declared there | Passed |
 | Splunk add-on files, Falcon LogScale Collector, Datadog Agent, CloudWatch agent, KQL, SPL, CQL, DQL and ES\|QL queries | None | Written from vendor documentation only |
 
-"Passed" means the tool accepted the configuration with placeholder endpoints and credentials. No example was run against a real vendor account, and no vendor service was called.
+The checks were re-run on 2026-12-03 after the configurations were revised against `main`, with sample records taken from the schema's golden fixtures. "Passed" means the tool accepted the configuration with placeholder endpoints and credentials. No example was run against a real vendor account, and no vendor service was called.
 
 ## Planned
 

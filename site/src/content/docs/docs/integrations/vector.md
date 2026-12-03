@@ -186,5 +186,5 @@ With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), V
 ## Validation
 
 - `vector validate --no-environment --dangerously-allow-env-var-interpolation base.yaml <sink>.yaml` with Vector 0.62.0, for each of the six sink files, using placeholder endpoints and credentials: all passed.
-- The Sentinel flattening transform and the CEF transform were run against sample records with a console sink, and produced flat keys and an RFC 5424 line with a CEF body as shown.
+- The Sentinel flattening transform and the CEF transform were run against sample records with a console sink, and produced flat keys and an RFC 5424 line with a CEF body as shown. The CEF transform was re-run against an `egress.scope_dns_moved` and an `audit.tamper` record.
 - `--no-environment` skips health checks, so no endpoint was contacted. Not run against a real backend.
