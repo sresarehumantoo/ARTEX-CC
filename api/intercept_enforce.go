@@ -65,19 +65,51 @@ type riskSignal struct {
 // lines for commands, so a quote in one can join the lines after it into a
 // word; where cmd holds one, mentioned decides from the text as written.
 func inWords(f func([]string) bool, tool func([]string) int, mentioned func(string) bool) func(string) bool {
-	return func(cmd string) bool {
+	var match func(string) bool
+	match = func(cmd string) bool {
 		if hereDoc.MatchString(cmd) && mentioned(cmd) {
 			return true
 		}
 		return slices.ContainsFunc(shellPipeline(cmd), func(seg segment) bool {
 			words := dropRedirects(seg.words)
-			if f(words) {
+			if f(words) || slices.ContainsFunc(envSplitStrings(words), match) {
 				return true
 			}
 			i := tool(words)
 			return i >= 0 && (seg.subst || seg.limited || slices.ContainsFunc(words[i+1:], unknownWord))
 		})
 	}
+	return match
+}
+
+// envSplitStrings is the command lines env -S, or --split-string, is given
+// in words, which env splits into its command and arguments.
+func envSplitStrings(words []string) []string {
+	e := named("env")(words)
+	if e < 0 {
+		return nil
+	}
+	var out []string
+	for k := e + 1; k < len(words); k++ {
+		w := words[k]
+		rest, ok := "", false
+		switch {
+		case w == "--split-string":
+			ok = true
+		case strings.HasPrefix(w, "--split-string="):
+			rest, ok = strings.TrimPrefix(w, "--split-string="), true
+		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "S"):
+			rest, ok = w[strings.IndexByte(w, 'S')+1:], true
+		}
+		if ok && rest == "" && k+1 < len(words) {
+			k++
+			rest = words[k]
+		}
+		if rest != "" {
+			out = append(out, rest)
+		}
+	}
+	return out
 }
 
 var hereDoc = regexp.MustCompile(`<<($|[^<])`)
@@ -417,10 +449,17 @@ var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
 // untrustedClone reports a git clone of anything but a GitHub, GitLab or
 // Bitbucket URL, each repository-like argument judged on its own host.
 func untrustedClone(words []string) bool {
-	g := slices.IndexFunc(words, func(w string) bool { return filepath.Base(w) == "git" })
-	if g < 0 {
-		return false
+	for g, w := range words {
+		if filepath.Base(w) == "git" && untrustedCloneAt(words, g) {
+			return true
+		}
 	}
+	return false
+}
+
+// untrustedCloneAt is untrustedClone for the git at words[g], so a git
+// before it, such as sudo -u git's user, does not hide it.
+func untrustedCloneAt(words []string, g int) bool {
 	j := g + 1
 	for j < len(words) && strings.HasPrefix(words[j], "-") {
 		switch words[j] {
