@@ -2702,3 +2702,23 @@ func TestConfigCommandsGoThroughTheGate(t *testing.T) {
 		t.Error("an exec plugin that runs its own kubeconfig again not blocked")
 	}
 }
+
+func TestLongConfigCommandIsLinear(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	check := func(word string) time.Duration {
+		var b strings.Builder
+		b.WriteString("kubectl get pods")
+		for i := 0; b.Len() < 1<<20; i++ {
+			fmt.Fprintf(&b, word, i)
+		}
+		start := time.Now()
+		newShellCommand(b.String(), ws)
+		return time.Since(start)
+	}
+	base := check(" x%d")
+	for _, word := range []string{" KUBECONFIG=a%d", " HOME=h%d", " --kubeconfig=f%d"} {
+		if d := check(word); d > 5*base+time.Second {
+			t.Errorf("1 MiB of %q words took %v, against %v for plain words", word, d, base)
+		}
+	}
+}

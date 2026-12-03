@@ -803,6 +803,7 @@ var configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIA
 type configScan struct {
 	tools  map[string]bool
 	values []configValue
+	seen   map[configValue]bool
 }
 
 // configValue is a word that gives the variable name a value: the word as
@@ -813,7 +814,8 @@ type configValue struct {
 }
 
 func (s *configScan) add(v configValue) {
-	if !slices.Contains(s.values, v) {
+	if !s.seen[v] {
+		s.seen[v] = true
 		s.values = append(s.values, v)
 	}
 }
@@ -941,6 +943,7 @@ func (s *configScan) chdirs(seg segment) {
 func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, bool)) ([]string, bool) {
 	words, known := wordValues(v.word, homes, dirs)
 	var out []string
+	seen := map[string]bool{}
 	for _, w := range words {
 		w = strings.TrimPrefix(w, v.prefix)
 		parts := []string{w}
@@ -961,7 +964,8 @@ func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, b
 				if !filepath.IsAbs(p) && d != "" {
 					path = filepath.Join(d, p)
 				}
-				if !slices.Contains(out, path) {
+				if !seen[path] {
+					seen[path] = true
 					out = append(out, path)
 				}
 			}
@@ -1256,7 +1260,7 @@ func expansionEnd(word string, i int) int {
 // large, not a regular file, or not a kubeconfig it can read, or a path
 // the gate cannot expand, sets cfgUnreadable, which blocks the command.
 func (c *shellCommand) configFileTargets() []string {
-	s := configScan{tools: map[string]bool{}}
+	s := configScan{tools: map[string]bool{}, seen: map[configValue]bool{}}
 	texts := slices.Clone(c.lines)
 	for _, sc := range c.scripts {
 		texts = append(texts, sc.text)
@@ -1364,6 +1368,7 @@ func (c *shellCommand) configFileTargets() []string {
 // does, and each that a dir value names, resolved against start.
 func (s *configScan) dirs(start string, homes []string, block func(string)) []string {
 	dirs := []string{start}
+	seen := map[string]bool{start: true}
 	for _, v := range s.values {
 		if v.name != "dir" {
 			continue
@@ -1378,7 +1383,8 @@ func (s *configScan) dirs(start string, homes []string, block func(string)) []st
 			if !filepath.IsAbs(d) && start != "" {
 				d = filepath.Join(start, d)
 			}
-			if !slices.Contains(dirs, d) {
+			if !seen[d] {
+				seen[d] = true
 				dirs = append(dirs, d)
 			}
 		}
@@ -1389,11 +1395,19 @@ func (s *configScan) dirs(start string, homes []string, block func(string)) []st
 // homes are the directories that may be a tool's HOME: defaults, dirs and
 // every HOME a word assigns.
 func (s *configScan) homes(defaults, dirs []string, block func(string)) []string {
-	homes := slices.Clone(defaults)
-	for _, d := range dirs {
-		if !slices.Contains(homes, d) {
-			homes = append(homes, d)
+	var homes []string
+	seen := map[string]bool{}
+	add := func(h string) {
+		if !seen[h] {
+			seen[h] = true
+			homes = append(homes, h)
 		}
+	}
+	for _, h := range defaults {
+		add(h)
+	}
+	for _, d := range dirs {
+		add(d)
 	}
 	for _, v := range s.values {
 		if v.name != "HOME" {
@@ -1404,9 +1418,7 @@ func (s *configScan) homes(defaults, dirs []string, block func(string)) []string
 			block(v.word)
 		}
 		for _, p := range paths {
-			if !slices.Contains(homes, p) {
-				homes = append(homes, p)
-			}
+			add(p)
 		}
 	}
 	return homes
