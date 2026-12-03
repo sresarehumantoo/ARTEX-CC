@@ -30,7 +30,6 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.t.attribute(f)
 	}
 	f.Request.Header.Del("Proxy-Authorization")
-	dropConnectionClose(f.Request.Header)
 	if f.Request.URL == nil {
 		return
 	}
@@ -44,30 +43,12 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		f.UseSeparateClient = true
 	}
 	if s.t.anthropicOwns(f) {
+		if err := s.t.anthropicUpstreamErr(f); err != nil {
+			s.t.refuseAnthropic(f, err)
+		}
 		return
 	}
 	pace(f)
-}
-
-// dropConnectionClose removes a client's Connection: close before the request
-// goes upstream. The client connection still closes after the response, but
-// when upstream closes too, go-mitmproxy closes the client connection of a
-// streamed response before the end of its chunked body, and the client reads
-// an unexpected EOF.
-func dropConnectionClose(h http.Header) {
-	var keep []string
-	for _, v := range h.Values("Connection") {
-		for _, tok := range strings.Split(v, ",") {
-			if tok = strings.TrimSpace(tok); tok != "" && !strings.EqualFold(tok, "close") {
-				keep = append(keep, tok)
-			}
-		}
-	}
-	if len(keep) == 0 {
-		h.Del("Connection")
-		return
-	}
-	h.Set("Connection", strings.Join(keep, ", "))
 }
 
 // otherUpstream reports whether a plain-HTTP request names another host:port
@@ -96,6 +77,7 @@ func (s *sink) ClientDisconnected(cc *mproxy.ClientConn) {
 		s.t.snaps.requestSweep()
 		s.t.closeTunnel(cc, nil)
 		s.t.conns.Delete(cc)
+		s.t.upstreamTLS.Delete(cc)
 	}
 }
 

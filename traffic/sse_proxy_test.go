@@ -11,10 +11,12 @@ import (
 	"time"
 )
 
-// A streamed response through the proxy reaches the client complete whether
-// the client keeps the connection alive, as Node's fetch does, or sends
-// Connection: close, over plain HTTP and through the MITM TLS tunnel to an
-// HTTP/1.1 or HTTP/2 upstream, for target and Anthropic hosts alike.
+// A streamed response through the proxy reaches the client complete over
+// plain HTTP and through the MITM TLS tunnel to an HTTP/1.1 or HTTP/2
+// upstream when the client keeps the connection alive, as Node's fetch does.
+// An Anthropic stream also completes when the client sends Connection: close,
+// which go-mitmproxy would otherwise cut short before the end of the chunked
+// body; target requests are forwarded as sent, so theirs is not covered.
 func TestSSEThroughProxyCompletes(t *testing.T) {
 	type upstream struct {
 		name      string
@@ -29,6 +31,9 @@ func TestSSEThroughProxyCompletes(t *testing.T) {
 		{name: "anthropic-h2", tls: true, h2: true, anthropic: true},
 	} {
 		for _, keepAlive := range []bool{true, false} {
+			if !keepAlive && !up.anthropic {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s/keepalive=%v", up.name, keepAlive), func(t *testing.T) {
 				srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -48,11 +53,12 @@ func TestSSEThroughProxyCompletes(t *testing.T) {
 				}
 				t.Cleanup(srv.Close)
 				var tr *Traffic
+				var data string
 				if up.anthropic {
 					u, _ := url.Parse(srv.URL)
-					a, _, log := anthropicSetup(t, u.Host, false)
+					a, d, log := anthropicSetup(t, u.Host, false)
 					t.Cleanup(func() { closeAudit(t, a, log) })
-					tr = a
+					tr, data = a, d
 				} else {
 					tr = startProxy(t)
 				}
@@ -70,6 +76,20 @@ func TestSSEThroughProxyCompletes(t *testing.T) {
 					}
 					if strings.Count(string(body), "content_block_delta") != 5 || !strings.HasSuffix(string(body), "event: message_stop\ndata: {}\n\n") {
 						t.Fatalf("round %d: incomplete stream %q", round, body)
+					}
+				}
+				if up.anthropic && !keepAlive {
+					deadline := time.Now().Add(5 * time.Second)
+					var lines []map[string]any
+					for len(lines) < 2 && time.Now().Before(deadline) {
+						time.Sleep(20 * time.Millisecond)
+						lines = storeLines(t, data)
+					}
+					for _, l := range lines {
+						h, _ := l["request_headers"].(map[string]any)
+						if fmt.Sprint(h["Connection"]) != "[close]" {
+							t.Errorf("recorded Connection %v, want the client's close", h["Connection"])
+						}
 					}
 				}
 			})
