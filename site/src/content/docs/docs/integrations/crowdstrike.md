@@ -5,8 +5,8 @@ sidebar:
   order: 12
 ---
 
-:::caution[Draft]
-Illustrative configuration against the draft `artex.audit/v1` schema. The audit stream has not shipped. See the [overview](/docs/integrations/).
+:::caution[Preview]
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 ## Which CrowdStrike product takes the data
@@ -55,7 +55,7 @@ sinks:
     url: <agent connector URL from the console>
 ```
 
-The collector advances its checkpoint only after the destination confirms receipt, so delivery is at least once; deduplicate on `log.record.uid`. `proxy: none` keeps the collector's own traffic out of the ARTEX recording proxy. Use the URL exactly as the console shows it; third-party guides disagree on whether a `/services/collector` path belongs on it.
+The collector advances its checkpoint only after the destination confirms receipt, so delivery is at least once; deduplicate on `log.record.uid`. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`. `proxy: none` keeps the collector's own traffic out of the ARTEX recording proxy. Use the URL exactly as the console shows it; third-party guides disagree on whether a `/services/collector` path belongs on it.
 
 ## Parser (CPS)
 
@@ -72,7 +72,7 @@ parseJson()
 | Parser.version := "0.1.0"
 | destination.domain := rename("server.address")
 | destination.port := rename("server.port")
-| Vendor.artex.task_id := rename("artex.task_id")
+| Vendor.artex.engagement_id := rename("artex.engagement_id")
 | Vendor.artex.identity := rename("artex.identity")
 ```
 
@@ -87,24 +87,21 @@ Correlation rules are scheduled CQL queries, so latency equals the schedule. ART
 | groupBy([security_rule.name, Vendor.artex.identity])
 ```
 
-Map rule ids to ATT&CK where useful, for example `dest.exfil` to T1567 (Exfiltration Over Web Service). The value of sending ARTEX here rather than to a plain log store is joining it with Falcon sensor data from the host that runs the agents; keep the host name consistent between the two.
+Map rule ids to ATT&CK where useful, for example `audit.tamper` to T1070 (Indicator Removal). `Vendor.artex.identity` on an `audit.tamper` alert is the caller's verified identity; on target traffic it is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags), and every command a chat agent runs carries the same `artex/exec` label. The value of sending ARTEX here rather than to a plain log store is joining it with Falcon sensor data from the host that runs the agents; keep the host name consistent between the two.
 
 CrowdStrike also offers its own controls for AI coding agents that hook Claude Code directly. They see prompts and tool activity but not engagement scope, intents or the proxy's view of what left the box, so the two are complementary. ARTEX's web UI runner uses its own settings file and does not replace hooks you configure.
 
-## Route 2: OTLP to standalone LogScale
+## ARTEX's own log
 
-LogScale accepts OTLP at `/api/v1/ingest/otlp`, over HTTP with binary protobuf only and a bearer ingest token. CrowdStrike does not document an OTLP connector for NG-SIEM, so use Route 1 there.
+NG-SIEM is not a metrics backend. ARTEX's server log is plain text on stderr; the LogScale Collector can tail it from a file or the journal like any other log.
 
-```sh
-ARTEX_AUDIT_OTLP=target,agent
-OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://<logscale host>/api/v1/ingest/otlp/v1/logs
-OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <ingest token>"
-```
+## Planned
 
-## ARTEX's own telemetry
+:::note[Not built yet]
+ARTEX has no OTLP exporter today. This note describes what the issue proposes.
+:::
 
-NG-SIEM is not a metrics backend. Send ARTEX's server logs the same way as audit records (JSON stderr tailed by the collector, or OTLP to standalone LogScale), and keep metrics in an observability tool.
+With OTLP export ([#395](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/395)), ARTEX could send to standalone LogScale, which accepts OTLP at `/api/v1/ingest/otlp` over HTTP with binary protobuf only and a bearer ingest token. CrowdStrike does not document an OTLP connector for NG-SIEM, so Route 1 would stay the route there.
 
 ## Validation
 
