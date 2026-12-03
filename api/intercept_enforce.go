@@ -231,7 +231,7 @@ var shellRiskSignals = []riskSignal{
 	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
 		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\bclone\b`)))},
 	{"git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
-		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?=`), nil, nil},
+		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?\+?=`), nil, nil},
 	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
 	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
@@ -396,7 +396,10 @@ func trustedURL(v string, schemes []string, hosts ...string) bool {
 	return err == nil && slices.Contains(schemes, u.Scheme) && slices.Contains(hosts, strings.TrimSuffix(strings.ToLower(u.Hostname()), "."))
 }
 
-var npmRegistryFlag = regexp.MustCompile(`^--(@[^:=]*:)?registry$`)
+// npm takes any unambiguous prefix of an option, so --reg is --registry.
+var npmRegistryFlag = regexp.MustCompile(`(?i)^--(@[^:=]*:)?reg(i(s(t(r(y)?)?)?)?)?$`)
+
+var npmInstalls = []string{"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "update", "up", "upgrade"}
 
 // npmCustomRegistry reports an npm, yarn or pnpm command, or an
 // npm_config_registry variable, that names a registry other than
@@ -421,9 +424,13 @@ func npmCustomRegistry(words []string) bool {
 		return false
 	}
 	args := words[i+1:]
+	install := slices.ContainsFunc(args, func(w string) bool { return slices.Contains(npmInstalls, w) })
 	for j := 0; j < len(args); j++ {
 		k, v, ok := strings.Cut(args[j], "=")
 		if !npmRegistryFlag.MatchString(k) {
+			if install && !strings.HasPrefix(args[j], "-") && (strings.Contains(args[j], "://") || strings.HasPrefix(args[j], "git+")) && customNpmRegistry(args[j]) {
+				return true
+			}
 			continue
 		}
 		if !ok {
