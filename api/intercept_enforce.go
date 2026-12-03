@@ -69,8 +69,24 @@ func inWords(f func([]string) bool, mentioned func(string) bool) func(string) bo
 		if (unreadShell.MatchString(cmd) || slices.ContainsFunc(segs, func(seg segment) bool { return seg.limited })) && mentioned(cmd) {
 			return true
 		}
-		return slices.ContainsFunc(segs, func(seg segment) bool { return f(seg.words) })
+		return slices.ContainsFunc(segs, func(seg segment) bool { return f(dropRedirects(seg.words)) })
 	}
+}
+
+// dropRedirects is words without their redirections and the files these
+// name, which the command does not see as arguments.
+func dropRedirects(words []string) []string {
+	var out []string
+	for k := 0; k < len(words); k++ {
+		if m := redirectWord.FindString(words[k]); m != "" {
+			if m == words[k] {
+				k++
+			}
+			continue
+		}
+		out = append(out, words[k])
+	}
+	return out
 }
 
 var unreadShell = regexp.MustCompile("`|[$<>]\\(|\\$\\{|#|<<")

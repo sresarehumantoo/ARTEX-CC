@@ -269,6 +269,12 @@ func shellPipeline(cmd string) []segment {
 			endSeg()
 			feed = -1
 		default:
+			// An unquoted < or > starts a redirection, which ends the word
+			// before it unless that word is the file descriptor it names or
+			// the start of the same operator, such as <<<.
+			if (c == '<' || c == '>') && inWord && strings.Trim(cur.String(), "0123456789<>") != "" {
+				endWord()
+			}
 			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))
 			cur.WriteByte(c)
 			inWord = true
