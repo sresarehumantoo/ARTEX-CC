@@ -865,6 +865,8 @@ func (s *configScan) segment(seg segment) {
 		for _, p := range plain {
 			if name, _, ok := strings.Cut(p, "="); ok && slices.Contains(configVars, name) {
 				s.add(configValue{name, w, name + "="})
+			} else if ok && assignWord.MatchString(p) {
+				s.add(configValue{"$" + name, w, name + "="})
 			}
 			if strings.HasPrefix(p, "KUBERNETES_SERVICE_HOST=") {
 				s.add(configValue{"server", w, "KUBERNETES_SERVICE_HOST="})
@@ -920,8 +922,10 @@ func (s *configScan) chdirs(seg segment) {
 }
 
 // expand is what v gives its variable, with homes and dirs as in
-// wordValues, each relative path resolved against each of dirs.
-func (v configValue) expand(homes, dirs []string) ([]string, bool) {
+// wordValues, each relative path resolved against each of dirs. vars, when
+// not nil, is the aws CLI's own expansion of a ~ and of variables in an AWS
+// config path, applied after the shell's.
+func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, bool)) ([]string, bool) {
 	words, known := wordValues(v.word, homes, dirs)
 	var out []string
 	for _, w := range words {
@@ -929,6 +933,11 @@ func (v configValue) expand(homes, dirs []string) ([]string, bool) {
 		parts := []string{w}
 		if v.name == "KUBECONFIG" {
 			parts = strings.Split(w, ":")
+		}
+		if vars != nil {
+			var ok bool
+			parts, ok = awsExpand(w, homes, vars)
+			known = known && ok
 		}
 		for _, p := range parts {
 			if p == "" {
@@ -946,6 +955,77 @@ func (v configValue) expand(homes, dirs []string) ([]string, bool) {
 		}
 	}
 	return out, known
+}
+
+var awsVarRe = regexp.MustCompile(`\$(\w+|\{[^}]*\})`)
+
+// awsExpand is what the aws CLI makes of the config path p, as Python's
+// expanduser then expandvars do: a leading ~ as each of homes, and each
+// $name or ${name} as each value vars gives it. ok is false for a ~user or
+// a variable vars does not know, or past maxWordValues values.
+func awsExpand(p string, homes []string, vars func(string) ([]string, bool)) ([]string, bool) {
+	vals := []string{p}
+	switch {
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		vals = nil
+		for _, h := range homes {
+			vals = append(vals, h+p[1:])
+		}
+	case strings.HasPrefix(p, "~"):
+		return vals, false
+	}
+	known := true
+	var out []string
+	for _, v := range vals {
+		parts := []string{""}
+		last := 0
+		for _, m := range awsVarRe.FindAllStringSubmatchIndex(v, -1) {
+			name := strings.Trim(v[m[2]:m[3]], "{}")
+			values, ok := vars(name)
+			if !ok || len(parts)*len(values) > maxWordValues {
+				known = false
+				continue
+			}
+			var next []string
+			for _, p := range parts {
+				for _, x := range values {
+					next = append(next, p+v[last:m[0]]+x)
+				}
+			}
+			parts, last = next, m[1]
+		}
+		for _, p := range parts {
+			out = append(out, p+v[last:])
+		}
+	}
+	return out, known
+}
+
+// varValues is what the command may give the variable name, for awsExpand:
+// homes for HOME, dirs for PWD, and each value a word assigns it otherwise.
+// ok is false when no word assigns it or a value has an expansion the gate
+// does not resolve.
+func (s *configScan) varValues(name string, homes, dirs []string) ([]string, bool) {
+	switch name {
+	case "HOME":
+		return homes, true
+	case "PWD":
+		return dirs, true
+	}
+	var out []string
+	known, found := true, false
+	for _, v := range s.values {
+		if v.name != "$"+name {
+			continue
+		}
+		found = true
+		words, ok := wordValues(v.word, homes, dirs)
+		known = known && ok
+		for _, w := range words {
+			out = append(out, strings.TrimPrefix(w, v.prefix))
+		}
+	}
+	return out, found && known
 }
 
 // maxWordValues bounds the values one word expands to for the gate.
@@ -1209,7 +1289,11 @@ func (c *shellCommand) configFileTargets() []string {
 			if v.name != name {
 				continue
 			}
-			paths, ok := v.expand(homes, dirs)
+			var vars func(string) ([]string, bool)
+			if name != "KUBECONFIG" {
+				vars = func(n string) ([]string, bool) { return s.varValues(n, homes, dirs) }
+			}
+			paths, ok := v.expand(homes, dirs, vars)
 			if !ok {
 				block(v.word)
 			}
@@ -1295,7 +1379,7 @@ func (s *configScan) homes(defaults, dirs []string, block func(string)) []string
 		if v.name != "HOME" {
 			continue
 		}
-		paths, ok := v.expand(homes, dirs)
+		paths, ok := v.expand(homes, dirs, nil)
 		if !ok {
 			block(v.word)
 		}

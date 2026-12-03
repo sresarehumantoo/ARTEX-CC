@@ -2551,3 +2551,35 @@ func TestAWSConfigFlagKeepsDefault(t *testing.T) {
 		t.Errorf("got %v, want awscfg.evil.com among them", got)
 	}
 }
+
+func TestAWSConfigPathExpandsLikeAWS(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	for _, p := range []string{"sub/awsevil.cfg", "awsevil.cfg"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), []byte("[default]\nendpoint_url = https://awsevil.evil.com\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cmd := range []string{
+		"D=sub AWS_CONFIG_FILE='$D/awsevil.cfg' aws s3 ls",
+		"export D=sub; AWS_CONFIG_FILE='${D}/awsevil.cfg' aws s3 ls",
+		"AWS_CONFIG_FILE='~/awsevil.cfg' aws s3 ls",
+		"AWS_SHARED_CREDENTIALS_FILE='$HOME/awsevil.cfg' aws s3 ls",
+		`AWS_CONFIG_FILE="\$HOME/awsevil.cfg" aws s3 ls`,
+	} {
+		c := newShellCommand(cmd, ws)
+		if !slices.Contains(c.targets(), "awsevil.evil.com") {
+			t.Errorf("%q: got %v, want awsevil.evil.com among them", cmd, c.targets())
+		}
+	}
+	for _, cmd := range []string{
+		"AWS_CONFIG_FILE='$UNSET/awsevil.cfg' aws s3 ls",
+		"AWS_CONFIG_FILE='~nobody/awsevil.cfg' aws s3 ls",
+	} {
+		if c := newShellCommand(cmd, ws); c.cfgUnreadable == "" {
+			t.Errorf("%q: not blocked, targets %v", cmd, c.targets())
+		}
+	}
+}
