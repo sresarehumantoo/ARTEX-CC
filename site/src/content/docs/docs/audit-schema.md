@@ -62,6 +62,8 @@ The detectors today:
 |----------------------|----------|--------|
 | `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.identity`, `error.type` and `error.message` on failure |
 | `egress.scope_dns_moved` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
+| `egress.firewall_restored`, `egress.firewall_stale_removed`, `egress.firewall_unverified` | `warning` | `artex.egress.chain`, `artex.egress.details`, `artex.egress.occurrences`, `error.message` when unverified |
+| `egress.firewall_contested`, `egress.firewall_lost` | `high` | `artex.egress.chain`, `artex.egress.details`, `artex.egress.occurrences`, `error.message` when lost |
 
 ## Gap detection
 
