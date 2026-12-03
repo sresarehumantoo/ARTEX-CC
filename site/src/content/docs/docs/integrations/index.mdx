@@ -8,7 +8,7 @@ sidebar:
 import { Aside } from '@astrojs/starlight/components';
 
 <Aside type="caution" title="Preview">
-The audit log these pages ship is on `main`. Tool call records and both alerts are in v0.12.0; the `target` and `anthropic` streams, retention, proxy tags and the published [v1 schema](/docs/audit-schema/) arrive with the next release. Every route here tails the JSONL files. OTLP export, the HTTP sink and ARTEX's own metrics are [planned](#planned), not built. No configuration here has been run against a live vendor product.
+The audit log these pages ship is on `main`. Both alerts are in v0.12.0; tool call records, the `target` and `anthropic` streams, retention, proxy tags and the published [v1 schema](/docs/audit-schema/) arrive with the next release. Every route here tails the JSONL files. OTLP export, the HTTP sink and ARTEX's own metrics are [planned](#planned), not built. No configuration here has been run against a live vendor product.
 </Aside>
 
 ARTEX keeps the engagement record. The audit log adds a record of what agents did on the network and through ARTEX: every request through the recording proxy, every MCP tool call, Claude Code's own API traffic, and alerts. These pages show how to get that record into the tools a security or operations team already runs. Agents still need a person checking their work; the point of shipping the log is that the person can.
