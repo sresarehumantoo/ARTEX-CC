@@ -44,6 +44,7 @@ type ChatRunner interface {
 	Start(ctx context.Context, conversationID, model, agent, systemPrompt string) error
 	Send(conversationID, message string) error
 	Stop(conversationID string) error
+	Forget(conversationID string)
 }
 
 type Runner struct {

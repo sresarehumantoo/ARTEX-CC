@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1496,7 +1497,7 @@ func TestRunnerProxy(t *testing.T) {
 				"NODE_EXTRA_CA_CERTS=" + filepath.Join(dir, "runner-proxy-ca.pem"),
 				"SSL_CERT_FILE=" + bundle, "CURL_CA_BUNDLE=" + bundle, "REQUESTS_CA_BUNDLE=" + bundle,
 			}
-			for _, kv := range wantVars {
+			for _, kv := range append(wantVars, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
 				if got := slices.Contains(claudeEnv, kv); got != tc.agent {
 					t.Errorf("claude has %s: %v, want %v", kv, got, tc.agent)
 				}
@@ -1528,7 +1529,47 @@ func TestRunnerProxy(t *testing.T) {
 					t.Errorf("%s is not readable by executors: %v, %v", f, info, err)
 				}
 			}
+			if info, err := os.Stat(envPath); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("shell env mode = %v, %v", info, err)
+			}
+			if slices.Contains(shellEnv, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+				t.Error("Bash commands got claude's own setting")
+			}
+			r.StopAll(context.Background())
+			r.Forget(conv.ID)
+			for _, f := range []string{envPath, r.shellScriptPath(conv.ID)} {
+				if _, err := os.Stat(f); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s left after Forget: %v", f, err)
+				}
+			}
 		})
+	}
+}
+
+// Turning the shell on removes the env file and wrapper every conversation
+// shared before they got their own.
+func TestSetShellRemovesLegacyFiles(t *testing.T) {
+	dir := t.TempDir()
+	mcp := filepath.Join(dir, "chat-mcp")
+	if err := os.MkdirAll(mcp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"shell-env", "shell-prefix.sh"} {
+		if err := os.WriteFile(filepath.Join(mcp, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewRunner("claude", "/tmp/mcp.json", dir, 1)
+	if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"shell-env", "shell-prefix.sh"} {
+		if _, err := os.Stat(filepath.Join(mcp, f)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("legacy %s left: %v", f, err)
+		}
 	}
 }
 
@@ -1540,7 +1581,7 @@ func TestRunnerProxyUntagged(t *testing.T) {
 	}
 	base := []string{"HTTPS_PROXY=http://127.0.0.1:8788", "SSL_CERT_FILE=/b.pem"}
 	r.SetProxy(RunnerProxy{Env: base, TaggedURL: func(string) (string, error) { return "", errors.New("no key") }, Agent: true})
-	if env := r.agentEnv("c"); !slices.Equal(env, base) {
+	if env := r.agentEnv("c"); !slices.Equal(env, append(slices.Clone(base), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")) || len(base) != 2 {
 		t.Errorf("untagged env = %v", env)
 	}
 }

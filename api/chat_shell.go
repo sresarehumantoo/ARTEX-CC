@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +123,11 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	for _, legacy := range []string{"shell-env", "shell-prefix.sh"} {
+		if err := os.Remove(filepath.Join(dir, legacy)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
 	if cfg.Drop {
 		if err := r.prepareDrop(r.scopeTokenPath); err != nil {
 			return err
@@ -145,6 +152,16 @@ func (r *Runner) shellScriptPath(id string) string {
 
 func (r *Runner) shellEnvPath(id string) string {
 	return filepath.Join(r.dataDir, "chat-mcp", id+".shell-env")
+}
+
+// Forget removes what the runner keeps for conversation id outside its
+// workspace once the conversation is deleted: its shell wrapper and env file.
+func (r *Runner) Forget(id string) {
+	for _, p := range []string{r.shellScriptPath(id), r.shellEnvPath(id)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // id is a UUID-validated conversation id
+			slog.Warn("removing a deleted conversation's shell file", "path", p, "err", err)
+		}
+	}
 }
 
 // prepareShell writes conversation id's shell env file, and its wrapper
@@ -200,11 +217,18 @@ func (r *Runner) proxyEnv(id string) []string {
 }
 
 // agentEnv is what Start adds to claude's own environment for the proxy.
+// Claude Code's telemetry, error reporting and update checks are turned off,
+// so they do not land in the target store under the conversation's tag with
+// their API keys.
 func (r *Runner) agentEnv(id string) []string {
 	if !r.proxy.Agent {
 		return nil
 	}
-	return r.proxyEnv(id)
+	env := r.proxyEnv(id)
+	if env == nil {
+		return nil
+	}
+	return append(slices.Clone(env), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
 }
 
 // SetHooks gives every conversation a PreToolUse hook on all tools that asks
