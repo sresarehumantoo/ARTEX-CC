@@ -19,7 +19,6 @@ func execRunner(t *testing.T, dataDir string, base int) *Runner {
 	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
 	r.shell = ShellConfig{Enabled: true, Drop: true, UID: base, GID: base + 1000}
 	r.shellExe = "/app/artex-cc"
-	r.shellEnvPath = filepath.Join(dataDir, "chat-mcp", shellEnvFile)
 	return r
 }
 

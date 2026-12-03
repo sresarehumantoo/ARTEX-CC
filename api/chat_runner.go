@@ -65,8 +65,7 @@ type Runner struct {
 	shell          ShellConfig
 	userConfig     bool
 	shellExe       string
-	shellScript    string
-	shellEnvPath   string
+	proxy          RunnerProxy
 	execMu         sync.Mutex
 	execIDs        *execIDTable
 	scopeToken     string
@@ -444,6 +443,9 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if err != nil {
 		return fmt.Errorf("create conversation workspace: %w", err)
 	}
+	if err := r.prepareShell(id); err != nil {
+		return fmt.Errorf("write conversation shell: %w", err)
+	}
 	settingsFile, err := r.writeWorkspaceSettings(id)
 	if err != nil {
 		return fmt.Errorf("write conversation settings: %w", err)
@@ -487,6 +489,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		args = append(args, "--resume", conv.SessionID)
 	}
 	env := append(r.shellEnv(id), r.configEnv()...)
+	env = append(env, r.agentEnv(id)...)
 	if settings.SubagentModel != "" {
 		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL="+settings.SubagentModel)
 	}
