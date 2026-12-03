@@ -209,7 +209,9 @@ func (a *API) writeSeeds(seeds appliedSeeds) {
 
 // seedLog logs a problem with the seed record once while it lasts: every
 // load retries, and the same message and error again logs nothing, but a
-// different one, or the same one after a load without it, logs again.
+// different one logs again, as does the same one after clear, which a
+// clean read calls for the read log and only a successful write for the
+// write log, so a load that writes nothing does not end a write problem.
 type seedLog struct {
 	mu   sync.Mutex
 	last string
