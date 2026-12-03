@@ -3,6 +3,7 @@ title: 'Watching the agents: a preview of ARTEX-CC integrations for SIEM and obs
 description: ARTEX-CC now writes an audit log of what its agents do. New integration guides show how to ship it to Splunk, Elastic, CrowdStrike, Dynatrace, Datadog, Sentinel, Google SecOps, AWS and syslog SIEMs, using only standard log shippers.
 date: 2026-11-28
 lastUpdated: 2026-12-03
+draft: true
 authors: artex
 tags:
   - integrations
@@ -19,7 +20,7 @@ head:
 import { Aside } from '@astrojs/starlight/components';
 
 <Aside type="caution" title="Preview">
-The audit log described here is on `main`. Tool call records and the first alerts are in v0.12.0; the `target` and `anthropic` streams and the published `artex.audit/v1` schema arrive with the next release. OTLP export, the HTTP sink and ARTEX's own metrics are still planned.
+The audit log described here is on `main`. The first two alerts are in v0.12.0; tool call records, the `target` and `anthropic` streams and the published `artex.audit/v1` schema arrive with the next release. OTLP export, the HTTP sink and ARTEX's own metrics are still planned.
 </Aside>
 
 When Claude runs a pentest through ARTEX-CC, the engagement record says what the agents found. It does not say much about what they did on the way: which hosts they contacted, whether any of that was out of scope, or whether text on a target page talked one of them into sending something somewhere it should not go. Agents still need a person checking their work, and that person needs a record to check.
