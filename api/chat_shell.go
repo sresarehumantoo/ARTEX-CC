@@ -653,6 +653,7 @@ type shellCommand struct {
 	stdinUnread   bool
 	cfgUnreadable string
 	cfgLines      []string
+	depth         int
 }
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
@@ -1244,7 +1245,7 @@ func (c *shellCommand) configFileTargets() []string {
 		texts = append(texts, sc.text)
 	}
 	var targets []string
-	seen := map[string]bool{}
+	seen, scriptSeen := map[string]bool{}, map[string]bool{}
 	start := c.ws.Cwd
 	if start == "" {
 		start, _ = os.Getwd()
@@ -1274,9 +1275,8 @@ func (c *shellCommand) configFileTargets() []string {
 		}
 		targets = append(targets, refs.targets...)
 		for _, l := range refs.commands {
-			texts = append(texts, l)
-			c.cfgLines = append(c.cfgLines, l)
-			texts = append(texts, c.configScripts(l, filepath.Dir(path), seen)...)
+			targets = append(targets, c.configCommand(l)...)
+			texts = append(texts, c.configScripts(l, filepath.Dir(path), scriptSeen)...)
 		}
 	}
 	named := func(name string, parse func([]byte) (configRefs, error)) {
@@ -1414,6 +1414,35 @@ func (s *configScan) servers(homes, dirs []string, block func(string)) []string 
 		}
 	}
 	return out
+}
+
+// maxConfigNesting bounds how deep the command lines config files run, and
+// the config files those load, are followed; past it the gate blocks.
+const maxConfigNesting = 4
+
+// configCommand runs the gate's reading of a typed command over line, a
+// command line a config file has its tool run, so that the command lines
+// nested in it, the scripts it runs and the config files it names count as
+// the command's own, and returns the targets of those config files.
+func (c *shellCommand) configCommand(line string) []string {
+	if c.depth >= maxConfigNesting {
+		c.hostsLimited = true
+		return nil
+	}
+	sub := shellCommand{cmd: line, ws: c.ws, depth: c.depth + 1, reads: c.reads}
+	sub.lines = sub.commandLines()
+	sub.scripts = sub.executedScripts()
+	sub.cfgTargets = sub.configFileTargets()
+	c.reads = sub.reads
+	c.tooManyReads = c.tooManyReads || sub.tooManyReads
+	c.hostsLimited = c.hostsLimited || sub.hostsLimited
+	c.stdinUnread = c.stdinUnread || sub.stdinUnread
+	if c.cfgUnreadable == "" {
+		c.cfgUnreadable = sub.cfgUnreadable
+	}
+	c.cfgLines = append(append(c.cfgLines, sub.lines...), sub.cfgLines...)
+	c.scripts = append(c.scripts, sub.scripts...)
+	return sub.cfgTargets
 }
 
 // configScripts reads the workspace scripts a command line a config file
