@@ -156,6 +156,7 @@ func (a *API) Handler() http.Handler {
 		a.registerMCPConfigRoutes(mux)
 		a.registerSkillsRoutes(mux)
 		a.registerWorkspaceRoutes(mux)
+		a.registerClaudeAccountRoutes(mux)
 	}
 	a.registerToolsRoutes(mux)
 	a.registerAuthRoutes(mux)
