@@ -16,6 +16,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc identity` | Issue, rotate or inspect `X-Artex-Identity` tokens for HTTP clients (see [MCP clients](/docs/mcp-clients/#separate-claim-holders)), and print tagged proxy URLs with `identity proxy-tag` (see [Attribution tags](#attribution-tags)) |
 | `artex-cc web-info` | Print the web UI URL, how to log in (the setup token while no password is set) and where the MCP bearer and proxy credentials are, read from `--data` |
 | `artex-cc wrapup signal` | Set or clear one automatic [wrap-up](/docs/hands-free/#wrap-up) window from a usage figure, for a statusline or another feed (see [`wrapup signal` flags](#wrapup-signal-flags)) |
+| `artex-cc claude-account` | Add, list, check or remove the [Claude accounts](#claude-accounts) web UI chat conversations can run as, instead of the server's own login |
 | `artex-cc completion` | Print a shell completion script (`bash`, `zsh`, `fish`) |
 | `artex-cc version` | Print the version (`--json` for build details) |
 
@@ -201,7 +202,7 @@ docker compose restart artex
 
 ## Data directory
 
-The data directory holds `.artex.json`, the identity, claim label, audit digest and proxy tag keys (`identity.key`, `owner-label.key`, `audit-hmac.key`, `proxy-tag.key`), captured traffic and the proxy CA under `traffic/`, Claude Code's own API traffic under `traffic-anthropic/`, copies of the proxy CA for agents' tools (`runner-proxy-ca.pem` and `runner-proxy-ca-bundle.pem`), saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, chat conversations' MCP and shell files under `chat-mcp/` with the executor ids they were given in `chat-mcp/exec-ids.json`, their hook tokens under `runner-hooks/` and workspaces under `chat-workspaces/`, and the [workspace](/docs/web-ui/) under `workspace/`). In Docker it also holds `proxy-auth`, the generated proxy credentials.
+The data directory holds `.artex.json`, the identity, claim label, audit digest and proxy tag keys (`identity.key`, `owner-label.key`, `audit-hmac.key`, `proxy-tag.key`), captured traffic and the proxy CA under `traffic/`, Claude Code's own API traffic under `traffic-anthropic/`, copies of the proxy CA for agents' tools (`runner-proxy-ca.pem` and `runner-proxy-ca-bundle.pem`), saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, chat conversations' MCP and shell files under `chat-mcp/` with the executor ids they were given in `chat-mcp/exec-ids.json`, their hook tokens under `runner-hooks/` and workspaces under `chat-workspaces/`, the [workspace](/docs/web-ui/) under `workspace/`, and [Claude accounts](#claude-accounts) under `claude-accounts/`). In Docker it also holds `proxy-auth`, the generated proxy credentials.
 
 ARTEX writes these owner-only, files 0600 and directories 0700, except what executor users must reach: `traffic/_ca` (0755) and the two CA copies (0644), `runner-hooks/` and `chat-workspaces/` (0711, traverse only), and each conversation's hook token (0440). When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
 
@@ -241,6 +242,40 @@ Because the files are owner-only, run `init` and `serve` as the same user. A `se
 
 **Backfill.** Several backends reject events older than a limit, for example about 18 hours for Datadog, about 72 hours for Dynatrace and about 14 days for CloudWatch Logs. After a long shipper outage, lines older than that stay only in the files.
 
+## Claude accounts
+
+By default every web UI chat conversation runs `claude` with the server's own environment and login: `~/.claude` of the user `serve` runs as (the host's, mounted into the Docker image), or whatever `ANTHROPIC_API_KEY` or other credential variable `serve` has. That built-in account is called `host`. A Claude account is a named alternative a conversation can choose when it starts, so different conversations can bill different subscriptions or Console organizations.
+
+Each account is a directory under `<data>/claude-accounts/<id>/`, created 0700 by ARTEX, since the claude CLI does not restrict the directories it writes. It is the conversation's `CLAUDE_CONFIG_DIR`, so the account's login, settings and transcripts stay there, and `ANTHROPIC_CONFIG_DIR` points at its `anthropic/` subdirectory, so Anthropic profiles are kept per account too. ARTEX adds `artex-account.json` (0600, metadata only) and, for an API key account, `artex-api-key` (0600).
+
+There are two kinds:
+
+- **login**: a Claude subscription, SSO or Console login, done by the real `claude auth login` in your terminal. ARTEX never sees, relays or stores the login code or token: the sign-in completes in Anthropic's own flow, and Anthropic's terms do not allow a third party to collect or intermediate Claude.ai credentials, so the web UI cannot add a login account.
+- **api_key**: a Console API key, added in the web UI or with `--api-key`. It is stored encrypted with `ARTEX_CREDENTIAL_KEY` when that is set, and in plaintext otherwise, as [stored credentials](#credential-encryption) are. A key stored encrypted cannot be used once the key that encrypted it is gone or changed.
+
+```sh
+artex-cc claude-account add "Work Max" --data ./pentest             # sign in to a Claude subscription
+artex-cc claude-account add "Team" --sso --email me@example.com --data ./pentest
+artex-cc claude-account add "Console" --console --data ./pentest     # Console login, API billing
+artex-cc claude-account add "CI key" --api-key --data ./pentest < key.txt   # or type it at the hidden prompt
+artex-cc claude-account list --data ./pentest
+artex-cc claude-account status [ID] --data ./pentest
+artex-cc claude-account remove ID --data ./pentest
+```
+
+In Docker, run it in the container with a terminal attached: `docker compose exec -it artex artex-cc claude-account add "Work Max" --data /app/data` (`podman compose exec` under Podman). Open the printed URL in any browser and paste the code back; the container cannot open a browser itself.
+
+`add` makes the account directory, then runs `claude auth login` (with `--console`, `--sso` and `--email` passed on) with `CLAUDE_CONFIG_DIR` set to it, attached to your terminal. It runs the binary `--claude-bin` or `ARTEX_CLAUDE_BIN` names, as `serve` does, without the credential variables listed below and without the proxy variables, so the login never goes through the recording proxy. When the login fails, is interrupted, or `claude auth status` reports no login afterwards, the directory is removed. The id comes from the label (`Work Max` becomes `work-max`, with a number added when taken). `status` runs `claude auth status --json` for one account or all and records what it reports: the method, email, organization and subscription. It does not check a key or token with Anthropic, so a revoked credential still reads as logged in until a conversation fails. `remove` runs `claude auth logout` for a login account, which also clears a macOS Keychain entry, then deletes the directory. It refuses an account that LLM settings name as the default, or that a conversation stored as running uses; `list --json` prints the metadata.
+
+When a conversation uses an account, the runner drops these variables from the environment `claude` inherits from `serve`, then sets the account's `CLAUDE_CONFIG_DIR` and `ANTHROPIC_CONFIG_DIR` and, for an API key account, `ANTHROPIC_API_KEY`: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CLAUDE_CODE_SIMPLE`, every `CLAUDE_CODE_USE_*` provider switch, `ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_IDENTITY_TOKEN`, `ANTHROPIC_IDENTITY_TOKEN_FILE`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID`, `ANTHROPIC_SCOPE`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`. The last two go because a base URL set for the server's own credentials points at a gateway or proxy, which would otherwise receive the account's login token or key; an account always talks to Anthropic directly. A `host` conversation keeps the environment exactly as before. None of these variables reach chat agents' commands where they run as executor users, whose environment is rebuilt from an allowlist.
+
+Limits:
+
+- A conversation's account is fixed once its session has started, since `claude` keeps the transcript in the account's directory and `--resume` finds nothing under another account. Start a new conversation to switch.
+- [Wrap-up](/docs/hands-free/#wrap-up) still reads usage across the whole engagement: one account's five-hour limit winds down conversations on every account, and the spend budget covers them all.
+- Without the executor privilege drop (`serve` as root on Linux, as in Docker), chat agents' commands and `capture_command_output` run as the server's user and can read every account's directory, key and login. Accounts then separate billing, not secrets, as the host login does today.
+- With `ARTEX_CHAT_USER_CONFIG=1`, a conversation on an account loads the user settings in that account's directory, not the server user's `~/.claude`.
+
 ## Credential encryption
 
 Set `ARTEX_CREDENTIAL_KEY` to a hex-encoded 32-byte key to encrypt stored credential passwords with AES-256-GCM:
@@ -249,7 +284,7 @@ Set `ARTEX_CREDENTIAL_KEY` to a hex-encoded 32-byte key to encrypt stored creden
 export ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32)
 ```
 
-Without it, credentials are stored in plaintext and the server logs a warning at startup. Keep the key somewhere durable: credentials encrypted with a lost key cannot be recovered.
+Without it, credentials are stored in plaintext and the server logs a warning at startup. Keep the key somewhere durable: credentials encrypted with a lost key cannot be recovered. The same key encrypts the API keys of [Claude accounts](#claude-accounts); `claude-account add` reads it from its own environment, so give it the same value as `serve`.
 
 If the server exits with `invalid credential key`, the variable is set but is not valid hex or not 32 bytes. Unset it to skip encryption, or generate a new one with the command above.
 
