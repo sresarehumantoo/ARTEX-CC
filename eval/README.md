@@ -354,7 +354,9 @@ removes the CTF from the box for good.
 The host is only reachable through Teleport, so the runner's health check
 cannot reach it: pass `--skip-health`. Agents connect with
 `tsh -i "$WINFORGE_TSH_IDENTITY" ssh forge@winforge`, so give the instances
-that identity file and an empty Teleport home with `--env`:
+that identity file and an empty Teleport home with `--env`. ARTEX state still
+lives in the eval Postgres, so start it first (`docker compose up -d postgres`, as in
+[Quick start](#quick-start), or point `--pg` at another database):
 
 ```
 go run ../eval/cmd/eval-runner --skip-health --instances 3 \
