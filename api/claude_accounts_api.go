@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 )
@@ -93,6 +94,9 @@ func (a *API) handleDeleteClaudeAccount(w http.ResponseWriter, r *http.Request) 
 	if err := a.claudeAccountRemovable(id, running); err != nil {
 		writeClaudeAccountError(w, err)
 		return
+	}
+	if err := a.accounts.Logout(r.Context(), a.claudeBin, id); err != nil {
+		slog.Warn("claude auth logout failed; removing the account anyway", "account", id, "err", err)
 	}
 	if err := a.accounts.Remove(id); err != nil {
 		writeClaudeAccountError(w, err)

@@ -387,6 +387,25 @@ func (s *ClaudeAccounts) Environ(base []string, id string) ([]string, error) {
 	return env, nil
 }
 
+// Logout runs claude auth logout for a login account, so a credential kept
+// outside its directory, such as in the macOS Keychain, goes with it.
+func (s *ClaudeAccounts) Logout(ctx context.Context, claudeBin, id string) error {
+	a, err := s.Get(id)
+	if err != nil || a.Kind != ClaudeAccountLogin {
+		return err
+	}
+	env, err := s.Environ(WithoutProxyEnv(os.Environ()), id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, claudeStatusTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, claudeBin, "auth", "logout") //nolint:gosec // claudeBin is the operator's --claude-bin setting
+	cmd.Env = env
+	cmd.Dir = s.Dir(id)
+	return cmd.Run()
+}
+
 type claudeAuthStatus struct {
 	LoggedIn         bool   `json:"loggedIn"`
 	AuthMethod       string `json:"authMethod"`

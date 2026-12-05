@@ -28,7 +28,7 @@ const bashCompletion = `_artex_cc() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="serve init health tools identity web-info wrapup version completion help"
+    commands="serve init health tools identity web-info wrapup claude-account version completion help"
 
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -88,6 +88,23 @@ const bashCompletion = `_artex_cc() {
             esac
             COMPREPLY=( $(compgen -W "--pg --data --window --level --utilization --used-percentage --resets-at --reason --source" -- "${cur}") )
             ;;
+        claude-account)
+            if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "add list status remove" -- "${cur}") )
+                return 0
+            fi
+            case "${COMP_WORDS[2]}" in
+                add)
+                    COMPREPLY=( $(compgen -W "--data --claude-bin --email --console --sso --api-key" -- "${cur}") )
+                    ;;
+                list)
+                    COMPREPLY=( $(compgen -W "--data --json" -- "${cur}") )
+                    ;;
+                status|remove)
+                    COMPREPLY=( $(compgen -W "--data --claude-bin" -- "${cur}") )
+                    ;;
+            esac
+            ;;
         completion)
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
             ;;
@@ -109,6 +126,7 @@ _artex_cc() {
         'identity:Issue, rotate or inspect client identity tokens'
         'web-info:Show the web UI URL and how to log in'
         'wrapup:Send a usage-limit wrap-up signal'
+        'claude-account:Add, list, check or remove Claude accounts'
         'version:Print version'
         'completion:Generate shell completion script'
         'help:Show usage information'
@@ -206,6 +224,34 @@ _artex_cc() {
                             ;;
                     esac
                     ;;
+                claude-account)
+                    _arguments -C \
+                        '1:claude-account command:((add\:"Add an account" list\:"List the accounts" status\:"Check account logins" remove\:"Sign an account out and remove it"))' \
+                        '*::arg:->claude_account_args'
+                    case $words[1] in
+                        add)
+                            _arguments \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--claude-bin[Path to the claude CLI]:path:_files' \
+                                '--email[Email address for the login page]:email:' \
+                                '--console[Sign in to an Anthropic Console account]' \
+                                '--sso[Sign in with SSO]' \
+                                '--api-key[Store a Console API key read from stdin]' \
+                                '1:label:'
+                            ;;
+                        list)
+                            _arguments \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--json[Print JSON]'
+                            ;;
+                        status|remove)
+                            _arguments \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--claude-bin[Path to the claude CLI]:path:_files' \
+                                '1:account id:'
+                            ;;
+                    esac
+                    ;;
                 completion)
                     _arguments '1:shell:(bash zsh fish)'
                     ;;
@@ -275,6 +321,19 @@ complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_sub
 complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l resets-at -d 'Reset time, epoch seconds or RFC 3339' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l reason -d 'Reason agents see' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l source -d 'What sent the signal' -r
+
+complete -c artex-cc -n '__fish_use_subcommand' -a claude-account -d 'Add, list, check or remove Claude accounts'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and not __fish_seen_subcommand_from add list status remove' -a add -d 'Add an account'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and not __fish_seen_subcommand_from add list status remove' -a list -d 'List the accounts'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and not __fish_seen_subcommand_from add list status remove' -a status -d 'Check account logins'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and not __fish_seen_subcommand_from add list status remove' -a remove -d 'Sign an account out and remove it'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add list status remove' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add status remove' -l claude-bin -d 'Path to the claude CLI' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add' -l email -d 'Email address for the login page' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add' -l console -d 'Sign in to an Anthropic Console account'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add' -l sso -d 'Sign in with SSO'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add' -l api-key -d 'Store a Console API key read from stdin'
+complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from list' -l json -d 'Print JSON'
 
 complete -c artex-cc -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 `
