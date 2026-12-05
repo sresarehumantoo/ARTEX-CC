@@ -23,9 +23,13 @@ WORKSPACE = {
 }
 
 
+def container_json(path):
+    return json.loads(subprocess.check_output(["docker", "exec", CONTAINER, "cat", path]))
+
+
 class MCP:
     def __init__(self):
-        cfg = json.loads(subprocess.check_output(["docker", "exec", CONTAINER, "cat", "/app/data/mcp-config.json"]))
+        cfg = container_json("/app/data/mcp-config.json")
         self.auth = cfg["mcpServers"]["artex"]["headers"]["Authorization"]
         self.session = None
         self.seq = 0
@@ -116,10 +120,13 @@ def rest_session():
     body = json.dumps({"password": PASSWORD}).encode()
     headers = {"Content-Type": "application/json"}
     try:
-        opener.open(urllib.request.Request(BASE + "/api/auth/init", body, headers))
-    except urllib.error.HTTPError as e:
-        if e.code != 409:
-            raise
+        token = container_json("/app/data/setup-token.json")["token"]
+    except subprocess.CalledProcessError:
+        token = None
+    if token:
+        init = json.dumps({"password": PASSWORD, "setup_token": token}).encode()
+        opener.open(urllib.request.Request(BASE + "/api/auth/init", init, headers))
+    else:
         opener.open(urllib.request.Request(BASE + "/api/auth/login", body, headers))
     return opener
 
@@ -130,7 +137,7 @@ def seed_workspace(opener):
 
 
 def traffic_ids(opener):
-    rows = json.load(opener.open(BASE + "/api/traffic?limit=100"))
+    rows = json.load(opener.open(BASE + "/api/traffic?size=500"))
     rows = rows.get("items") or rows.get("results") or rows.get("rows") or rows
     return {(r["method"], r["url"], r["status"]): r["id"] for r in rows}
 
@@ -169,9 +176,12 @@ def seed(c, snap):
         {"type": "endpoint", "url": "http://api.acme.example/api/v2/search", "method": "POST", "params": [{"name": "q", "in": "body"}]},
         {"type": "endpoint", "url": "http://portal.acme.example/.git/config", "method": "GET"},
     ]
-    res = c("insert_assets", assets=assets)["results"]
+    inserted = c("insert_assets", assets=assets)
+    if inserted.get("errors"):
+        sys.exit(f"insert_assets: {inserted['errors']}")
     a = {}
-    for item, r in zip(assets, res):
+    for r in inserted["results"]:
+        item = assets[r["index"]]
         a[item.get("domain") or item.get("ip") or item.get("url") or f"{item.get('service_name')}:{item.get('service_ip')}"] = r["id"]
 
     c("add_hint", hints=[
