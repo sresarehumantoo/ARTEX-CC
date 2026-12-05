@@ -5,7 +5,7 @@ import { Button } from '../components/ui/button'
 import { Badge, severityVariant } from '../components/ui/badge'
 
 import { getEngagement, getFindings, getAssets, getActivity, getHints } from '../lib/api'
-import { generateFullReport, hintLabel, hintStatus, markdownToHtml, wrapHtmlDocument } from '../lib/report'
+import { generateFullReport, goalLabel, hintLabel, hintStatus, markdownToHtml, wrapHtmlDocument } from '../lib/report'
 import { downloadFile } from '../lib/export'
 import { toast } from 'sonner'
 import type { Activity, Asset, EngagementData, Finding } from '../lib/types'
@@ -298,7 +298,7 @@ function GoalsTable({ engagement }: { engagement: EngagementData }) {
           </thead>
           <tbody>
             {engagement.goals.map(g => {
-              const label = (g as any).label || (g.payload?.label as string) || (g.payload?.description as string) || `Goal #${g.id}`
+              const label = goalLabel(g)
               return (
                 <tr key={g.id} className="border-b border-border">
                   <td className="py-1.5 px-3 text-foreground">{label}</td>

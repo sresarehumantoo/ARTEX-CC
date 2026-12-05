@@ -1,8 +1,13 @@
-import type { Activity, Asset, EngagementData, Finding, GraphNode, Hint } from './types'
+import type { Activity, Asset, EngagementData, EngagementGoal, Finding, GraphNode, Hint } from './types'
 
 export function hintLabel(h: GraphNode): string {
   const loose = h as GraphNode & { label?: string; text?: string }
   return loose.label || loose.text || (h.payload?.text as string) || (h.payload?.label as string) || `Hint #${h.id}`
+}
+
+export function goalLabel(g: EngagementGoal | GraphNode): string {
+  const text = 'payload' in g ? g.payload?.text : g.text
+  return (typeof text === 'string' && text) || `Goal #${g.id}`
 }
 
 export function hintStatus(h: Hint): string {
@@ -197,7 +202,7 @@ export function generateFullReport(
     md += `### Goals\n\n`
     md += `| Goal | Status |\n|------|--------|\n`
     for (const g of engagement.goals) {
-      const label = (g.payload.label as string) ?? (g.payload.description as string) ?? `Goal #${g.id}`
+      const label = goalLabel(g)
       md += `| ${label.replace(/\|/g, '\\|')} | ${g.state} |\n`
     }
     md += `\n`
