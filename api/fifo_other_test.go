@@ -4,6 +4,5 @@ package api
 
 import "testing"
 
-func mkfifo(t *testing.T, path string) {
-	t.Skip("named pipes need a unix filesystem")
-}
+// Without named pipes the path stays missing, which the tests that call this accept.
+func mkfifo(*testing.T, string) {}
