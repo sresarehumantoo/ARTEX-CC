@@ -2047,6 +2047,26 @@ func TestPycacheDirRefusesASymlinkedMirrorDir(t *testing.T) {
 	}
 }
 
+func TestPrepareDropSweepsPycacheAsideDirs(t *testing.T) {
+	syncRemove(t)
+	prefix := t.TempDir()
+	orig := pycachePrefix
+	pycachePrefix = prefix
+	t.Cleanup(func() { pycachePrefix = orig })
+	dataDir, _ := filepath.EvalSymlinks(t.TempDir())
+	stale := filepath.Join(prefix, dataDir, chatWorkspacesDir, ".0b7c.old-0123456789abcdef")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	if err := r.prepareDrop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale aside dir left: %v", err)
+	}
+}
+
 func TestSweepPycacheAsideDirs(t *testing.T) {
 	syncRemove(t)
 	prefix := t.TempDir()
