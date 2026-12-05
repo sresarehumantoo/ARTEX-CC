@@ -18,6 +18,7 @@ import { downloadFile } from '../lib/export'
 import { toast } from 'sonner'
 import { cn } from '../lib/utils'
 import LlmTab from './LlmTab'
+import ClaudeAccountsTab from './ClaudeAccountsTab'
 import { SOURCE_URL, sourceUrlFor } from '../lib/source'
 
 interface SystemInfo {
@@ -362,11 +363,13 @@ export default function Settings() {
           <TabsList className="max-w-full overflow-x-auto">
             <TabsTrigger value="appearance">Appearance</TabsTrigger>
             <TabsTrigger value="llm">LLM</TabsTrigger>
+            <TabsTrigger value="accounts">Claude accounts</TabsTrigger>
             <TabsTrigger value="engagement">Engagement</TabsTrigger>
             <TabsTrigger value="about">About</TabsTrigger>
           </TabsList>
           <TabsContent value="appearance"><AppearanceTab /></TabsContent>
           <TabsContent value="llm"><LlmTab /></TabsContent>
+          <TabsContent value="accounts"><ClaudeAccountsTab /></TabsContent>
           <TabsContent value="engagement"><EngagementTab /></TabsContent>
           <TabsContent value="about"><AboutTab /></TabsContent>
         </Tabs>
