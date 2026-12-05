@@ -71,6 +71,15 @@ test('chat replays a captured conversation', async ({ page }) => {
   await expect(page.getByText('Recon summary')).toBeVisible()
 })
 
+test('dashboard and report label goals by their text', async ({ page }) => {
+  await page.goto('/demo/')
+  await expect(page.getByText('Demonstrate access to customer PII').first()).toBeVisible()
+  await expect(page.getByText('Goal #3')).toHaveCount(0)
+  await page.goto('/demo/report')
+  await expect(page.getByText('Obtain a foothold on the internal network').first()).toBeVisible()
+  await expect(page.getByRole('row', { name: /Goals met \/ total\s*1 \/ 3/ })).toBeVisible()
+})
+
 test('intercept lists the seeded rules and a pending approval', async ({ page }) => {
   await page.goto('/demo/intercept')
   for (const rule of [
