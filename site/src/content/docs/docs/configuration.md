@@ -54,7 +54,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--debug` | Debug-level logging | off |
 | `--version` | Print the version and exit | off |
 
-Without `--proxy`, the `traffic_*` tools, `bind_finding_traffic` and `bind_fact_traffic` are not registered, which leaves 58 of the 71 tools. `artex-cc tools` marks the proxy-only ones.
+Without `--proxy`, the `traffic_*` tools, `bind_finding_traffic` and `bind_fact_traffic` are not registered. `artex-cc tools` marks the proxy-only ones.
 
 See [Plugins](/docs/plugins/) for how the plugin directory is scanned and what a plugin receives and returns.
 
@@ -152,7 +152,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |
 | `ARTEX_PUBLIC_URL` | | Web UI URL the `serve --web` startup banner and `web-info` show, for a server reached through a published port or another name | the listen address |
-| `ARTEX_PUBLIC_PROXY` | | Proxy address the startup banner and `web-info` show | the `--proxy` address for `serve`; no proxy line for `web-info` |
+| `ARTEX_PUBLIC_PROXY` | | Proxy address the startup banner shows when `serve` runs with `--proxy`, and that `web-info` shows | the `--proxy` address for `serve`; no proxy line for `web-info` |
 
 An invalid `ARTEX_WRAPUP_*` value is a startup error. These set the defaults of the matching fields under **Settings > LLM > Wrap-up** in the web UI; a field saved there takes precedence, and fields never saved there keep following these variables.
 
@@ -201,9 +201,9 @@ docker compose restart artex
 
 ## Data directory
 
-The data directory holds `.artex.json`, the identity, claim label, audit digest and proxy tag keys (`identity.key`, `owner-label.key`, `audit-hmac.key`, `proxy-tag.key`), captured traffic and the proxy CA under `traffic/`, Claude Code's own API traffic under `traffic-anthropic/`, copies of the proxy CA for agents' tools (`runner-proxy-ca.pem` and `runner-proxy-ca-bundle.pem`), saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, chat conversations' MCP and shell files under `chat-mcp/` with the executor ids they were given in `chat-mcp/exec-ids.json`, and the [workspace](/docs/web-ui/) under `workspace/`). In Docker it also holds `proxy-auth`, the generated proxy credentials.
+The data directory holds `.artex.json`, the identity, claim label, audit digest and proxy tag keys (`identity.key`, `owner-label.key`, `audit-hmac.key`, `proxy-tag.key`), captured traffic and the proxy CA under `traffic/`, Claude Code's own API traffic under `traffic-anthropic/`, copies of the proxy CA for agents' tools (`runner-proxy-ca.pem` and `runner-proxy-ca-bundle.pem`), saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, settings, chat conversations' MCP and shell files under `chat-mcp/` with the executor ids they were given in `chat-mcp/exec-ids.json`, their hook tokens under `runner-hooks/` and workspaces under `chat-workspaces/`, and the [workspace](/docs/web-ui/) under `workspace/`). In Docker it also holds `proxy-auth`, the generated proxy credentials.
 
-ARTEX writes these owner-only, files 0600 and directories 0700, except the two public CA copies, which are 0644 so executor users can read them. When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
+ARTEX writes these owner-only, files 0600 and directories 0700, except what executor users must reach: `traffic/_ca` (0755) and the two CA copies (0644), `runner-hooks/` and `chat-workspaces/` (0711, traverse only), and each conversation's hook token (0440). When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
 
 Because the files are owner-only, run `init` and `serve` as the same user. A `serve` running as another user cannot read `.artex.json` and exits with `failed to load engagement config`.
 
@@ -280,13 +280,13 @@ For a proxy beyond loopback, tags and `ARTEX_PROXY_AUTH` share the one `Proxy-Au
 
 By default the proxy forwards requests as fast as the client sends them, so one `ffuf` run or a tight `curl` loop can trip a target's rate limits or a bug bounty program's request cap. Set `ARTEX_NOISE_PROFILE` to pace traffic per host:
 
-| Profile | Requests/s per host | Burst | `enrich_*` in flight per host | `enrich_*` in flight in all | `enrich_*` retries |
+| Profile | Requests/s per host | Burst | `enrich_*` in flight per host | `enrich_*` in flight across hosts | `enrich_*` retries |
 |---|---|---|---|---|---|
 | `quiet` | 2 | 4 | 1 | 8 | 3 |
 | `balanced` | 5 | 10 | 2 | 16 | 3 |
 | `aggressive` | 20 | 40 | 4 | 32 | 2 |
 
-Every request through the proxy waits for its host's budget, with a little jitter: each request inside an intercepted HTTPS tunnel and each plain-HTTP request, and a passthrough tunnel once per connection, since its requests are not visible. That covers chat agents' shell commands, which route through the proxy, and `traffic_replay`. The proxy applies the rate and jitter only: it does not limit how many requests are in flight or retry `429` and `503`. A request waits at most 30 seconds. When a host's queue is longer than that, the request is held for the full 30 seconds and then goes out unpaced without using the host's budget, and the proxy logs it. The `enrich_*` HTTP probe is paced the same way and is also limited to the in-flight counts in the table, per host and across all hosts. It backs off on `429` and `503`, and retries a bodiless `GET`, `HEAD` or `OPTIONS` up to the count in the table. Spellings of one host share its budget: case, a trailing dot, IDNA, IPv4-mapped IPv6 and default ports, and a passthrough tunnel to port 443 shares it with the intercepted HTTPS requests to that host. Each minute the log shows the requests per host that were paced.
+Every request through the proxy waits for its host's budget, with a little jitter: each request inside an intercepted HTTPS tunnel and each plain-HTTP request, and a passthrough tunnel once per connection, since its requests are not visible. That covers chat agents' shell commands, which route through the proxy, and `traffic_replay`. The proxy applies the rate and jitter only: it does not limit how many requests are in flight or retry `429` and `503`. A request waits at most 30 seconds. When a host's queue is longer than that, the request is held for the full 30 seconds and then goes out unpaced without using the host's budget, and the proxy logs it. The `enrich_*` HTTP probe is paced the same way and is also limited to the in-flight counts in the table, per host and across all hosts. It backs off on `429` and `503`, and retries a bodiless `GET`, `HEAD` or `OPTIONS` after a `429` or `503`, up to the count in the table; a bot-mitigation challenge or a `Retry-After` longer than the profile's backoff cap is not retried. Spellings of one host share its budget: case, a trailing dot, IDNA, IPv4-mapped IPv6 and default ports, and a passthrough tunnel to port 443 shares it with the intercepted HTTPS requests to that host. Each minute the log shows the requests per host that were paced.
 
 Pacing does not apply to traffic that bypasses the proxy, such as raw `nmap` scans or a command that clears the proxy variables.
 
