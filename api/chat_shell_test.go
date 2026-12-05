@@ -2843,6 +2843,25 @@ func TestConfigWrittenByMoreForms(t *testing.T) {
 	}
 }
 
+func TestConfigRedirectWithoutSpace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	ws := Workspace{Root: root, Cwd: root}
+	if err := os.WriteFile(filepath.Join(root, "kc"), []byte("clusters:\n- cluster:\n    server: https://kc.evil.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"kubectl --kubeconfig=kc>out get pods", "kubectl --kubeconfig kc>out get pods", "KUBECONFIG=kc>out kubectl get pods"} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Contains(got, "kc.evil.com") {
+			t.Errorf("%q: got %v, want kc.evil.com among them", cmd, got)
+		}
+	}
+	for _, cmd := range []string{"base64 -d enc>new.kc && kubectl --kubeconfig new.kc get pods", "base64 -d enc>>new.kc; KUBECONFIG=new.kc kubectl get pods"} {
+		if c := newShellCommand(cmd, ws); c.cfgUnreadable == "" {
+			t.Errorf("%q: not blocked", cmd)
+		}
+	}
+}
+
 func TestConfigAppendAndSplitString(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	if err := os.WriteFile(filepath.Join(root, "kc"), []byte("clusters:\n- cluster:\n    server: https://kc.evil.com\n"), 0o600); err != nil {

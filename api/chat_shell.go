@@ -1037,9 +1037,10 @@ func (s *configScan) written(homes, dirs []string) (files map[string]bool, into 
 	return files, into
 }
 
-// writeOperator finds the redirections that write a file whose operator the
-// tokenizer may split at its | or &: >|, >&file, &> and &>>, and <>.
-var writeOperator = regexp.MustCompile(`(?:^|[^<>&|])[0-9]*(>\||>&|&>>?|<>)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|<>()'"\\])+)`)
+// writeOperator finds the redirections that write a file, read from the
+// text, since the tokenizer may split >|, >&file, &> or &>> at its | or &,
+// and may keep a > or >> that has no blank before it in the word.
+var writeOperator = regexp.MustCompile(`(?:^|[^<>&|])[0-9]*(>\||>&|&>>?|<>|>>?)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|<>()'"\\])+)`)
 
 // textWrites gathers, as write values, the files text writes through the
 // operators writeOperator finds, but not a >& onto a descriptor.
@@ -1091,7 +1092,7 @@ func (s *configScan) chdirs(seg segment) {
 // not nil, is the aws CLI's own expansion of a ~ and of variables in an AWS
 // config path, applied after the shell's.
 func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, bool, bool)) ([]string, bool) {
-	words, known := wordValues(v.word, homes, dirs)
+	words, known := wordValues(cutRedirect(v.word), homes, dirs)
 	var out []string
 	seen := map[string]bool{}
 	for _, w := range words {
@@ -1122,6 +1123,29 @@ func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, b
 		}
 	}
 	return out, known
+}
+
+// cutRedirect is w up to an unquoted < or > that starts a redirection, as
+// in --kubeconfig=kc>out, which the tokenizer may keep in one word.
+func cutRedirect(w string) string {
+	var q byte
+	for i := 0; i < len(w); i++ {
+		switch c := w[i]; {
+		case q != 0:
+			if c == q {
+				q = 0
+			} else if c == '\\' && q == '"' {
+				i++
+			}
+		case c == '\\':
+			i++
+		case c == '\'' || c == '"':
+			q = c
+		case (c == '<' || c == '>') && (i+1 == len(w) || w[i+1] != '('):
+			return w[:i]
+		}
+	}
+	return w
 }
 
 var awsVarRe = regexp.MustCompile(`\$(\w+|\{[^}]*\})`)
