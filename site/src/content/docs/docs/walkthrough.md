@@ -115,6 +115,7 @@ Claude calls graph_overview()
 
 ```json
 {
+  "operating_mode": "Work autonomously: do not stop to ask for hints or to be stopped, and do not halt because you are stuck. On a dead end, record what you ruled out (record_fact or record_coverage) and move to the next untested surface or hypothesis. Stop only when every goal is proven, every surface is tested, or wrapup says to.",
   "task": {"description": "", "goal": "Bug bounty: app.example.com", "status": "open"},
   "hints_active": 0,
   "done_intents_total": 0,
@@ -414,10 +415,11 @@ Claude calls graph_overview()
 
 The overview now shows new facts from the subagents (trimmed here: goals,
 intents and facts also carry the rest of their recorded fields, such as each
-fact's evidence and asset ids, and `data_note` is cut short):
+fact's evidence and asset ids, and `operating_mode` and `data_note` are cut short):
 
 ```json
 {
+  "operating_mode": "Work autonomously: do not stop to ask for hints or to be stopped, ...",
   "task": {"description": "", "goal": "Bug bounty: app.example.com", "status": "open"},
   "goals": [
     {"id": 2, "state": "open", "text": "Identify authentication bypass or broken access control", "vulnclass": "idor"},
