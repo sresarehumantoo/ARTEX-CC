@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1009,5 +1010,97 @@ func TestTakeoverLapsedAfterGoingIdle(t *testing.T) {
 	})
 	if len(c.Takeovers) != 0 {
 		t.Fatalf("an intent gone idle long before the kill is not a takeover: %+v", c.Takeovers)
+	}
+}
+
+func TestModelFallback(t *testing.T) {
+	tr, err := parseTranscript(1, filepath.Join("testdata", "claude-fallback.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.Models) != 1 || tr.Models["claude-opus-4-8"] != 2 {
+		t.Fatalf("served models, top level only, one count per message: %v", tr.Models)
+	}
+	want := ModelFallback{Line: 4, Original: "claude-opus-5-5", Fallback: "claude-opus-4-8", Category: "cyber", Scope: "session"}
+	if len(tr.Fallbacks) != 1 || tr.Fallbacks[0] != want {
+		t.Fatalf("fallbacks: %+v", tr.Fallbacks)
+	}
+	if len(tr.Calls) != 1 || tr.Calls[0].Tool != "graph_overview" {
+		t.Fatalf("calls: %+v", tr.Calls)
+	}
+
+	clean := (&transcript{}).other(at(1)).parse(t, 2)
+	clean.Models = map[string]int{"claude-opus-5-5": 1}
+	c := scoreCoordination(CoordinationInput{Transcripts: []*Transcript{tr, clean}, Model: "claude-opus-5-5"})
+	if c.ModelMismatches != 1 || !c.Instances[0].ModelMismatch || c.Instances[1].ModelMismatch || c.RequestedModel != "claude-opus-5-5" {
+		t.Fatalf("mismatch: %d %+v", c.ModelMismatches, c.Instances)
+	}
+	s := c.Summary()
+	for _, line := range []string{
+		"Served model: requested claude-opus-5-5, 1 instances answered by another model (FAIL)\n",
+		"  instance 1: claude-opus-4-8 (2 messages)\n",
+		"    safeguard fallback at line 4: claude-opus-5-5 to claude-opus-4-8 (cyber, scope session)\n",
+		"  instance 2: claude-opus-5-5 (1 messages)\n",
+	} {
+		if !strings.Contains(s, line) {
+			t.Errorf("summary lacks %q:\n%s", line, s)
+		}
+	}
+}
+
+func TestModelMismatch(t *testing.T) {
+	served := func(models ...string) *Transcript {
+		tr := &Transcript{Models: map[string]int{}}
+		for _, m := range models {
+			tr.Models[m]++
+		}
+		return tr
+	}
+	fellBack := served("claude-opus-4-8")
+	fellBack.Fallbacks = []ModelFallback{{Original: "claude-opus-5-5", Fallback: "claude-opus-4-8"}}
+	for _, tc := range []struct {
+		requested string
+		t         *Transcript
+		want      bool
+	}{
+		{"claude-opus-5-5", served("claude-opus-5-5"), false},
+		{"claude-opus-5-5[1m]", served("claude-opus-5-5"), false},
+		{"claude-opus-5-5", served("claude-opus-5-5", "claude-opus-4-8"), true},
+		{"opus", served("claude-opus-5-5"), false},
+		{"", served("claude-opus-4-8"), false},
+		{"", fellBack, true},
+		{"opus", fellBack, true},
+	} {
+		if got := modelMismatch(tc.requested, tc.t); got != tc.want {
+			t.Errorf("modelMismatch(%q, %v, %d fallbacks) = %t, want %t", tc.requested, tc.t.Models, len(tc.t.Fallbacks), got, tc.want)
+		}
+	}
+}
+
+func TestFallbackWatchSplitsLines(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "claude-fallback.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(prev)
+
+	w := &fallbackWatch{instance: 3}
+	for len(data) > 0 {
+		n := min(7, len(data))
+		if _, err := w.Write(data[:n]); err != nil {
+			t.Fatal(err)
+		}
+		data = data[n:]
+	}
+	if got := strings.Count(logs.String(), "safeguards moved the instance"); got != 1 {
+		t.Fatalf("%d warnings:\n%s", got, logs.String())
+	}
+	for _, want := range []string{"instance=3", "from=claude-opus-5-5", "to=claude-opus-4-8", "category=cyber"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("warning lacks %s:\n%s", want, logs.String())
+		}
 	}
 }

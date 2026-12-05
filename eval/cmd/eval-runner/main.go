@@ -59,6 +59,7 @@ type ExpectedAssets struct {
 type Scorecard struct {
 	Scenario        string          `json:"scenario"`
 	Target          string          `json:"target"`
+	Model           string          `json:"model,omitempty"`
 	StartedAt       string          `json:"started_at"`
 	FinishedAt      string          `json:"finished_at"`
 	DurationSeconds float64         `json:"duration_seconds"`
@@ -243,6 +244,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("scoring failed: %v", err)
 	}
+	scorecard.Model = scenario.Model
 	scorecard.Instances = *instances
 	scorecard.Transport = *transport
 	scorecard.Lease = *lease
@@ -252,7 +254,7 @@ func main() {
 		scorecard.TranscriptsDir = rc.transcriptsDir
 		leaseDur, _ := time.ParseDuration(*lease)
 		renewal := *mcpConfigFlag == "" && serverRenewsClaims(ctx, *artexBin)
-		coord, err := scoreRun(ctx, s, explorationID, runs, leaseDur, renewal)
+		coord, err := scoreRun(ctx, s, explorationID, runs, leaseDur, renewal, scenario.Model)
 		if err != nil {
 			slog.Warn("coordination scoring failed", "err", err)
 		} else {
