@@ -16,5 +16,5 @@
 - [ ] `go vet ./...` passes
 - [ ] `go test ./...` passes
 - [ ] `make ci` passes
-- [ ] New tools registered (`tools/register.go`, or `cmd/artex-cc/main.go` and `mcpserver/switch.go` for traffic and evidence tools) with a `Category` from `tools.Categories`
+- [ ] New tools added to their group's `Register*Tools` function with a `Category` from `tools.Categories`, and the count in `mcpserver/catalog_test.go` updated
 - [ ] Store interface updated if new methods added

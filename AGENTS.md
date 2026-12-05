@@ -34,7 +34,7 @@ plugin/            Exec plugin discovery and registration
 audit/             Audit streams (target, agent, anthropic), detections and alerts, retention
 audit/schema/      Published audit record schema (v1.json)
 audit/schematest/  Checks emitted records against the schema and golden fixtures
-traffic/           Recording MITM proxy (target and Anthropic streams, attribution tags, audit events), replay, HAR export; SOCKS5, transparent mode and rewrite engine not wired up yet
+traffic/           Recording MITM proxy (target and Anthropic streams, attribution tags, audit events), replay, HAR export; SOCKS5, transparent mode, rewrite engine and external traffic ingest not wired up yet
 traffic/rewrite/   Rule-based request/response rewriting
 traffic/hookvm/    Sandboxed expression evaluator for rewrite hooks
 evidence/          Evidence capture and storage
@@ -62,11 +62,13 @@ PostgreSQL is the only backend. Connection string comes from `--pg` or `ARTEX_PG
 
 ## Tool registration
 
-Tools are defined in `tools/` grouped by category: `asset_tools.go`, `exploration_tools.go`, `finding_tools.go`, `credential_tools.go`, `scope_tools.go`, `engagement_tools.go`, `report_tools.go`, `traffic_tools.go`, `evidence_tools.go`, `enrich_tools.go`, `ingest_tools.go`, `activity_tools.go`, `intent_tools.go`, `changes_tools.go`, `target_change_tools.go`, `lease_tools.go`, `wrapup_tools.go`, `export_tools.go`.
+Tools are defined in `tools/`, grouped by file: `asset_tools.go`, `exploration_tools.go`, `finding_tools.go`, `credential_tools.go`, `scope_tools.go`, `engagement_tools.go`, `report_tools.go`, `traffic_tools.go`, `evidence_tools.go`, `enrich_tools.go`, `ingest_tools.go`, `activity_tools.go`, `intent_tools.go`, `changes_tools.go`, `target_change_tools.go`, `lease_tools.go`, `wrapup_tools.go`, `export_tools.go`.
 
-Each category has a `Register*Tools` function called from `tools/register.go` (`RegisterAll`). Traffic tools are the exception: they depend on `*traffic.Traffic` and are registered separately in `cmd/artex-cc/main.go` when `--proxy` is set. Evidence tools also register separately (they need the evidence store). Both are registered again in `mcpserver/switch.go` when `switch_engagement` rebuilds the registry.
+Each group has a `Register*Tools` function, and a new tool goes in its group's function. Most groups are called from `tools/register.go` (`RegisterAll`). Traffic tools are the exception: they depend on `*traffic.Traffic` and are registered separately in `cmd/artex-cc/main.go` when `--proxy` is set. Evidence tools also register separately (they need the evidence store). Both are registered again in `mcpserver/switch.go` when `switch_engagement` rebuilds the registry, and in `Catalog()` in `mcpserver/catalog.go`.
 
 A `Tool` has `Name`, `Description`, `Category`, `Schema`, and `Run`. Set `Category` to one of `tools.Categories` (`tools/tool.go`); `mcpserver/catalog_test.go` fails on an unknown one. Schemas use the helpers in `tools/helpers.go` (`obj`, `str`, `enm`, etc.). Set `ReadOnly: true` on tools that don't modify state.
+
+Adding or removing a tool breaks `TestCatalogCount` in `mcpserver/catalog_test.go` (and the proxy-only count there, for traffic tools): update the counts, then run `cd site && npm run gen-tools` to regenerate the tool count in `README.md`, `CLAUDE.md` and the architecture diagrams, which CI checks. Don't edit those generated counts by hand.
 
 ## Code style
 
