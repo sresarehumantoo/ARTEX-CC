@@ -62,6 +62,7 @@ type Runner struct {
 	release   func(ctx context.Context, holder string) (int64, error)
 	onAlert   func(Alert)
 	wrapup    *runnerWrapup
+	accounts  *ClaudeAccounts
 
 	shell      ShellConfig
 	userConfig bool
@@ -349,6 +350,12 @@ func (r *Runner) SetClaimReleaser(fn func(ctx context.Context, holder string) (i
 
 // SetAlertPublisher sets how the runner passes its alerts to other
 // processes, besides broadcasting them to this one's SSE clients.
+// SetClaudeAccounts gives the runner the named accounts conversations may
+// choose instead of the server's own login.
+func (r *Runner) SetClaudeAccounts(s *ClaudeAccounts) {
+	r.accounts = s
+}
+
 func (r *Runner) SetAlertPublisher(fn func(Alert)) {
 	r.onAlert = fn
 }
@@ -430,6 +437,15 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	conv, err := r.store.Get(id)
 	if err != nil {
 		return err
+	}
+	baseEnv := os.Environ()
+	if conv.AccountID != "" {
+		if r.accounts == nil {
+			return fmt.Errorf("claude account %s: %w", conv.AccountID, ErrClaudeAccountNotFound)
+		}
+		if baseEnv, err = r.accounts.Environ(baseEnv, conv.AccountID); err != nil {
+			return fmt.Errorf("claude account %s: %w", conv.AccountID, err)
+		}
 	}
 
 	maxTurns := 50
@@ -527,7 +543,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(runCtx, r.claudeBin, args...) //nolint:gosec // claudeBin is the operator's --claude-bin setting
 	cmd.Dir = workDir
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(baseEnv, env...)
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
 	cmd.WaitDelay = stopGracePeriod
