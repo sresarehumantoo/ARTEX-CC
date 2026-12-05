@@ -94,8 +94,8 @@ func shellSegments(cmd string) [][]string {
 }
 
 // shellPipeline splits cmd into its simple commands. It understands quotes,
-// $'...' escapes, backslashes, unquoted brace expansion and the separators
-// ; & | ( ) and newlines, which is enough to find each command's name and
+// $'...' escapes, backslashes, comments, unquoted brace expansion and the
+// separators ; & | ( ) and newlines, which is enough to find each command's name and
 // arguments and what a pipe feeds it; it expands nothing else. A $( or `
 // command substitution, or a <( or >( process substitution, is a segment
 // of its own, and the command it sits in goes on after it.
@@ -105,6 +105,9 @@ func shellPipeline(cmd string) []segment {
 	i, start := 0, -1
 	cur := &strings.Builder{}
 	inWord, brace, litBrace := false, false, false
+	// subOnly marks a word that so far is only substitutions, which expand
+	// to words the reader does not know rather than to an empty one.
+	subOnly := false
 	litVars := 0
 	feed, subst, limited := -1, false, false
 	braced := 0
@@ -118,6 +121,7 @@ func shellPipeline(cmd string) []segment {
 		start                   int
 		cur                     *strings.Builder
 		inWord, brace, litBrace bool
+		subOnly                 bool
 		litVars                 int
 		feed                    int
 		subst                   bool
@@ -159,16 +163,18 @@ func shellPipeline(cmd string) []segment {
 		if !inWord {
 			return
 		}
-		if brace {
+		switch {
+		case subOnly && cur.Len() == 0:
+		case brace:
 			ws, ok := braceExpand(cur.String(), maxBraceWords-braced)
 			braced += len(ws)
 			words = append(words, ws...)
 			limited = limited || !ok || litBrace
-		} else {
+		default:
 			words = append(words, cur.String())
 		}
 		cur.Reset()
-		inWord, brace, litBrace, litVars = false, false, false, 0
+		inWord, brace, litBrace, subOnly, litVars = false, false, false, false, 0
 	}
 	endSeg := func() {
 		endWord()
@@ -179,8 +185,8 @@ func shellPipeline(cmd string) []segment {
 		raws = nil
 	}
 	openSub := func(c byte) {
-		outer = append(outer, frame{words, raws, start, cur, inWord, brace, litBrace, litVars, feed, subst, limited})
-		words, raws, start, inWord, brace, litBrace, litVars = nil, nil, -1, false, false, false, 0
+		outer = append(outer, frame{words, raws, start, cur, inWord, brace, litBrace, subOnly, litVars, feed, subst, limited})
+		words, raws, start, inWord, brace, litBrace, subOnly, litVars = nil, nil, -1, false, false, false, false, 0
 		feed, subst, limited = -1, false, false
 		cur = &strings.Builder{}
 		open = append(open, c)
@@ -190,7 +196,9 @@ func shellPipeline(cmd string) []segment {
 		f := outer[len(outer)-1]
 		outer = outer[:len(outer)-1]
 		open = open[:len(open)-1]
-		words, raws, start, inWord, brace, litBrace, litVars = f.words, f.raws, f.start, f.inWord, f.brace, f.litBrace, f.litVars
+		// The substitution is part of the word it sits in, or starts one.
+		words, raws, start, inWord, brace, litBrace, litVars = f.words, f.raws, f.start, true, f.brace, f.litBrace, f.litVars
+		subOnly = f.subOnly || !f.inWord
 		feed, subst, limited = f.feed, true, f.limited
 		cur = f.cur
 	}
@@ -271,8 +279,20 @@ func shellPipeline(cmd string) []segment {
 				lit(cmd[i : i+1])
 				inWord = true
 			}
-		case c == ' ' || c == '\t' || c == '\r':
+		case c == ' ' || c == '\t':
 			endWord()
+		case c == '&' && redirOp(cur.String()), c == '|' && redirOp(cur.String()) && strings.HasSuffix(cur.String(), ">"),
+			c == '&' && i+1 < len(cmd) && cmd[i+1] == '>' && (i == 0 || cmd[i-1] != '&'):
+			// >&, <&, >| and &> are redirections, not separators.
+			if c == '&' && !redirOp(cur.String()) {
+				endWord()
+			}
+			cur.WriteByte(c)
+			inWord = true
+		case c == '#' && !inWord:
+			for i+1 < len(cmd) && cmd[i+1] != '\n' {
+				i++
+			}
 		case c == '|':
 			pending := inWord || len(words) > 0
 			endSeg()
@@ -294,6 +314,12 @@ func shellPipeline(cmd string) []segment {
 			endSeg()
 			feed = -1
 		default:
+			// An unquoted < or > starts a redirection, which ends the word
+			// before it unless that word is the file descriptor it names or
+			// the start of the same operator, such as <<<.
+			if (c == '<' || c == '>') && inWord && (cur.Len() == 0 || strings.Trim(cur.String(), "0123456789<>&") != "") {
+				endWord()
+			}
 			begin()
 			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))
 			cur.WriteByte(c)
@@ -620,7 +646,7 @@ func escape(s string, i int, echo bool, b *strings.Builder) int {
 
 var (
 	assignWord   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	redirectWord = regexp.MustCompile(`^[0-9]*(<>|>>?|<<?<?|>&|<&)`)
+	redirectWord = regexp.MustCompile(`^([0-9]*(<>|>\||>&|<&|>>?|<<?<?)|&>>?)`)
 )
 
 // commandWrappers run the command after their own options, as do the shell
@@ -2006,6 +2032,17 @@ func (c shellCommand) risk() RiskReport {
 		for _, reason := range sr.Reasons {
 			r.Reasons = append(r.Reasons, s.name+": "+reason)
 		}
+		for _, sig := range sr.Signals {
+			if !slices.Contains(r.Signals, sig) {
+				r.Signals = append(r.Signals, sig)
+			}
+		}
 	}
 	return r
+}
+
+// redirOp reports whether word is a redirection operator so far, such as 2>
+// or <, which a following & or | belongs to.
+func redirOp(word string) bool {
+	return word != "" && strings.IndexByte("<>", word[len(word)-1]) >= 0 && strings.Trim(word, "0123456789<>") == ""
 }

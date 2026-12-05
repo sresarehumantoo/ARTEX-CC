@@ -49,13 +49,14 @@ func ResolveEgress(getenv func(string) string) (string, error) {
 // privilege drop, and it leaves them the recording proxy as their way out,
 // so it needs the proxy.
 func EgressUnavailable(drop, proxy bool) string {
-	switch {
-	case !drop:
-		return "commands do not run as executor uids (needs serve as root on Linux)"
-	case !proxy:
-		return "the recording proxy is off (needs --proxy)"
+	var why []string
+	if !drop {
+		why = append(why, "commands do not run as executor uids (needs serve as root on Linux)")
 	}
-	return ""
+	if !proxy {
+		why = append(why, "the recording proxy is off (needs --proxy)")
+	}
+	return strings.Join(why, " and ")
 }
 
 // ExecFirewall restricts what the executor uids, every conversation's and
@@ -1274,7 +1275,7 @@ func ListensOnLoopback6(ctx context.Context, listen string, lookup func(context.
 }
 
 func processAlive(pid int) bool {
-	_, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	_, err := os.Stat("/proc/" + strconv.Itoa(pid)) //nolint:gosec // an integer pid keeps the path under /proc
 	return err == nil
 }
 
