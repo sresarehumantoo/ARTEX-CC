@@ -24,6 +24,8 @@ func (a *API) registerChatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/conversations/{id}/stop", a.handleStopConversation)
 }
 
+var errAccountLocked = errors.New("the conversation's Claude account cannot change once its session has started; start a new conversation to use another account")
+
 func writeChatError(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrConversationNotFound) {
 		writeError(w, http.StatusNotFound, err.Error())
@@ -65,9 +67,19 @@ func (a *API) handleCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	settings := a.llmSettings()
 	if req.Model == "" {
-		req.Model = a.llmSettings().DefaultModel
+		req.Model = settings.DefaultModel
 	}
+	if req.AccountID == "" {
+		req.AccountID = settings.DefaultAccount
+	}
+	account, err := a.resolveClaudeAccount(req.AccountID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.AccountID = account
 	c, err := a.chat.Create(req)
 	if err != nil {
 		writeChatError(w, err)
@@ -92,7 +104,35 @@ func (a *API) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	c, err := a.chat.Update(r.PathValue("id"), func(c *Conversation) {
+	id := r.PathValue("id")
+	var account string
+	if req.AccountID != nil {
+		var err error
+		if account, err = a.resolveClaudeAccount(*req.AccountID); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cur, err := a.chat.Get(id)
+		if err != nil {
+			writeChatError(w, err)
+			return
+		}
+		if cur.AccountID != account && (cur.SessionID != "" || (a.runner != nil && a.runner.Running(id))) {
+			writeError(w, http.StatusConflict, errAccountLocked.Error())
+			return
+		}
+	}
+	locked := false
+	c, err := a.chat.Update(id, func(c *Conversation) {
+		if req.AccountID != nil && c.AccountID != account {
+			// claude keeps a session's transcript in the account's config
+			// directory, so --resume under another account finds nothing.
+			if c.SessionID != "" {
+				locked = true
+				return
+			}
+			c.AccountID = account
+		}
 		if req.Title != nil {
 			c.Title = *req.Title
 		}
@@ -105,6 +145,10 @@ func (a *API) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		writeChatError(w, err)
+		return
+	}
+	if locked {
+		writeError(w, http.StatusConflict, errAccountLocked.Error())
 		return
 	}
 	a.Broadcast("conversation_updated", c)
@@ -173,6 +217,10 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			}
 			if errors.Is(err, ErrShuttingDown) {
 				writeError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+			if errors.Is(err, ErrClaudeAccountNotFound) {
+				writeError(w, http.StatusConflict, err.Error())
 				return
 			}
 			writeChatError(w, err)

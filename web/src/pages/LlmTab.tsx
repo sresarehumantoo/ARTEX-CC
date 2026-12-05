@@ -12,6 +12,7 @@ import {
   llmStatusKey,
 } from '../lib/api/llm'
 import type { LLMSettings } from '../lib/api/llm'
+import { HOST_ACCOUNT, claudeAccountsKey, getClaudeAccounts } from '../lib/api/accounts'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/ui/card'
@@ -87,6 +88,7 @@ export default function LlmTab() {
   const queryClient = useQueryClient()
   const { data: settings } = useQuery({ queryKey: llmSettingsKey, queryFn: getLLMSettings })
   const { data: status } = useQuery({ queryKey: llmStatusKey, queryFn: getLLMStatus })
+  const { data: accountsData } = useQuery({ queryKey: claudeAccountsKey, queryFn: getClaudeAccounts })
   const [draft, setDraft] = useState<LLMSettings | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
 
@@ -172,7 +174,31 @@ export default function LlmTab() {
               </div>
             </div>
           </RadioGroup>
-          <p className="text-xs text-muted-foreground">Authentication is managed by your CLI login. No API keys are stored.</p>
+          <p className="text-xs text-muted-foreground">
+            Conversations use the server's own claude login unless they choose an account from the Claude accounts tab.
+          </p>
+          {(accountsData?.accounts.length ?? 0) > 0 && (
+            <div className="max-w-sm space-y-1.5">
+              <Label>Default account</Label>
+              <SelectRoot
+                value={draft.default_account || HOST_ACCOUNT}
+                onValueChange={v => patch({ default_account: v === HOST_ACCOUNT ? '' : v })}
+              >
+                <SelectTrigger aria-label="Default account" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={HOST_ACCOUNT}>Host login</SelectItem>
+                  {accountsData?.accounts.map(a => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectRoot>
+              <p className="text-xs text-muted-foreground">Used for new conversations that do not pick one.</p>
+            </div>
+          )}
         </CardContent>
       </Card>
 

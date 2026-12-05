@@ -34,6 +34,7 @@ export interface Conversation {
   agent?: string
   system_prompt?: string
   session_id?: string
+  account_id?: string
   status: ConversationStatus
   health?: ChatHealth
   created_at: string
@@ -108,10 +109,12 @@ export interface CreateConversationRequest {
   model?: string
   agent?: string
   system_prompt?: string
+  account_id?: string
 }
 
 export interface UpdateConversationRequest {
   title?: string
   model?: string
   agent?: string
+  account_id?: string
 }

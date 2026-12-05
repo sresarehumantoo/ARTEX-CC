@@ -74,6 +74,7 @@ func (s *ChatStore) Create(req CreateConversationRequest) (*Conversation, error)
 		Model:        req.Model,
 		Agent:        req.Agent,
 		SystemPrompt: req.SystemPrompt,
+		AccountID:    req.AccountID,
 		Status:       ChatStatusIdle,
 		CreatedAt:    now,
 		UpdatedAt:    now,

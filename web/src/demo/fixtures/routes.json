@@ -3542,6 +3542,10 @@
   "path": "/usr/local/bin/claude",
   "version": "2.1.333 (Claude Code)"
  },
+ "/api/claude/accounts": {
+  "accounts": [],
+  "encrypted": false
+ },
  "/api/intercept/rules": [
   {
    "id": "rfb5dea0530ab",

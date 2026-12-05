@@ -67,6 +67,8 @@ func main() {
 		cmdWebInfo(os.Args[2:])
 	case "wrapup":
 		cmdWrapup(os.Args[2:])
+	case "claude-account":
+		cmdClaudeAccount(os.Args[2:])
 	case "completion":
 		cmdCompletion(os.Args[2:])
 	case "hook":
@@ -93,6 +95,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  identity    Issue, rotate or inspect client identity tokens")
 	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
 	fmt.Fprintln(os.Stderr, "  wrapup      Send a usage-limit wrap-up signal (for a statusline)")
+	fmt.Fprintln(os.Stderr, "  claude-account  Add, list, check or remove the Claude accounts web UI conversations run as")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
 	os.Exit(1)
@@ -551,6 +554,7 @@ func cmdServe(args []string) {
 		slog.Warn("agent scope auto-approve is on: agents can widen the enforced scope without operator approval")
 	}
 
+	var credentialKey []byte
 	if keyHex := os.Getenv("ARTEX_CREDENTIAL_KEY"); keyHex != "" {
 		key, err := store.ParseCredentialKey(keyHex)
 		if err != nil {
@@ -558,6 +562,7 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 		s.SetCredentialKey(key)
+		credentialKey = key
 	} else {
 		slog.Warn("ARTEX_CREDENTIAL_KEY is not set; credentials will be stored in plaintext")
 	}
@@ -799,7 +804,7 @@ func cmdServe(args []string) {
 			}
 			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy})
 		}
-		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg))
+		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(api.NewClaudeAccounts(*dataDir, credentialKey)))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 		if setupToken, err = restAPI.IssueSetupToken(); err != nil {

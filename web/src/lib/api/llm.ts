@@ -16,6 +16,7 @@ export interface LLMSettings {
   wrapup_saved?: string[]
   thinking: string
   global_system_prompt: string
+  default_account?: string
 }
 
 export interface BackendStatus {

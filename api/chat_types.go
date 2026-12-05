@@ -29,14 +29,17 @@ const (
 )
 
 type Conversation struct {
-	ID           string      `json:"id"`
-	Title        string      `json:"title"`
-	Model        string      `json:"model,omitempty"`
-	Agent        string      `json:"agent,omitempty"`
-	SystemPrompt string      `json:"system_prompt,omitempty"`
-	SessionID    string      `json:"session_id,omitempty"`
-	Status       string      `json:"status"`
-	Health       *ChatHealth `json:"health,omitempty"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Model        string `json:"model,omitempty"`
+	Agent        string `json:"agent,omitempty"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	// AccountID names the Claude account the conversation runs as; empty is
+	// the host account, the server's own login and environment.
+	AccountID string      `json:"account_id,omitempty"`
+	Status    string      `json:"status"`
+	Health    *ChatHealth `json:"health,omitempty"`
 	// HeldMessage is what the operator sent while the conversation was
 	// held over a wrap-up threshold, sent once they proceed.
 	HeldMessage string `json:"held_message,omitempty"`
@@ -78,12 +81,14 @@ type CreateConversationRequest struct {
 	Model        string `json:"model"`
 	Agent        string `json:"agent"`
 	SystemPrompt string `json:"system_prompt"`
+	AccountID    string `json:"account_id"`
 }
 
 type UpdateConversationRequest struct {
-	Title *string `json:"title"`
-	Model *string `json:"model"`
-	Agent *string `json:"agent"`
+	Title     *string `json:"title"`
+	Model     *string `json:"model"`
+	Agent     *string `json:"agent"`
+	AccountID *string `json:"account_id"`
 }
 
 type SendMessageRequest struct {

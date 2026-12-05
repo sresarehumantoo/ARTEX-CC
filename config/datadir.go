@@ -41,6 +41,7 @@ var ownedPaths = append(slices.Clone(artexPaths),
 	"skills",
 	"workspace",
 	"evidence",
+	"claude-accounts",
 )
 
 // OwnedPaths returns the names ARTEX writes directly in the data directory,
