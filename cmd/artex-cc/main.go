@@ -1518,9 +1518,9 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, p
 	}
 	capsLimited := !ec.Drop || canLimitExecCaps()
 	if mode == api.EgressOff {
-		runs, who := "capture_command_output runs commands", "capture_command_output keeps"
+		who := "capture_command_output's commands"
 		if chatShell {
-			runs, who = "chat agents have a Bash tool and capture_command_output runs commands", "chat agents' commands and capture_command_output keep"
+			who = "chat agents' Bash commands and capture_command_output's commands"
 		}
 		reach := "any host serve can reach, outside scope"
 		if proxyListen != "" {
@@ -1530,9 +1530,9 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, p
 		if reason := api.EgressUnavailable(ec.Drop, proxyListen != ""); reason != "" {
 			fix = "ARTEX_EXEC_EGRESS=scope cannot confine them here, since " + reason + "."
 		}
-		slog.Warn(runs + " and ARTEX_EXEC_EGRESS is off. The scope gate reads only the targets a command names, so a command, or a payload a target supplies, can still connect to " + reach + ". " + fix + " See https://artex-cc.com/docs/web-ui/#executor-egress")
+		slog.Warn("ARTEX_EXEC_EGRESS is off, so nothing confines what " + who + " connect to. The scope gate reads only the targets a command names, so a command, or a payload a target supplies, can still connect to " + reach + ". " + fix + " See https://artex-cc.com/docs/web-ui/#executor-egress")
 		if !capsLimited {
-			slog.Warn("serve lacks CAP_SETPCAP: " + who + " the server's full capability bounding set, so a setuid or file-capability program can give them any capability serve holds; grant CAP_SETPCAP to limit it")
+			slog.Warn("serve lacks CAP_SETPCAP: " + who + " keep the server's full capability bounding set, so a setuid or file-capability program can give them any capability serve holds; grant CAP_SETPCAP to limit it")
 		}
 		return nil, nil
 	}

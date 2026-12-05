@@ -299,7 +299,7 @@ func TestSetupExecEgressWarnsWhenShellIsUnconfined(t *testing.T) {
 		if tc.want && !strings.Contains(logs.String(), "capture_command_output") {
 			t.Errorf("mode %q, shell %v: warning does not name capture_command_output: %s", tc.mode, tc.shell, logs.String())
 		}
-		if tc.want && strings.Contains(logs.String(), "Bash tool") != tc.shell {
+		if tc.want && strings.Contains(logs.String(), "Bash commands") != tc.shell {
 			t.Errorf("mode %q, shell %v: warning misstates the Bash tool: %s", tc.mode, tc.shell, logs.String())
 		}
 	}
@@ -360,7 +360,36 @@ func TestEgressOffWarningMatchesTheSetup(t *testing.T) {
 	if !strings.Contains(logs.String(), "around the recording proxy") {
 		t.Errorf("warning omits the proxy bypass: %s", logs.String())
 	}
-	if !strings.Contains(logs.String(), "chat agents' commands and capture_command_output keep") {
+	if !strings.Contains(logs.String(), "chat agents' Bash commands and capture_command_output's commands keep") {
 		t.Errorf("CAP_SETPCAP warning omits chat agents with a chat shell: %s", logs.String())
+	}
+}
+
+func TestEgressOffWarningReadsAsSentences(t *testing.T) {
+	noScope := func(context.Context) ([]tools.ScopeRule, error) { return nil, nil }
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	origCaps := canLimitExecCaps
+	canLimitExecCaps = func() bool { return false }
+	t.Cleanup(func() { canLimitExecCaps = origCaps })
+	t.Setenv("ARTEX_EXEC_EGRESS", "off")
+	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
+	for _, shell := range []bool{false, true} {
+		logs.Reset()
+		_, _ = setupExecEgress(context.Background(), dropped, shell, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+		out := logs.String()
+		for _, w := range []string{"ARTEX_EXEC_EGRESS is off, so nothing confines what ", ". The scope gate reads only", ". Set ARTEX_EXEC_EGRESS=scope", ". See https://"} {
+			if !strings.Contains(out, w) {
+				t.Errorf("shell %v: warning lacks %q: %s", shell, w, out)
+			}
+		}
+		if strings.Contains(out, "runs commands and ARTEX_EXEC_EGRESS") {
+			t.Errorf("shell %v: warning chains two ands: %s", shell, out)
+		}
+		if !strings.Contains(out, "capture_command_output's commands") {
+			t.Errorf("shell %v: CAP_SETPCAP warning has no plural subject for them: %s", shell, out)
+		}
 	}
 }
