@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -2548,9 +2547,7 @@ func TestUnreadableConfigBlocks(t *testing.T) {
 
 func TestConfigPathReachesTool(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
-	if err := syscall.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mkfifo(t, filepath.Join(root, "fifo"))
 	for _, c := range []struct {
 		cmd     string
 		want    []string
