@@ -805,6 +805,11 @@ type configScan struct {
 	values []configValue
 	seen   map[configValue]bool
 	depth  int
+	// unexported holds the variables a segment of plain assignments sets,
+	// and exported those an export, declare -x or set -a hands to commands:
+	// the aws CLI expands only what its environment holds.
+	unexported, exported map[string]bool
+	exportAll            bool
 }
 
 // configValue is a word that gives the variable name a value: the word as
@@ -857,6 +862,7 @@ func (s *configScan) segment(seg segment) {
 	}
 	s.chdirs(seg)
 	s.writes(seg)
+	s.exports(seg)
 	// A -- that is not an option's value ends the tool's own options, so
 	// the flags of a command it runs, such as kubectl exec's, are not its.
 	// A tool named after it starts reading them again.
@@ -924,6 +930,42 @@ func kubeBoolFlag(w string) bool {
 		return true
 	}
 	return len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.Trim(w[1:], "itqA") == ""
+}
+
+// exports notes the variables seg sets without handing them to a command,
+// and those it exports.
+func (s *configScan) exports(seg segment) {
+	plain := make([]string, len(seg.raw))
+	for i, w := range seg.raw {
+		vals, _ := wordValues(w, nil, nil)
+		plain[i] = vals[0]
+	}
+	if len(plain) > 0 && !slices.ContainsFunc(plain, func(p string) bool { return !assignWord.MatchString(p) }) {
+		for _, p := range plain {
+			name, _, _ := strings.Cut(p, "=")
+			s.unexported[strings.TrimSuffix(name, "+")] = true
+		}
+		return
+	}
+	if len(plain) == 0 {
+		return
+	}
+	switch plain[0] {
+	case "set":
+		s.exportAll = s.exportAll || slices.ContainsFunc(plain[1:], func(p string) bool {
+			return len(p) > 1 && p[0] == '-' && strings.Contains(p, "a")
+		}) || slices.Contains(plain[1:], "allexport")
+	case "export", "declare", "typeset":
+		if plain[0] != "export" && !slices.ContainsFunc(plain[1:], func(p string) bool {
+			return len(p) > 1 && p[0] == '-' && strings.Contains(p, "x")
+		}) {
+			return
+		}
+		for _, p := range plain[1:] {
+			name, _, _ := strings.Cut(p, "=")
+			s.exported[strings.TrimSuffix(name, "+")] = true
+		}
+	}
 }
 
 var writeRedirect = regexp.MustCompile(`^(?:[0-9]*|&)(?:>>?|>\|)`)
@@ -1012,7 +1054,7 @@ func (s *configScan) chdirs(seg segment) {
 // wordValues, each relative path resolved against each of dirs. vars, when
 // not nil, is the aws CLI's own expansion of a ~ and of variables in an AWS
 // config path, applied after the shell's.
-func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, bool)) ([]string, bool) {
+func (v configValue) expand(homes, dirs []string, vars func(string) ([]string, bool, bool)) ([]string, bool) {
 	words, known := wordValues(v.word, homes, dirs)
 	var out []string
 	seen := map[string]bool{}
@@ -1050,9 +1092,10 @@ var awsVarRe = regexp.MustCompile(`\$(\w+|\{[^}]*\})`)
 
 // awsExpand is what the aws CLI makes of the config path p, as Python's
 // expanduser then expandvars do: a leading ~ as each of homes, and each
-// $name or ${name} as each value vars gives it. ok is false for a ~user or
+// $name or ${name} as each value vars gives it, and also as written when
+// vars says the aws process may not have it. ok is false for a ~user or
 // a variable vars does not know, or past maxWordValues values.
-func awsExpand(p string, homes []string, vars func(string) ([]string, bool)) ([]string, bool) {
+func awsExpand(p string, homes []string, vars func(string) ([]string, bool, bool)) ([]string, bool) {
 	vals := []string{p}
 	switch {
 	case p == "~" || strings.HasPrefix(p, "~/"):
@@ -1070,7 +1113,10 @@ func awsExpand(p string, homes []string, vars func(string) ([]string, bool)) ([]
 		last := 0
 		for _, m := range awsVarRe.FindAllStringSubmatchIndex(v, -1) {
 			name := strings.Trim(v[m[2]:m[3]], "{}")
-			values, ok := vars(name)
+			values, ok, unset := vars(name)
+			if unset {
+				values = append(values[:len(values):len(values)], v[m[0]:m[1]])
+			}
 			if !ok || len(parts)*len(values) > maxWordValues {
 				known = false
 				continue
@@ -1093,15 +1139,16 @@ func awsExpand(p string, homes []string, vars func(string) ([]string, bool)) ([]
 // varValues is what the command may give the variable name, for awsExpand:
 // homes for HOME, dirs for PWD, and each value a word assigns it otherwise.
 // ok is false when no word assigns it or a value has an expansion the gate
-// does not resolve.
-func (s *configScan) varValues(name string, homes, dirs []string) ([]string, bool) {
+// does not resolve. unset is true when a plain assignment the command never
+// exports sets it, so the aws process may not see it and leaves the
+// reference as written.
+func (s *configScan) varValues(name string, homes, dirs []string) (values []string, ok, unset bool) {
 	switch name {
 	case "HOME":
-		return homes, true
+		return homes, true, false
 	case "PWD":
-		return dirs, true
+		return dirs, true, false
 	}
-	var out []string
 	known, found := true, false
 	for _, v := range s.values {
 		if v.name != "$"+name {
@@ -1111,10 +1158,10 @@ func (s *configScan) varValues(name string, homes, dirs []string) ([]string, boo
 		words, ok := wordValues(v.word, homes, dirs)
 		known = known && ok
 		for _, w := range words {
-			out = append(out, strings.TrimPrefix(w, v.prefix))
+			values = append(values, strings.TrimPrefix(w, v.prefix))
 		}
 	}
-	return out, found && known
+	return values, found && known, s.unexported[name] && !s.exported[name] && !s.exportAll
 }
 
 // maxWordValues bounds the values one word expands to for the gate.
@@ -1332,7 +1379,7 @@ func expansionEnd(word string, i int) int {
 // large, not a regular file, or not a kubeconfig it can read, or a path
 // the gate cannot expand, sets cfgUnreadable, which blocks the command.
 func (c *shellCommand) configFileTargets() []string {
-	s := configScan{tools: map[string]bool{}, seen: map[configValue]bool{}}
+	s := configScan{tools: map[string]bool{}, seen: map[configValue]bool{}, unexported: map[string]bool{}, exported: map[string]bool{}}
 	texts := slices.Clone(c.lines)
 	for _, sc := range c.scripts {
 		texts = append(texts, sc.text)
@@ -1385,9 +1432,9 @@ func (c *shellCommand) configFileTargets() []string {
 			if v.name != name {
 				continue
 			}
-			var vars func(string) ([]string, bool)
+			var vars func(string) ([]string, bool, bool)
 			if strings.HasPrefix(name, "AWS_") {
-				vars = func(n string) ([]string, bool) { return s.varValues(n, homes, dirs) }
+				vars = func(n string) ([]string, bool, bool) { return s.varValues(n, homes, dirs) }
 			}
 			paths, ok := v.expand(homes, dirs, vars)
 			if !ok {

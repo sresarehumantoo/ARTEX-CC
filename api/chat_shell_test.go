@@ -2658,6 +2658,30 @@ func TestAWSConfigPathExpandsLikeAWS(t *testing.T) {
 	}
 }
 
+func TestAWSConfigPathUnexportedVariableStaysLiteral(t *testing.T) {
+	root, ws := defaultConfigWorkspace(t)
+	for p, host := range map[string]string{"sub/awsevil.cfg": "sub.evil.com", "$D/awsevil.cfg": "literal.evil.com"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), []byte("[default]\nendpoint_url = https://"+host+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for cmd, want := range map[string][]string{
+		"D=sub; AWS_CONFIG_FILE='$D/awsevil.cfg' aws s3 ls":           {"literal.evil.com"},
+		"D=sub; export D; AWS_CONFIG_FILE='$D/awsevil.cfg' aws s3 ls": {"sub.evil.com"},
+		"D=sub AWS_CONFIG_FILE='$D/awsevil.cfg' aws s3 ls":            {"sub.evil.com"},
+	} {
+		got := newShellCommand(cmd, ws).targets()
+		for _, w := range want {
+			if !slices.Contains(got, w) {
+				t.Errorf("%q: got %v, want %s among them", cmd, got, w)
+			}
+		}
+	}
+}
+
 func TestAWSDefaultConfigWithoutHome(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	p := filepath.Join(root, "~", ".aws", "config")
