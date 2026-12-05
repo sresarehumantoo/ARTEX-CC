@@ -28,11 +28,11 @@ go test ./...
 # A single package
 go test ./tools/...
 
-# Store tests (requires a PostgreSQL instance)
-ARTEX_TEST_PG="postgres://localhost/ccartex_test" go test ./store/...
+# Database tests (requires a PostgreSQL instance); -p 1 because they share the database
+ARTEX_TEST_PG="postgres://localhost/ccartex_test" go test -p 1 ./store/... ./api/... ./cmd/artex-cc/...
 ```
 
-Store tests are skipped when `ARTEX_TEST_PG` is not set, so `go test ./...` is safe to run without a database.
+Database tests are skipped when `ARTEX_TEST_PG` is not set, so `go test ./...` is safe to run without a database.
 
 ## Code style
 

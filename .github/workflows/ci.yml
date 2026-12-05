@@ -104,8 +104,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
-      - name: Test store with coverage
-        run: go test -coverprofile=coverage-store.out -covermode=atomic ./store/...
+      - name: Test database packages with coverage
+        # -p 1: the packages share one database, so they must not run at the same time.
+        run: |
+          pkgs=$(grep -rl --include='*_test.go' ARTEX_TEST_PG . | xargs dirname | sort -u)
+          go test -p 1 -coverprofile=coverage-store.out -covermode=atomic $pkgs
         env:
           ARTEX_TEST_PG: "postgres://artex:artex@localhost:5432/artex_test?sslmode=disable"
       - name: Upload store coverage
