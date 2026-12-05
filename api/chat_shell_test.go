@@ -2021,6 +2021,10 @@ func TestShellPipelineRawWords(t *testing.T) {
 	}{
 		{`a 'b c' $(x y) <(z) d"$(e)"f g`, []string{"a", "'b c'", "$(x y)", "<(z)", `d"$(e)"f`, "g"}},
 		{"kubectl \\\n --kubeconfig \\\n kc", []string{"kubectl", "--kubeconfig", "kc"}},
+		{"base64 -d enc>kc", []string{"base64", "-d", "enc", ">kc"}},
+		{"kubectl --kubeconfig=kc>out get pods", []string{"kubectl", "--kubeconfig=kc", ">out", "get", "pods"}},
+		{"cat $(x)>kc", []string{"cat", "$(x)", ">kc"}},
+		{"base64 -d enc 2>/dev/null>kc", []string{"base64", "-d", "enc", "2>/dev/null", ">kc"}},
 		{"x=`pwd`/a b{1,2}c", []string{"x=`pwd`/a", "b{1,2}c"}},
 		{"echo 'open", []string{"echo", "'open"}},
 	} {
