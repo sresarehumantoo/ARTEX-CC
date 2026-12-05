@@ -164,3 +164,31 @@ func TestParseCredentialKey(t *testing.T) {
 		t.Error("expected error for empty key")
 	}
 }
+
+func TestSealOpenSecret(t *testing.T) {
+	t.Parallel()
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := SealSecret(key, "sk-ant-api03-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(sealed, "enc:") || strings.Contains(sealed, "sk-ant") {
+		t.Fatalf("sealed = %q", sealed)
+	}
+	if got, err := OpenSecret(key, sealed); err != nil || got != "sk-ant-api03-x" {
+		t.Fatalf("OpenSecret = %q, %v", got, err)
+	}
+	if _, err := OpenSecret(nil, sealed); err == nil {
+		t.Fatal("opened a sealed secret without a key")
+	}
+	other := make([]byte, 32)
+	if _, err := OpenSecret(other, sealed); err == nil {
+		t.Fatal("opened a sealed secret with the wrong key")
+	}
+	if got, err := OpenSecret(key, "plain"); err != nil || got != "plain" {
+		t.Fatalf("plaintext = %q, %v", got, err)
+	}
+}
