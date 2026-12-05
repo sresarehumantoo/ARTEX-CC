@@ -215,15 +215,18 @@ func TestWrapupSignalWritesAndPublishes(t *testing.T) {
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer waitCancel()
-	n, err := conn.WaitForNotification(waitCtx)
-	if err != nil {
-		t.Fatalf("no change notification: %v", err)
+	// Other packages' tests publish on the same channel when they share the database.
+	var c store.Change
+	for c.Tool != "wrapup_signal" || c.ExplorationID != expID {
+		n, err := conn.WaitForNotification(waitCtx)
+		if err != nil {
+			t.Fatalf("no change notification: %v", err)
+		}
+		if c, err = store.DecodeChange(n.Payload); err != nil {
+			t.Fatal(err)
+		}
 	}
-	c, err := store.DecodeChange(n.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Tool != "wrapup_signal" || c.ExplorationID != expID || c.TaskID != taskID || c.Origin == "" {
+	if c.TaskID != taskID || c.Origin == "" {
 		t.Errorf("published change %+v", c)
 	}
 
