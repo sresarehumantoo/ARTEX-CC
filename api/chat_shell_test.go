@@ -2223,6 +2223,23 @@ func TestKubeServerFlagUserinfoValue(t *testing.T) {
 	}
 }
 
+func TestKubeBooleanFlagBeforeDoubleDash(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	for _, cmd := range []string{
+		"kubectl exec web-0 -it -- ping -s 1400 192.0.2.8",
+		"kubectl exec web-0 -i -t -- ping -s 1400 192.0.2.8",
+		"kubectl exec web-0 -q -- ping -s 1400 192.0.2.8",
+		"kubectl exec web-0 --quiet -- ping -s 1400 192.0.2.8",
+		"kubectl exec web-0 --stdin --tty -- ping -s 1400 192.0.2.8",
+		"kubectl run t --image=busybox --rm -it -- ping -s 1400 192.0.2.8",
+		"kubectl attach web-0 -i -- ping -s 1400 192.0.2.8",
+	} {
+		if got := newShellCommand(cmd, ws).targets(); slices.Contains(got, "1400") {
+			t.Errorf("%q: got %v, which holds 1400", cmd, got)
+		}
+	}
+}
+
 func TestConfigChdir(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	for path, data := range map[string]string{

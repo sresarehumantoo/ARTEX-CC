@@ -864,7 +864,7 @@ func (s *configScan) segment(seg segment) {
 	for i, w := range seg.raw {
 		plain, _ := wordValues(w, nil, nil)
 		switch first := plain[0]; {
-		case first == "--" && (!strings.HasPrefix(prev, "-") || strings.Contains(prev, "=")):
+		case first == "--" && (!strings.HasPrefix(prev, "-") || strings.Contains(prev, "=") || kubeBoolFlag(prev)):
 			stop = true
 		case slices.ContainsFunc(commandNames(first), func(n string) bool { return configTools[n] != "" }):
 			stop = false
@@ -913,6 +913,17 @@ func (s *configScan) segment(seg segment) {
 			}
 		}
 	}
+}
+
+// kubeBoolFlags are kubectl exec, run and attach flags that take no
+// value, so a -- after one ends kubectl's options.
+var kubeBoolFlags = map[string]bool{"--stdin": true, "--tty": true, "--quiet": true, "--rm": true, "--attach": true, "--leave-stdin-open": true, "--privileged": true, "--all-namespaces": true}
+
+func kubeBoolFlag(w string) bool {
+	if kubeBoolFlags[w] {
+		return true
+	}
+	return len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.Trim(w[1:], "itqA") == ""
 }
 
 var writeRedirect = regexp.MustCompile(`^(?:[0-9]*|&)(?:>>?|>\|)`)
