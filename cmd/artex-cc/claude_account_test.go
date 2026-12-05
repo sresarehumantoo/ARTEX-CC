@@ -93,7 +93,7 @@ func TestClaudeAccountAddLogin(t *testing.T) {
 	}
 
 	code, out, errOut = runAccountCmd(t, env, "", "remove", "work-max", "--data", data)
-	if code != 0 {
+	if code != 0 || !strings.Contains(out, "Removed Claude account work-max") {
 		t.Fatalf("remove = %d %s", code, errOut)
 	}
 	if logged, _ := os.ReadFile(log); !strings.Contains(string(logged), "ARGS auth logout") {
