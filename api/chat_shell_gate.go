@@ -256,6 +256,14 @@ func shellPipeline(cmd string) []segment {
 			}
 		case c == ' ' || c == '\t':
 			endWord()
+		case c == '&' && redirOp(cur.String()), c == '|' && redirOp(cur.String()) && strings.HasSuffix(cur.String(), ">"),
+			c == '&' && i+1 < len(cmd) && cmd[i+1] == '>' && (i == 0 || cmd[i-1] != '&'):
+			// >&, <&, >| and &> are redirections, not separators.
+			if c == '&' && !redirOp(cur.String()) {
+				endWord()
+			}
+			cur.WriteByte(c)
+			inWord = true
 		case c == '#' && !inWord:
 			for i+1 < len(cmd) && cmd[i+1] != '\n' {
 				i++
@@ -284,7 +292,7 @@ func shellPipeline(cmd string) []segment {
 			// An unquoted < or > starts a redirection, which ends the word
 			// before it unless that word is the file descriptor it names or
 			// the start of the same operator, such as <<<.
-			if (c == '<' || c == '>') && inWord && (cur.Len() == 0 || strings.Trim(cur.String(), "0123456789<>") != "") {
+			if (c == '<' || c == '>') && inWord && (cur.Len() == 0 || strings.Trim(cur.String(), "0123456789<>&") != "") {
 				endWord()
 			}
 			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))
@@ -610,7 +618,7 @@ func escape(s string, i int, echo bool, b *strings.Builder) int {
 
 var (
 	assignWord   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	redirectWord = regexp.MustCompile(`^[0-9]*(<>|>>?|<<?<?|>&|<&)`)
+	redirectWord = regexp.MustCompile(`^([0-9]*(<>|>\||>&|<&|>>?|<<?<?)|&>>?)`)
 )
 
 // commandWrappers run the command after their own options, as do the shell
@@ -1992,4 +2000,10 @@ func (c shellCommand) risk() RiskReport {
 		}
 	}
 	return r
+}
+
+// redirOp reports whether word is a redirection operator so far, such as 2>
+// or <, which a following & or | belongs to.
+func redirOp(word string) bool {
+	return word != "" && strings.IndexByte("<>", word[len(word)-1]) >= 0 && strings.Trim(word, "0123456789<>") == ""
 }
