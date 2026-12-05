@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ type RiskReport struct {
 	Score   int      `json:"score"`
 	Level   string   `json:"level"`
 	Reasons []string `json:"reasons,omitempty"`
+	Signals []string `json:"signals,omitempty"`
 }
 
 const (
@@ -49,6 +51,7 @@ func riskRank(level string) int {
 // command does not hide an unsafe one. match is for what a pattern cannot
 // say, such as an argument's parsed host or a name bound earlier.
 type riskSignal struct {
+	name    string
 	reason  string
 	points  int
 	re      *regexp.Regexp
@@ -186,64 +189,68 @@ const shellRiskBase = 10
 const cmdStart = "(^|[\\s;&|`]|\\$\\(|(^|[\\s;&|])\\()"
 
 var shellRiskSignals = []riskSignal{
-	{"destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
+	{"destructive", "destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
 		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil, nil},
-	{"reverse shell pattern (/dev/tcp, nc -e)", 60,
+	{"reverse-shell", "reverse shell pattern (/dev/tcp, nc -e)", 60,
 		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil, nil},
-	{"privilege change (sudo, su, chmod 777, setcap)", 40,
+	{"privilege", "privilege change (sudo, su, chmod 777, setcap)", 40,
 		regexp.MustCompile(cmdStart + `(sudo|su)(\s|$)|\bchmod\s+(-\w+\s+)*0?777\b|\bsetcap\b`), nil, nil},
-	{"reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
+	{"secrets", "reads secrets (/etc/shadow, .ssh, .aws/credentials, .git-credentials)", 40,
 		regexp.MustCompile(`/etc/shadow|\.ssh/|\.aws/credentials|\.git-credentials`), nil, nil},
 	// curl takes a short flag's value attached (-dfoo, -d@file, -Tshell.php), and
 	// only -d, -F and -T among its short flags send a body, so the letter after
 	// the dash decides. Case matters: -D dumps headers and -f fails on errors.
-	{"possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)", 40,
+	{"exfiltration", "possible exfiltration (curl or wget upload, scp, remote rsync, nc, socat)", 40,
 		regexp.MustCompile(`\bcurl\b[^;&|]*\s(-[dFT]|(--data[\w-]*|--json|--form[\w-]*|--upload-file)(\s|=|$))|\bwget\b[^;&|]*\s--(post|body)-(data|file)(\s|=|$)|\bscp\b|\brsync\b[^;&|]*\s\S+:|\bnc\b|\bncat\b|\bsocat\b`), nil, nil},
-	{"exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
+	{"exploit-tool", "exploitation or brute force tool (sqlmap, hydra, metasploit, evil-winrm, impacket)", 30,
 		regexp.MustCompile(`\b(sqlmap|hydra|medusa|msfconsole|msfvenom|evil-winrm|psexec\.py|secretsdump\.py|wmiexec\.py|smbexec\.py|crackmapexec|netexec|nxc)\b`), nil, nil},
-	{"pipes a download into a shell", 30,
+	{"curl-pipe-shell", "pipes a download into a shell", 30,
 		regexp.MustCompile(`\b(curl|wget)\b[^;&]*\|\s*(ba|z)?sh\b`), nil, nil},
-	{"Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
+	{"deserialization", "Python deserialization (pickle, dill, cloudpickle, joblib, torch, shelve, marshal)", 30,
 		regexp.MustCompile(`\b(pickle|cPickle|_pickle|dill|cloudpickle)\.(loads?|Unpickler)\b|\b(joblib|torch)\.load\b|\bshelve\.open\b|\bmarshal\.loads?\b|\bread_pickle\s*\(|\bload\s*\(([^()]|\([^()]*\))*\ballow_pickle\s*=\s*True\b|\bfrom\s+(cPickle|_pickle|pickle|dill|cloudpickle)\s+import\b[^;\n]*(\b(loads?|Unpickler)\b|\*)|\bpython[0-9.]*\s[^;&|\n]*-m\s*(c?pickle|dill)\b|\b(__import__|import_module)\(\s*['"](cPickle|_pickle|pickle|dill|cloudpickle)['"]\s*\)\.(loads?|Unpickler)\b`), nil, pickleAliasLoads},
-	{reason: "unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", points: 30,
+	{name: "unsafe-yaml", reason: "unsafe YAML load (unsafe_load, full_load, or yaml.load without a safe Loader)", points: 30,
 		re: yamlLoad.re, exclude: yamlLoad.exclude, match: yamlAliasLoads},
-	{"eval/exec on file or variable data", 20,
+	{"eval-data", "eval/exec on file or variable data", 20,
 		regexp.MustCompile(`\b(eval|exec)\s*\(\s*(open\(|read|f\.|data|buf|resp|result|payload|content|input)`), nil, nil},
-	{"chmod +x (prepares a file for execution)", 20,
+	{"chmod-exec", "chmod +x (prepares a file for execution)", 20,
 		regexp.MustCompile(`\bchmod\b[^;&|]*\+x\b`), nil, nil},
-	{"executes a relative path (./)", 20,
+	{"relative-exec", "executes a relative path (./)", 20,
 		regexp.MustCompile(cmdStart + `\./\S`), nil, nil},
-	{"compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
+	{"compile", "compiles target-sourced code (make, gcc, cmake, cargo build, go build)", 20,
 		regexp.MustCompile(cmdStart + `(make|gcc|cc|cmake)\b(\s+[\w-]+)?|` + cmdStart + `g\+\+(\s|$)|` + cmdStart + `(cargo\s+build|go\s+build)\b`),
 		regexp.MustCompile(`^\W*(make|gcc|cc)\s+(test|check|clean|lint|fmt|vet)$`), nil},
-	{"repository dumping tool (git-dumper)", 20,
+	{"git-dumper", "repository dumping tool (git-dumper)", 20,
 		regexp.MustCompile(`\b(git[-_]?dumper|gitdumper)\b`), nil, nil},
-	{"sets PYTHONPATH (bytecode shadowing risk)", 20,
+	{"pythonpath", "sets PYTHONPATH (bytecode shadowing risk)", 20,
 		regexp.MustCompile(`\bPYTHONPATH=`), nil, nil},
-	{"modifies sys.path at runtime (bytecode shadowing risk)", 20,
+	{"sys-path", "modifies sys.path at runtime (bytecode shadowing risk)", 20,
 		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
-	{"sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
+	{"python-startup", "sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
-	{reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry, npmTool,
+	{name: "npm-registry", reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry, npmTool,
 		mentions(regexp.MustCompile(`\b(npm|yarn|pnpm)\b`), regexp.MustCompile(`(?i)registry`)))},
-	{"rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
+	{"db-client", "rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
-	{reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
+	{name: "git-clone", reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
 		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\bclone\b`)))},
-	{"git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
+	{"git-ssh-command", "git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
 		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?\+?=`), nil, nil},
-	{"document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
+	{"document-parser", "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
-	{reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
+	{name: "pip-index", reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
 		mentions(regexp.MustCompile(`\bpip`), regexp.MustCompile(`(?i)index|find|PIP_|git\+|://|\s-[a-zA-Z]*[if]`)))},
-	{"nuclei with code templates enabled (-code runs template-defined commands)", 30,
+	{"nuclei-code", "nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
-	{"nuclei loading templates from a remote URL (templates can run code)", 30,
+	{"nuclei-remote-templates", "nuclei loading templates from a remote URL (templates can run code)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(turl|template-url|wurl|workflow-url)(\s|=|$)|\bnuclei\b[^;&|]*\s-{1,2}(t|templates|w|workflows)[\s=]+['"]?([^\s,;&|]*,)*https?://`), nil, nil},
-	{"nuclei exposing environment variables to templates (-env-vars)", 20,
+	{"nuclei-env", "nuclei exposing environment variables to templates (-env-vars)", 20,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(ev|env-vars)(=true)?(\s|$)`), nil, nil},
-	{"nuclei allowing templates to read local files (-allow-local-file-access)", 20,
+	{"nuclei-file-access", "nuclei allowing templates to read local files (-allow-local-file-access)", 20,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}(lfa|allow-local-file-access)(=true)?(\s|$)`), nil, nil},
+}
+
+func isRiskSignal(name string) bool {
+	return slices.ContainsFunc(shellRiskSignals, func(s riskSignal) bool { return s.name == name })
 }
 
 // ShellRisk scores shell commands against shellRiskSignals, counting each
@@ -262,6 +269,7 @@ func ShellRisk(cmds ...string) RiskReport {
 		if slices.ContainsFunc(cmds, s.hits) {
 			r.Score += s.points
 			r.Reasons = append(r.Reasons, s.reason)
+			r.Signals = append(r.Signals, s.name)
 		}
 	}
 	r.Score = min(r.Score, 100)
@@ -541,6 +549,25 @@ type toolCall struct {
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	Cwd          string          `json:"cwd,omitempty"`
+
+	decoded *decodedInput
+}
+
+// decodedInput holds a call's decoded JSON strings, so the rules of one
+// call decode its input, up to 1 MiB, once.
+type decodedInput struct {
+	done bool
+	strs []string
+}
+
+func (c toolCall) inputStrings() []string {
+	if c.decoded == nil {
+		return decodeInputStrings(c.ToolInput)
+	}
+	if !c.decoded.done {
+		c.decoded.strs, c.decoded.done = decodeInputStrings(c.ToolInput), true
+	}
+	return c.decoded.strs
 }
 
 // command is the shell command of a Bash or capture_command_output call:
@@ -577,8 +604,11 @@ func (c toolCall) ambiguousCommand() bool {
 
 // ruleMatches reports whether an enabled rule applies to the call. A
 // tool_name pattern is a glob on the tool name; an input pattern is a
-// substring of a shell command, or of any other tool's JSON input; a risk
-// pattern is the lowest shell risk level it covers.
+// substring of a shell command, or of any other tool's JSON input or one of
+// the decoded strings in it, since JSON escapes a quote, backslash or
+// newline the pattern holds as written; a risk pattern is the lowest shell
+// risk level it covers; a signal pattern is a comma-separated list of risk
+// signal names, any of which the command matches.
 func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 	if !rule.Enabled {
 		return false
@@ -591,11 +621,33 @@ func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 		if cmd := call.command(); cmd != "" {
 			return strings.Contains(cmd, rule.Pattern)
 		}
-		return strings.Contains(string(call.ToolInput), rule.Pattern)
+		return strings.Contains(string(call.ToolInput), rule.Pattern) || slices.ContainsFunc(call.inputStrings(), func(s string) bool {
+			return strings.Contains(s, rule.Pattern)
+		})
 	case "risk":
 		return risk != nil && riskRank(risk.Level) >= riskRank(rule.Pattern)
+	case "signal":
+		return risk != nil && slices.ContainsFunc(strings.Split(rule.Pattern, ","), func(name string) bool {
+			return slices.Contains(risk.Signals, strings.TrimSpace(name))
+		})
 	}
 	return false
+}
+
+// decodeInputStrings returns every string in the JSON input, keys and
+// values.
+var decodeInputStrings = func(input json.RawMessage) []string {
+	var out []string
+	dec := json.NewDecoder(bytes.NewReader(input))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		if s, ok := tok.(string); ok {
+			out = append(out, s)
+		}
+	}
 }
 
 // evaluateRules returns the strictest action of the rules that match, deny
@@ -605,6 +657,9 @@ func evaluateRules(rules []InterceptRule, call toolCall, risk *RiskReport) (stri
 	rank := map[string]int{"allow": 0, "ask": 1, "deny": 2}
 	action := "allow"
 	var by *InterceptRule
+	if call.decoded == nil {
+		call.decoded = &decodedInput{}
+	}
 	for i := range rules {
 		if !ruleMatches(rules[i], call, risk) {
 			continue
@@ -771,6 +826,9 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 	sc := newShellCommand(cmd, ws)
 	if sc.tooManyReads {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads), RiskReport{}, nil
+	}
+	if sc.cfgUnreadable != "" {
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command uses the config file %s, which the gate could not read to check the hosts in it (larger than 1 MiB, not a regular file, not readable, a kubeconfig that is not YAML or names a server with no host, a path built with a shell expansion the gate does not resolve, or a file this command writes before the tool reads it). Use a readable config file of at most 1 MiB that already exists, named by a plain path, or none.", sc.cfgUnreadable), RiskReport{}, nil
 	}
 	if sc.hostsLimited {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern or script path), nests command lines more than %d deep, or expands braces into more than %d words or around a quoted brace or comma. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting, maxBraceWords), RiskReport{}, nil
