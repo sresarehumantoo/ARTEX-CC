@@ -37,6 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The web UI report and its Markdown export counted goals in a `proven` state, which goals never reach, so they always showed `0` met. They now count `met` goals, labeled "Goals met / total", and highlight met goals in the goal list.
 - The dashboard, Tasks overview, Coverage gaps and the report showed goals as `Goal #2` instead of their text, since they read fields `/api/engagement` does not send. The Markdown report export failed on any engagement with goals for the same reason.
 - The web UI dashboard's Assets, Findings and Graph cards were only as tall as their content, so the top row of cards was uneven next to Coverage. Cards in a row now share one height.
+- An HTTP MCP session ended with `DELETE` still answered requests carrying its `Mcp-Session-Id`, since mcp-go's default session ID manager does not track sessions, so a client could keep calling tools, and claim intents its released claims had freed, under the ended session. Requests with an ended session ID, `GET` and `DELETE` included, now get 404 as the MCP specification requires, and the client must initialize a new session (#598).
 - The web UI Findings page scrolled sideways below about 1100px, as its table pushed the page wider instead of scrolling in its own pane, and the Usage page clipped the "Conversations" card title at 1024px. The findings table now scrolls inside its pane, and the Usage stat cards sit three to a row until the window is wide enough for five.
 
 ## [0.13.0] - 2026-12-03
