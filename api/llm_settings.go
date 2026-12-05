@@ -34,6 +34,9 @@ type LLMSettings struct {
 	WrapupSettings
 	Thinking           string `json:"thinking"`
 	GlobalSystemPrompt string `json:"global_system_prompt"`
+	// DefaultAccount is the Claude account new conversations use when they
+	// name none; empty is the host account.
+	DefaultAccount string `json:"default_account"`
 }
 
 // WrapupSettings are the web runner's wrap-up knobs. Soft and Hard are
@@ -339,6 +342,11 @@ func (a *API) handleUpdateLLMSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if eff.DefaultAccount, err = a.resolveClaudeAccount(eff.DefaultAccount); err != nil {
+		writeError(w, http.StatusBadRequest, "default_account: "+err.Error())
+		return
+	}
+	full["default_account"] = eff.DefaultAccount
 	for _, k := range wrapupKeys {
 		if !slices.Contains(saved, k) {
 			delete(full, k)

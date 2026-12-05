@@ -11,14 +11,17 @@ import { Transcript } from '../components/chat/Transcript'
 import { WrapupGateDialog, useWrapupGate } from '../components/chat/WrapupPrompt'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { SelectRoot, SelectTrigger, SelectContent, SelectValue } from '../components/ui/select'
+import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
 import { useChatComposer } from '../hooks/useChatComposer'
 import { useConversations } from '../hooks/useConversations'
 import { useConversationStream } from '../hooks/useConversationStream'
-import { FALLBACK_MODELS, getLLMStatus, llmStatusKey } from '../lib/api/llm'
+import { FALLBACK_MODELS, getLLMSettings, getLLMStatus, llmSettingsKey, llmStatusKey } from '../lib/api/llm'
+import { HOST_ACCOUNT, accountLabel, claudeAccountsKey, getClaudeAccounts } from '../lib/api/accounts'
 import type { ChatEvent } from '../lib/chat-types'
 
 const PANE = 'rounded-xl bg-card ring-1 ring-foreground/10'
+const PILL_TRIGGER =
+  "gap-1.5 rounded-full border-border/60 bg-muted/30 pr-2 pl-3 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-8 data-[size=sm]:rounded-full dark:bg-muted/30 dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3.5"
 
 function lastUsage(events: ChatEvent[]) {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -33,6 +36,12 @@ export default function Chat() {
   const [newModel, setNewModel] = useState('sonnet')
   const { data: llmStatus } = useQuery({ queryKey: llmStatusKey, queryFn: getLLMStatus })
   const models = llmStatus?.models ?? FALLBACK_MODELS
+  const { data: llmSettings } = useQuery({ queryKey: llmSettingsKey, queryFn: getLLMSettings })
+  const { data: accountsData } = useQuery({ queryKey: claudeAccountsKey, queryFn: getClaudeAccounts })
+  const accounts = accountsData?.accounts ?? []
+  // Until the operator picks one, new conversations take the server's default account.
+  const [pickedAccount, setPickedAccount] = useState<string | null>(null)
+  const newAccount = pickedAccount ?? (llmSettings?.default_account || HOST_ACCOUNT)
   const { conversations, create, rename, remove } = useConversations()
   const conversation = conversations.find(c => c.id === activeId) ?? null
   const stream = useConversationStream(conversation?.id ?? null)
@@ -51,7 +60,7 @@ export default function Chat() {
   }
 
   function createAndSelect(model: string) {
-    create.mutate({ model }, { onSuccess: c => select(c.id) })
+    create.mutate({ model, account_id: pickedAccount ?? undefined }, { onSuccess: c => select(c.id) })
   }
 
   function handleDelete(ids: string[]) {
@@ -74,6 +83,11 @@ export default function Chat() {
         <div className={`${PANE} flex min-h-0 min-w-0 flex-col`}>
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">
             <Badge className="px-1.5 py-0 text-[10px]">{conversation.model}</Badge>
+            {(conversation.account_id || accounts.length > 0) && (
+              <Badge variant="outline" className="px-1.5 py-0 text-[10px]" title="Claude account">
+                {accountLabel(accounts, conversation.account_id)}
+              </Badge>
+            )}
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
             <UsageBar usage={usage} />
             <HealthBar status={status} health={conversation.health} />
@@ -112,21 +126,32 @@ export default function Chat() {
           </div>
           <h2 className="text-base font-medium">Start a new conversation</h2>
           <p className="max-w-sm text-xs text-muted-foreground">
-            Pick a model and begin, or select an existing conversation from the list.
+            Pick a model{accounts.length > 0 ? ' and a Claude account' : ''} and begin, or select an existing conversation from the list.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <SelectRoot value={newModel} onValueChange={setNewModel}>
-              <SelectTrigger
-                size="sm"
-                aria-label="Model"
-                className="gap-1.5 rounded-full border-border/60 bg-muted/30 pr-2 pl-3 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-8 data-[size=sm]:rounded-full dark:bg-muted/30 dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3.5"
-              >
+              <SelectTrigger size="sm" aria-label="Model" className={PILL_TRIGGER}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <ModelOptions models={models} />
               </SelectContent>
             </SelectRoot>
+            {accounts.length > 0 && (
+              <SelectRoot value={newAccount} onValueChange={setPickedAccount}>
+                <SelectTrigger size="sm" aria-label="Claude account" className={PILL_TRIGGER}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={HOST_ACCOUNT}>Host login</SelectItem>
+                  {accounts.map(a => (
+                    <SelectItem key={a.id} value={a.id}>
+                      {a.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </SelectRoot>
+            )}
             <Button size="sm" onClick={() => createAndSelect(newModel)} disabled={create.isPending}>
               New conversation
             </Button>

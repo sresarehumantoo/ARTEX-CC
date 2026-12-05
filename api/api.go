@@ -27,6 +27,7 @@ type API struct {
 	logs      *LogBuffer
 	chat      *ChatStore
 	runner    ChatRunner
+	accounts  *ClaudeAccounts
 
 	toolList  []ToolInfo
 	gateTools map[string]bool
@@ -51,6 +52,12 @@ func WithDataDir(dir string) Option {
 		a.files = NewFileStore(dir)
 		a.workspace = filepath.Join(dir, workspaceDir)
 	}
+}
+
+// WithClaudeAccounts sets the store of named Claude accounts. Without it
+// the data directory's accounts are used, with API keys unencrypted.
+func WithClaudeAccounts(s *ClaudeAccounts) Option {
+	return func(a *API) { a.accounts = s }
 }
 
 func WithRunner(r ChatRunner) Option {
@@ -101,9 +108,13 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
 	}
 	if a.files != nil {
 		a.chat = NewChatStore(a.files)
+		if a.accounts == nil {
+			a.accounts = NewClaudeAccounts(a.files.root, nil)
+		}
 		if a.runner != nil {
 			a.runner.Bind(a.chat, a.hub)
 			if r, ok := a.runner.(*Runner); ok {
+				r.SetClaudeAccounts(a.accounts)
 				r.SetSettings(a.llmSettings)
 				r.SetWrapup(a.store, a.explorationID, func(level string) {
 					if a.wrapupChanged != nil {
@@ -145,6 +156,7 @@ func (a *API) Handler() http.Handler {
 		a.registerMCPConfigRoutes(mux)
 		a.registerSkillsRoutes(mux)
 		a.registerWorkspaceRoutes(mux)
+		a.registerClaudeAccountRoutes(mux)
 	}
 	a.registerToolsRoutes(mux)
 	a.registerAuthRoutes(mux)
