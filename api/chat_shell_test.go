@@ -2210,6 +2210,19 @@ func TestKubeServerFlagsStopAtDoubleDash(t *testing.T) {
 	}
 }
 
+func TestKubeServerFlagUserinfoValue(t *testing.T) {
+	_, ws := defaultConfigWorkspace(t)
+	for _, cmd := range []string{
+		"kubectl -s -@srv.evil.example get pods",
+		"kubectl --server -@srv.evil.example:6443 get pods",
+		"kubectl --server=-@srv.evil.example:6443 get pods",
+	} {
+		if got := newShellCommand(cmd, ws).targets(); !slices.Contains(got, "srv.evil.example") {
+			t.Errorf("%q: got %v, want srv.evil.example among them", cmd, got)
+		}
+	}
+}
+
 func TestConfigChdir(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	for path, data := range map[string]string{

@@ -903,7 +903,9 @@ func (s *configScan) segment(seg segment) {
 				if strings.HasPrefix(p, flag+"=") {
 					s.add(configValue{name, w, flag + "="})
 				} else if p == flag && i+1 < len(seg.raw) {
-					if next, _ := wordValues(seg.raw[i+1], nil, nil); name == "server" && strings.HasPrefix(next[0], "-") {
+					// A flag is not the server, but -user@host is: the - is
+					// userinfo kubectl sends.
+					if next, _ := wordValues(seg.raw[i+1], nil, nil); name == "server" && strings.HasPrefix(next[0], "-") && !strings.Contains(next[0], "@") {
 						continue
 					}
 					s.add(configValue{name, seg.raw[i+1], ""})
