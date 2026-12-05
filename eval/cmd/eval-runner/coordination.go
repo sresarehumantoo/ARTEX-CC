@@ -72,18 +72,41 @@ type Transcript struct {
 	Usage     Usage
 	CostUSD   float64
 	HasResult bool
+	// Models counts the session's own API messages by the model that
+	// answered them. The init event names the requested model even after a
+	// safeguard fallback, so only the messages show what actually ran.
+	Models    map[string]int
+	Fallbacks []ModelFallback
+}
+
+// ModelFallback is a model_refusal_fallback event: Claude Code withdrew a
+// response its safeguards flagged and retried on another model. Line is the
+// 1-based transcript line.
+type ModelFallback struct {
+	Line     int    `json:"line"`
+	Original string `json:"original_model"`
+	Fallback string `json:"fallback_model"`
+	Category string `json:"category,omitempty"`
+	Scope    string `json:"scope,omitempty"`
 }
 
 type streamLine struct {
-	Type      string `json:"type"`
-	Timestamp string `json:"timestamp"`
-	Message   struct {
+	Type            string  `json:"type"`
+	Subtype         string  `json:"subtype"`
+	Timestamp       string  `json:"timestamp"`
+	ParentToolUseID *string `json:"parent_tool_use_id"`
+	Message         struct {
 		ID      string          `json:"id"`
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 		Usage   *Usage          `json:"usage"`
 	} `json:"message"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	Usage        *Usage  `json:"usage"`
+	TotalCostUSD    float64 `json:"total_cost_usd"`
+	Usage           *Usage  `json:"usage"`
+	OriginalModel   string  `json:"original_model"`
+	FallbackModel   string  `json:"fallback_model"`
+	Scope           string  `json:"scope"`
+	RefusalCategory string  `json:"api_refusal_category"`
 }
 
 type contentBlock struct {
@@ -103,9 +126,11 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 	}
 	defer f.Close()
 
-	t := &Transcript{Instance: instance}
+	t := &Transcript{Instance: instance, Models: map[string]int{}}
 	byID := map[string]int{}
 	seenMsg := map[string]bool{}
+	seenModel := map[string]bool{}
+	n := 0
 	var msgUsage Usage
 	var resultUsage *Usage
 	var last time.Time
@@ -113,6 +138,7 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 256<<20)
 	for sc.Scan() {
+		n++
 		var line streamLine
 		if json.Unmarshal(sc.Bytes(), &line) != nil {
 			continue
@@ -121,7 +147,17 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 			last = ts
 		}
 		switch line.Type {
+		case "system":
+			if line.Subtype == "model_refusal_fallback" {
+				t.Fallbacks = append(t.Fallbacks, ModelFallback{Line: n, Original: line.OriginalModel, Fallback: line.FallbackModel,
+					Category: line.RefusalCategory, Scope: line.Scope})
+			}
 		case "assistant":
+			if m := line.Message.Model; line.ParentToolUseID == nil && m != "" && m != "<synthetic>" &&
+				(line.Message.ID == "" || !seenModel[line.Message.ID]) {
+				seenModel[line.Message.ID] = true
+				t.Models[m]++
+			}
 			// One API message can arrive as several lines that repeat its usage.
 			if line.Message.Usage != nil && !seenMsg[line.Message.ID] {
 				seenMsg[line.Message.ID] = true
@@ -255,6 +291,7 @@ type CoordinationInput struct {
 	// Renewal says the server renews claims implicitly, as probed from its
 	// tool catalog. Transcripts showing it turn renewal on as well.
 	Renewal bool
+	Model   string
 }
 
 type Coordination struct {
@@ -277,6 +314,8 @@ type Coordination struct {
 	ImplicitRenewals   int                 `json:"implicit_renewals"`
 	UnownedChanges     []UnownedChange     `json:"unowned_target_changes,omitempty"`
 	UnownedThreshold   string              `json:"unowned_threshold,omitempty"`
+	RequestedModel     string              `json:"requested_model,omitempty"`
+	ModelMismatches    int                 `json:"model_mismatches"`
 	Instances          []InstanceCoord     `json:"instances"`
 	Total              InstanceCoordTotals `json:"total"`
 }
@@ -393,19 +432,22 @@ type UnclaimedWork struct {
 }
 
 type InstanceCoord struct {
-	Instance      int           `json:"instance"`
-	ToolCalls     int           `json:"tool_calls"`
-	BashCommands  int           `json:"bash_commands"`
-	ListChanges   int           `json:"list_changes_calls"`
-	ClaimsTaken   int           `json:"claims_taken"`
-	Conflicts     int           `json:"conflicts"`
-	Holders       []string      `json:"holders,omitempty"`
-	NodesCreated  int           `json:"nodes_created"`
-	CrossParents  int           `json:"cross_instance_parents"`
-	Unclaimed     UnclaimedWork `json:"unclaimed_work"`
-	Usage         Usage         `json:"usage"`
-	CostUSD       float64       `json:"cost_usd"`
-	ResultMessage bool          `json:"result_message"`
+	Instance       int             `json:"instance"`
+	ToolCalls      int             `json:"tool_calls"`
+	BashCommands   int             `json:"bash_commands"`
+	ListChanges    int             `json:"list_changes_calls"`
+	ClaimsTaken    int             `json:"claims_taken"`
+	Conflicts      int             `json:"conflicts"`
+	Holders        []string        `json:"holders,omitempty"`
+	NodesCreated   int             `json:"nodes_created"`
+	CrossParents   int             `json:"cross_instance_parents"`
+	Unclaimed      UnclaimedWork   `json:"unclaimed_work"`
+	Usage          Usage           `json:"usage"`
+	CostUSD        float64         `json:"cost_usd"`
+	ResultMessage  bool            `json:"result_message"`
+	Models         map[string]int  `json:"served_models,omitempty"`
+	ModelFallbacks []ModelFallback `json:"model_fallbacks,omitempty"`
+	ModelMismatch  bool            `json:"model_mismatch,omitempty"`
 }
 
 type InstanceCoordTotals struct {
@@ -458,7 +500,7 @@ type nodeOrigin struct {
 }
 
 func scoreCoordination(in CoordinationInput) *Coordination {
-	c := &Coordination{CrossParents: CrossParents{ByKind: map[string]int{}}}
+	c := &Coordination{CrossParents: CrossParents{ByKind: map[string]int{}}, RequestedModel: in.Model}
 	lease := in.Lease
 	if lease <= 0 {
 		lease = 30 * time.Minute
@@ -483,6 +525,11 @@ func scoreCoordination(in CoordinationInput) *Coordination {
 		ic.Usage = t.Usage
 		ic.CostUSD = t.CostUSD
 		ic.ResultMessage = t.HasResult
+		ic.Models = t.Models
+		ic.ModelFallbacks = t.Fallbacks
+		if ic.ModelMismatch = modelMismatch(in.Model, t); ic.ModelMismatch {
+			c.ModelMismatches++
+		}
 		c.Total.Usage.add(t.Usage)
 		c.Total.CostUSD += t.CostUSD
 
@@ -629,6 +676,48 @@ func scoreCoordination(in CoordinationInput) *Coordination {
 		c.Takeovers = append(c.Takeovers, takeovers(inst, at, lastCallTime(in.Transcripts, inst), claims, releases, nodes, in.Edges, lease)...)
 	}
 	return c
+}
+
+// modelMismatch reports whether a model other than the requested one
+// answered: any safeguard fallback, or, when the request names a full model
+// ID, a message from another model. An alias such as opus, or no model at
+// all, can only be caught by its fallback events.
+func modelMismatch(requested string, t *Transcript) bool {
+	if len(t.Fallbacks) > 0 {
+		return true
+	}
+	requested, _, _ = strings.Cut(requested, "[")
+	if !strings.HasPrefix(requested, "claude-") {
+		return false
+	}
+	for m := range t.Models {
+		if m != requested {
+			return true
+		}
+	}
+	return false
+}
+
+// formatModels lists served models by message count, most first.
+func formatModels(models map[string]int) string {
+	names := make([]string, 0, len(models))
+	for m := range models {
+		names = append(names, m)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if models[names[i]] != models[names[j]] {
+			return models[names[i]] > models[names[j]]
+		}
+		return names[i] < names[j]
+	})
+	parts := make([]string, len(names))
+	for i, m := range names {
+		parts[i] = fmt.Sprintf("%s (%d messages)", m, models[m])
+	}
+	if len(parts) == 0 {
+		return "no messages"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // evalHolderInstance returns the instance number in an eval runner identity
@@ -1245,6 +1334,17 @@ func (c *Coordination) Summary() string {
 		return "FAIL"
 	}
 	fmt.Fprintf(&b, "Coordination scorecard\n\n")
+	requested := c.RequestedModel
+	if requested == "" {
+		requested = "default"
+	}
+	fmt.Fprintf(&b, "Served model: requested %s, %d instances answered by another model (%s)\n", requested, c.ModelMismatches, pass(c.ModelMismatches == 0))
+	for _, i := range c.Instances {
+		fmt.Fprintf(&b, "  instance %d: %s\n", i.Instance, formatModels(i.Models))
+		for _, f := range i.ModelFallbacks {
+			fmt.Fprintf(&b, "    safeguard fallback at line %d: %s to %s (%s, scope %s)\n", f.Line, f.Original, f.Fallback, f.Category, f.Scope)
+		}
+	}
 	if c.ImplicitRenewal {
 		fmt.Fprintf(&b, "Claim replay: start_intent plus %d implicit renewals from recorded work\n", c.ImplicitRenewals)
 	} else {
@@ -1337,7 +1437,7 @@ func (c *Coordination) Summary() string {
 	return b.String()
 }
 
-func scoreRun(ctx context.Context, s *store.Store, explorationID int64, runs []InstanceRun, lease time.Duration, renewal bool) (*Coordination, error) {
+func scoreRun(ctx context.Context, s *store.Store, explorationID int64, runs []InstanceRun, lease time.Duration, renewal bool, model string) (*Coordination, error) {
 	ts, kills, err := loadTranscripts(runs)
 	if err != nil {
 		return nil, err
@@ -1346,7 +1446,7 @@ func scoreRun(ctx context.Context, s *store.Store, explorationID int64, runs []I
 	if err != nil {
 		return nil, err
 	}
-	c := scoreCoordination(CoordinationInput{Transcripts: ts, Findings: findings, Edges: edges, Kills: kills, Lease: lease, Renewal: renewal})
+	c := scoreCoordination(CoordinationInput{Transcripts: ts, Findings: findings, Edges: edges, Kills: kills, Lease: lease, Renewal: renewal, Model: model})
 	changes, err := s.ListTargetChanges(ctx, explorationID, false)
 	if err != nil {
 		return nil, err

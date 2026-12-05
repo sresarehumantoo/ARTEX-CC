@@ -158,9 +158,10 @@ The scorecard (written to stdout and a JSON file) includes:
 - **Intent score** (20%): fraction of created intents that reached completion
 
 Additional data: total findings, total assets, coverage records, goals set,
-intents created/finished, wall-clock duration, timeout flag, and per instance
-the transcript path, duration, exit error, kill time, temp directory and the
-scratch files left in it.
+intents created/finished, wall-clock duration, timeout flag, the requested
+`model`, and per instance the transcript path, duration, exit error, kill time,
+temp directory, the scratch files left in it, and the models that answered it
+(see [Model selection](#model-selection)).
 
 ## Coordination scorecard
 
@@ -207,6 +208,7 @@ server overstate renewals.
 | `list_changes_calls` | Per instance |
 | `cross_instance_parents` | Graph edges whose parent node was created by a different instance than the child, by child kind. Node creators come from the `add_intent`, `record_fact` and `report_finding` results in the transcripts |
 | `takeovers` | With `--kill-after`: each intent the killed instance still held in the claim replay when it died (`lease_expires` includes its implicit renewals), the survivor that started it next and when, whether that was after the lease lapsed, and how many of the killed instance's facts for it are still attached in the graph |
+| `served_models`, `model_fallbacks`, `model_mismatches` | Per instance: top-level assistant messages counted by `message.model` (subagents' and `<synthetic>` messages left out), and every `model_refusal_fallback` event with its transcript line. `model_mismatch` marks an instance with a fallback, or, when the requested model is a full `claude-...` ID, a message from any other model; `model_mismatches` counts them. Pass: 0 |
 | `usage`, `cost_usd` | Per instance and total, from the stream-json `result` message. A killed instance has no `result` message, so its token counts are summed from its assistant messages and its cost is 0 |
 
 ## Wrap-up scenarios
@@ -301,6 +303,16 @@ Opus 4.8's cyber safeguards block security-oriented prompts, so eval scenarios
 targeting live hosts should set `model: claude-opus-5-5` (or another model
 without those restrictions). Local-only targets like VulnApp are less likely to
 trigger safeguards, but pinning the model keeps runs reproducible.
+
+When Opus 5.5's safeguards flag a session, Claude Code withdraws the response
+and moves the whole session to another model (`claude-opus-4-8`), writing a
+`model_refusal_fallback` event to the transcript. The `init` event still names
+the requested model, so the runner reads the model from each assistant message
+instead. It logs a warning as soon as a fallback arrives and again when an
+instance ends on a model other than the one requested, and each entry in the
+scorecard's `runs` records `served_models`, `model_fallbacks` and
+`model_mismatch`, also shown in the coordination summary. Treat a run with a
+mismatch as a run of the model that served it.
 
 ## Auto-mode allow rule
 
