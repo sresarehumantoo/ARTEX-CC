@@ -26,6 +26,10 @@ const (
 	ChatKindAPIRetry   = "api_retry"
 	ChatKindWrapupHold = "wrapup_hold"
 	ChatKindApproval   = "approval"
+	ChatKindNotice     = "notice"
+	// ChatKindModelFallback marks where Claude Code's safeguards moved the
+	// session to another model.
+	ChatKindModelFallback = "model_fallback"
 )
 
 type Conversation struct {
@@ -60,6 +64,20 @@ type ChatHealth struct {
 	APIError       string         `json:"api_error,omitempty"`
 	ErrorResults   int            `json:"error_results,omitempty"`
 	Refusal        string         `json:"refusal,omitempty"`
+	// Fallback stays until a top-level message comes from a model other than
+	// the fallback one: a clean result does not end it, since the session
+	// keeps answering on the fallback model.
+	Fallback *ChatModelFallback `json:"fallback,omitempty"`
+}
+
+// ChatModelFallback is a model_refusal_fallback event: Claude Code withdrew
+// a response its safeguards flagged and moved to another model.
+type ChatModelFallback struct {
+	OriginalModel string `json:"original_model"`
+	FallbackModel string `json:"fallback_model"`
+	Category      string `json:"category,omitempty"`
+	Scope         string `json:"scope,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 type ChatRateLimit struct {
@@ -144,8 +162,9 @@ type ChatEvent struct {
 	APIErrorStatus int            `json:"api_error_status,omitempty"`
 	APIErrorType   string         `json:"api_error_type,omitempty"`
 
-	Wrapup   *ChatWrapupHold `json:"wrapup,omitempty"`
-	Approval *ChatApproval   `json:"approval,omitempty"`
+	Wrapup   *ChatWrapupHold    `json:"wrapup,omitempty"`
+	Approval *ChatApproval      `json:"approval,omitempty"`
+	Fallback *ChatModelFallback `json:"fallback,omitempty"`
 
 	Time string `json:"time"`
 }

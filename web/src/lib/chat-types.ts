@@ -14,6 +14,14 @@ export interface ChatRateLimit {
   windows?: Record<string, ChatRateWindow>
 }
 
+export interface ChatModelFallback {
+  original_model: string
+  fallback_model: string
+  category?: string
+  scope?: string
+  reason?: string
+}
+
 export interface ChatHealth {
   requested_model?: string
   model?: string
@@ -25,6 +33,7 @@ export interface ChatHealth {
   api_error?: string
   error_results?: number
   refusal?: string
+  fallback?: ChatModelFallback
 }
 
 export interface Conversation {
@@ -53,6 +62,8 @@ export type ChatEventKind =
   | 'api_retry'
   | 'wrapup_hold'
   | 'approval'
+  | 'notice'
+  | 'model_fallback'
 
 export interface ChatUsage {
   input_tokens: number
@@ -97,6 +108,7 @@ export interface ChatEvent {
   api_error_type?: string
   wrapup?: ChatWrapupHold
   approval?: ChatApproval
+  fallback?: ChatModelFallback
   time: string
 }
 

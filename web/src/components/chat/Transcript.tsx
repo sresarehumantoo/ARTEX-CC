@@ -3,7 +3,7 @@ import { ArrowDown, Bot, ChevronRight } from 'lucide-react'
 import type { ChatEvent, ConversationStatus } from '../../lib/chat-types'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
-import { resetTime } from './HealthBar'
+import { fallbackSummary, resetTime } from './HealthBar'
 import { ScrollArea } from '../ui/scroll-area'
 import { MarkdownBody } from './MarkdownBody'
 import { WrapupHoldCard } from './WrapupPrompt'
@@ -107,6 +107,15 @@ function EventRow({ event, results, holdActive }: { event: ChatEvent; results: M
     const at = resetTime(rl.resets_at)
     const label = rl.status === 'rejected' ? 'Usage limit reached' : 'Approaching usage limit'
     return <Notice>{[label, rl.rate_limit_type, at && `resets ${at}`].filter(Boolean).join(' · ')}</Notice>
+  }
+  if (event.kind === 'notice') return <Notice>{event.text}</Notice>
+  if (event.kind === 'model_fallback' && event.fallback) {
+    return (
+      <Notice>
+        <p className="font-medium">{fallbackSummary(event.fallback)}</p>
+        {event.text && <p className="mt-0.5 whitespace-pre-wrap">{event.text}</p>}
+      </Notice>
+    )
   }
   if (event.kind === 'approval' && event.approval) return <ApprovalCard approval={event.approval} />
   if (event.kind === 'wrapup_hold' && event.wrapup) return <WrapupHoldCard hold={event.wrapup} active={holdActive} />
