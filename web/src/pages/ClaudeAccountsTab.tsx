@@ -191,7 +191,7 @@ export default function ClaudeAccountsTab() {
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="space-y-1.5">
-            <Label>On the host</Label>
+            <Label>Native install</Label>
             <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{`artex-cc claude-account add "Work" --data ${dataDir}`}</pre>
           </div>
           <div className="space-y-1.5">
