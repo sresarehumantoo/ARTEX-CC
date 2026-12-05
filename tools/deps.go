@@ -288,6 +288,7 @@ type SkippedFinding struct {
 
 // Overview is aggregated exploration state returned by GraphOverview.
 type Overview struct {
+	OperatingMode     string           `json:"operating_mode,omitempty"`
 	Task              map[string]any   `json:"task,omitempty"`
 	Goals             []map[string]any `json:"goals,omitempty"`
 	Hints             []map[string]any `json:"hints,omitempty"`

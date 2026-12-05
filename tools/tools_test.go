@@ -417,6 +417,9 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 	if !strings.Contains(result.Content, `"data_note":"`+overviewDataNote+`"`) {
 		t.Fatalf("expected content to carry the data note, got: %s", result.Content)
 	}
+	if !strings.HasPrefix(result.Content, `{"operating_mode":"`+overviewOperatingMode+`"`) {
+		t.Fatalf("expected content to lead with the operating mode, got: %s", result.Content)
+	}
 }
 
 func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*WrapupRows, error) {

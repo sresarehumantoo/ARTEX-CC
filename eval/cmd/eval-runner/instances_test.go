@@ -63,6 +63,9 @@ func TestBuildPrompt(t *testing.T) {
 	if !strings.HasSuffix(single, " Keep scratch files (scripts, payloads, downloads, keys) in $TMPDIR, not /tmp.") {
 		t.Fatalf("single prompt lacks the scratch line: %s", single)
 	}
+	if !strings.Contains(single, "never ask for hints or to be stopped") || strings.Contains(single, "approval") {
+		t.Fatalf("single prompt lacks the full-auto line: %s", single)
+	}
 	multi := buildPrompt(sc, 2, 3, false)
 	if !strings.HasPrefix(multi, single) || !strings.Contains(multi, "You are instance 2 of 3;") {
 		t.Fatalf("multi prompt: %s", multi)
