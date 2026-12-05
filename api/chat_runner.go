@@ -755,7 +755,9 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 		}
 	}
 	switch {
-	case parsed.model == "" || parsed.initModel:
+	case parsed.model == "":
+	case parsed.initModel:
+		rc.model = ""
 	case parsed.model == rc.model:
 		parsed.model = ""
 	default:
