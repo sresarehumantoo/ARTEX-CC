@@ -106,7 +106,7 @@ When several agents work one engagement, the Dashboard's Active Intents card sho
 
 The chat header shows a conversation's health from `claude`'s stream-json output: a usage meter for the subscription windows, and badges for a usage or rate limit, API retries, a turn that stopped on an error, a refusal, and a model other than the one requested. A subagent running on another model does not count as a mismatch. A turn that hits the usage limit marks the conversation **limited** until the next message is sent. A limited conversation, or one whose last three turns ended in errors, drops its intent claims at once, as one whose `claude` process exits does, so other agents can take its intents over without waiting out the lease. Its process keeps running, and sending another message lets it claim again.
 
-The conversation nests a subagent's steps, its text, thinking, tool calls and results, under the `Agent` call that started it, labeled with the subagent type and description. The group stays open while the subagent runs and collapses once it returns. The runner keeps Claude Code's stream-json `parent_tool_use_id` on each event for this; a step whose parent call is not loaded is labeled `subagent`.
+The conversation nests a subagent's steps, its text, thinking, tool calls and results, under the `Agent` call that started it, labeled with the subagent type and description. The group stays open while the subagent runs and collapses once it returns; click its header to open or close it either way. The runner keeps Claude Code's stream-json `parent_tool_use_id` on each event for this; a step whose parent call is not loaded is labeled `subagent`.
 
 The Traffic page shows each exchange's [attribution tag](/docs/configuration/#attribution-tags) label, or `invalid` when its MAC did not verify. Filter by a label substring, such as `chat/`, or by tag state (**Valid**, **Invalid**, **Untagged**); the UI calls `GET /api/traffic` with `identity` and `tag` (`valid`, `invalid` or `untagged`). Exchanges there carry `identity`, `tag_valid` and `client_addr` when recorded. Labels are claimed by the client, not verified.
 
@@ -139,7 +139,7 @@ This deliberately reopens the risk that approval closes. Target content can carr
 Besides the engagement views, the UI includes:
 
 - **Chat** with a Claude subprocess runner (uses the `claude` CLI, see `--claude-bin`), and **Agents**, the presets chat conversations start from.
-- **Activity**, the log of ARTEX tool calls, exportable as CSV.
+- **Activity**, the engagement's activity log (what agents record with `log_activity`, plus `traffic_clear` calls and engagement completion), filterable by kind and tool and exportable as CSV.
 - **Credentials** the engagement has recorded.
 - **Search** (`/search`) across findings, assets and graph nodes, also reached from the command palette.
 - **Tasks**, live **logs** and a **commands** log.
