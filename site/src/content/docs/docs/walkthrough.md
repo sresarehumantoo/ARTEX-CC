@@ -38,14 +38,39 @@ The init command prints MCP config and CA trust instructions. Add the config to
 ```
 
 Trust the CA cert so the recording proxy can intercept HTTPS (the init command
-prints the exact command for your OS). Then start Claude Code:
+prints the exact command for your OS).
+
+Passing `--proxy` starts the proxy, but Claude's tools only send traffic
+through it if the proxy variables are set. The init command also prints an
+`env` block for `~/.claude/settings.json` (or this project's
+`.claude/settings.json`) with your data directory's paths filled in:
+
+```json
+{
+  "env": {
+    "HTTPS_PROXY": "http://127.0.0.1:8788",
+    "HTTP_PROXY": "http://127.0.0.1:8788",
+    "NO_PROXY": "localhost,127.0.0.1,::1",
+    "NODE_EXTRA_CA_CERTS": "/path/to/data/runner-proxy-ca.pem",
+    "SSL_CERT_FILE": "/path/to/data/runner-proxy-ca-bundle.pem",
+    "CURL_CA_BUNDLE": "/path/to/data/runner-proxy-ca-bundle.pem",
+    "REQUESTS_CA_BUNDLE": "/path/to/data/runner-proxy-ca-bundle.pem"
+  }
+}
+```
+
+Add it, so `curl`, Python `requests` and other HTTP tools Claude runs are
+recorded. Non-HTTP tools such as `nmap` still connect directly. See
+[Claude Code CLI through the proxy](/docs/configuration/#claude-code-cli-through-the-proxy)
+for what each variable does. Then start Claude Code:
 
 ```
 claude
 ```
 
-All the MCP tools appear automatically (the `traffic_*` tools and
-`bind_finding_traffic` only because the config passes `--proxy`). Claude also reads the
+All the MCP tools appear automatically (the `traffic_*` tools,
+`bind_finding_traffic` and `bind_fact_traffic` only because the config passes
+`--proxy`). Claude also reads the
 `artex://engagement` resource, which contains the orchestration guide and your
 engagement goal. You are ready to go.
 
@@ -117,6 +142,30 @@ Claude calls set_constraints({
   ]
 })
 ```
+
+Constraints are prose for Claude to follow. What the tools enforce is the task
+scope, so Claude adds the program's root domain to it:
+
+```
+Claude calls add_task_scope({
+  kind: "root_domain",
+  value: "example.com",
+  reason: "Bug bounty program scope: *.example.com"
+})
+```
+
+```json
+{"added":[{"kind":"root_domain","value":"example.com"}]}
+```
+
+The task had no scope yet, so this first entry takes effect at once and
+restricts the engagement to `example.com` and its subdomains: `insert_assets`,
+the `enrich_*` tools, `traffic_replay` and `capture_command_output` now refuse
+anything else. Once scope is set, an agent that tries to widen it gets a
+`pending` entry, which is not enforced until you approve it on the web UI
+[Scope tab](/docs/web-ui/#scope) (unless the engagement has
+[agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) on). You can
+also add the scope yourself on that tab before starting Claude.
 
 ### Seed the root domain
 
