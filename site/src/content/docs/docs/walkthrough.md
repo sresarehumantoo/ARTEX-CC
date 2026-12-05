@@ -189,19 +189,22 @@ Claude calls enrich_domain({domain: "example.com"})
 
 ```json
 {
-  "domain": "example.com",
-  "records": {
-    "A": ["93.184.216.34"],
-    "MX": ["mail.example.com"],
-    "NS": ["ns1.example.com", "ns2.example.com"],
-    "TXT": ["v=spf1 include:_spf.google.com ~all"]
-  },
-  "reverse_dns": {
-    "93.184.216.34": ["example.com"]
-  },
-  "new_assets": ["93.184.216.34"]
+  "facts": [
+    {"parent": "example.com", "text": "A 93.184.216.34", "source": "dns"},
+    {"parent": "example.com", "text": "MX mail.example.com (pref 10)", "source": "dns"},
+    {"parent": "example.com", "text": "NS ns1.example.com", "source": "dns"},
+    {"parent": "example.com", "text": "NS ns2.example.com", "source": "dns"},
+    {"parent": "example.com", "text": "TXT v=spf1 include:_spf.google.com ~all", "source": "dns"},
+    {"parent": "example.com", "text": "reverse-dns 93.184.216.34 -> example.com", "source": "reverse-dns"}
+  ],
+  "assets": [
+    {"type": "ip", "value": "93.184.216.34"}
+  ]
 }
 ```
+
+Enrichment only returns what it found. Nothing is written to the graph until
+Claude records it.
 
 Claude records what it learned and seeds the discovered assets:
 
@@ -229,15 +232,13 @@ Claude calls enrich_domain({domain: "app.example.com"})
 
 ```json
 {
-  "domain": "app.example.com",
-  "records": {
-    "A": ["93.184.216.40"],
-    "CNAME": []
-  },
-  "reverse_dns": {
-    "93.184.216.40": ["app.example.com"]
-  },
-  "new_assets": ["93.184.216.40"]
+  "facts": [
+    {"parent": "app.example.com", "text": "A 93.184.216.40", "source": "dns"},
+    {"parent": "app.example.com", "text": "reverse-dns 93.184.216.40 -> app.example.com", "source": "reverse-dns"}
+  ],
+  "assets": [
+    {"type": "ip", "value": "93.184.216.40"}
+  ]
 }
 ```
 
@@ -312,33 +313,31 @@ Claude calls enrich_service({host: "app.example.com", port: 443})
 
 ```json
 {
-  "url": "https://app.example.com",
-  "status_code": 200,
-  "redirect_chain": [],
-  "headers": {
-    "Server": "nginx/1.24.0",
-    "X-Powered-By": "Express",
-    "Content-Type": "text/html; charset=utf-8",
-    "X-Frame-Options": "SAMEORIGIN",
-    "Strict-Transport-Security": "max-age=31536000"
-  },
-  "tls": {
-    "cn": "*.example.com",
-    "san": ["*.example.com", "example.com"],
-    "issuer": "Let's Encrypt Authority X3",
-    "not_after": "2027-03-15T00:00:00Z"
-  },
-  "technologies": ["nginx", "Express", "Node.js"],
-  "page_title": "Example App - Dashboard"
+  "facts": [
+    {"parent": "app.example.com:443", "text": "status 200", "source": "http"},
+    {"parent": "app.example.com:443", "text": "header Server: nginx/1.24.0", "source": "http"},
+    {"parent": "app.example.com:443", "text": "header X-Powered-By: Express", "source": "http"},
+    {"parent": "app.example.com:443", "text": "title: Example App - Dashboard", "source": "http"},
+    {"parent": "app.example.com:443", "text": "TLS CN=*.example.com", "source": "tls"},
+    {"parent": "app.example.com:443", "text": "TLS issuer=R11", "source": "tls"},
+    {"parent": "app.example.com:443", "text": "TLS expires=2027-03-15", "source": "tls"},
+    {"parent": "app.example.com:443", "text": "TLS SAN=*.example.com", "source": "tls"},
+    {"parent": "app.example.com:443", "text": "TLS SAN=example.com", "source": "tls"}
+  ],
+  "assets": [
+    {"type": "subdomain", "value": "example.com"}
+  ]
 }
 ```
+
+Wildcard SANs are reported as facts but not returned as assets.
 
 Claude records the tech stack and registers the service:
 
 ```
 Claude calls record_fact({
   facts: [{
-    summary: "app.example.com runs nginx/1.24.0 reverse-proxying Express/Node.js; wildcard TLS cert from Let's Encrypt; page title 'Example App - Dashboard'",
+    summary: "app.example.com runs nginx/1.24.0 reverse-proxying Express/Node.js; wildcard TLS cert (*.example.com, issuer R11); page title 'Example App - Dashboard'",
     intent_id: 6,
     evidence: "Server: nginx/1.24.0, X-Powered-By: Express",
     confidence: "observed",
