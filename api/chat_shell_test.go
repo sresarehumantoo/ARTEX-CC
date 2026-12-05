@@ -2812,6 +2812,37 @@ func TestConfigWrittenByTheCommandBlocks(t *testing.T) {
 	}
 }
 
+func TestConfigWrittenByMoreForms(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: root, Cwd: root}
+	for _, cmd := range []string{
+		"base64 -d enc >| kc && kubectl --kubeconfig kc get pods",
+		"base64 -d enc >&kc; kubectl --kubeconfig kc get pods",
+		"base64 -d enc 1<>kc; kubectl --kubeconfig kc get pods",
+		"exec 3<>kc; kubectl --kubeconfig kc get pods",
+		"cp -t .kube /tmp/config && kubectl get pods",
+		"cp --target-directory=.kube /tmp/config && kubectl get pods",
+		"cp --target-directory .kube /tmp/config && kubectl get pods",
+		"install -m 600 -t .kube /tmp/config && kubectl get pods",
+		"mkdir -p .kube && cp /tmp/config .kube/ && kubectl get pods",
+		"mv /tmp/config sub && kubectl --kubeconfig sub/config get pods",
+		"ln -s /tmp/config sub && kubectl --kubeconfig sub/config get pods",
+	} {
+		if c := newShellCommand(cmd, ws); c.cfgUnreadable == "" {
+			t.Errorf("%q: not blocked", cmd)
+		}
+	}
+	for _, cmd := range []string{"kubectl get pods 2>&1", "kubectl get pods >&2", "kubectl get pods >&-", "cp a sub && kubectl --kubeconfig missing.yml get pods"} {
+		if c := newShellCommand(cmd, ws); c.cfgUnreadable != "" {
+			t.Errorf("%q: blocked on %s", cmd, c.cfgUnreadable)
+		}
+	}
+}
+
 func TestConfigAppendAndSplitString(t *testing.T) {
 	root, ws := defaultConfigWorkspace(t)
 	if err := os.WriteFile(filepath.Join(root, "kc"), []byte("clusters:\n- cluster:\n    server: https://kc.evil.com\n"), 0o600); err != nil {

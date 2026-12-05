@@ -990,7 +990,22 @@ func (s *configScan) writes(seg segment) {
 			tee = true
 		case base == "cp" || base == "mv" || base == "install" || base == "ln":
 			if last := seg.raw[len(seg.raw)-1]; last != w && !strings.HasPrefix(last, "-") {
-				s.add(configValue{"write", last, ""})
+				name := "write"
+				if strings.HasSuffix(last, "/") {
+					name = "writedir"
+				}
+				s.add(configValue{name, last, ""})
+			}
+			for j := i + 1; j < len(seg.raw); j++ {
+				o, _ := wordValues(seg.raw[j], nil, nil)
+				switch op := o[0]; {
+				case (op == "-t" || op == "--target-directory") && j+1 < len(seg.raw):
+					s.add(configValue{"writedir", seg.raw[j+1], ""})
+				case strings.HasPrefix(op, "--target-directory="):
+					s.add(configValue{"writedir", seg.raw[j], "--target-directory="})
+				case len(op) > 2 && strings.HasPrefix(op, "-t") && op[1] != '-':
+					s.add(configValue{"writedir", seg.raw[j], "-t"})
+				}
 			}
 		case strings.HasPrefix(plain[0], "of="):
 			s.add(configValue{"write", w, "of="})
@@ -1001,19 +1016,40 @@ func (s *configScan) writes(seg segment) {
 }
 
 // written is the set of paths the write values name, each relative one
-// below each of dirs.
-func (s *configScan) written(homes, dirs []string) map[string]bool {
-	out := map[string]bool{}
+// below each of dirs, and the directories the writedir values name or a
+// write value names that exists as one, any file below which the command
+// may write.
+func (s *configScan) written(homes, dirs []string) (files map[string]bool, into []string) {
+	files = map[string]bool{}
 	for _, v := range s.values {
-		if v.name != "write" {
+		if v.name != "write" && v.name != "writedir" {
 			continue
 		}
 		paths, _ := v.expand(homes, dirs, nil)
 		for _, p := range paths {
-			out[filepath.Clean(p)] = true
+			p = filepath.Clean(p)
+			files[p] = true
+			if fi, err := os.Stat(p); v.name == "writedir" || err == nil && fi.IsDir() {
+				into = append(into, p)
+			}
 		}
 	}
-	return out
+	return files, into
+}
+
+// writeOperator finds the redirections that write a file whose operator the
+// tokenizer may split at its | or &: >|, >&file, &> and &>>, and <>.
+var writeOperator = regexp.MustCompile(`(?:^|[^<>&|])[0-9]*(>\||>&|&>>?|<>)[ \t]*((?:'[^']*'|"[^"]*"|\\.|[^\s;&|<>()'"\\])+)`)
+
+// textWrites gathers, as write values, the files text writes through the
+// operators writeOperator finds, but not a >& onto a descriptor.
+func (s *configScan) textWrites(text string) {
+	for _, m := range writeOperator.FindAllStringSubmatch(text, -1) {
+		if m[1] == ">&" && strings.Trim(m[2], "0123456789") == "" || m[2] == "-" {
+			continue
+		}
+		s.add(configValue{"write", m[2], ""})
+	}
 }
 
 // chdirs gathers the directories env -C or --chdir, or sudo -D or --chdir,
@@ -1398,13 +1434,15 @@ func (c *shellCommand) configFileTargets() []string {
 	}
 	var homes []string
 	var written map[string]bool
+	var writtenDirs []string
 	read := func(path string, parse func([]byte) (configRefs, error)) {
 		if seen[path] {
 			return
 		}
 		if !exists(path) {
 			// The command may write it before the tool reads it.
-			if written[filepath.Clean(path)] {
+			clean := filepath.Clean(path)
+			if written[clean] || slices.ContainsFunc(writtenDirs, func(d string) bool { return strings.HasPrefix(clean, d+string(filepath.Separator)) }) {
 				block(path)
 			}
 			return
@@ -1468,11 +1506,12 @@ func (c *shellCommand) configFileTargets() []string {
 			for _, seg := range shellPipeline(text) {
 				s.segment(seg)
 			}
+			s.textWrites(text)
 		}
 		scanned = len(texts)
 		dirs = s.dirs(start, c.defaultHomes(), block)
 		homes = s.homes(c.defaultHomes(), dirs, block)
-		written = s.written(homes, dirs)
+		written, writtenDirs = s.written(homes, dirs)
 		switch {
 		case s.tools["kube"] && !done["kube"]:
 			done["kube"] = true
