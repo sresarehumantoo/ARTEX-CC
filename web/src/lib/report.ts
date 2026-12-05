@@ -82,7 +82,7 @@ export function generateFullReport(
   const low = active.filter(f => f.severity === 'low')
   const info = active.filter(f => f.severity === 'info')
 
-  const goalsProven = engagement.goals.filter(g => g.state === 'proven').length
+  const goalsMet = engagement.goals.filter(g => g.state === 'met').length
   const goalsTotal = engagement.goals.length
   const intentsComplete = engagement.done_intents_total
   const intentsOpen = engagement.open_intents.length
@@ -125,7 +125,7 @@ export function generateFullReport(
   md += `### Key Statistics\n\n`
   md += `| Metric | Value |\n|--------|-------|\n`
   md += `| Assets discovered | ${assets.length} |\n`
-  md += `| Goals proven / total | ${goalsProven} / ${goalsTotal} |\n`
+  md += `| Goals met / total | ${goalsMet} / ${goalsTotal} |\n`
   md += `| Intents completed / total | ${intentsComplete} / ${intentsTotal} |\n`
   md += `| Open intents | ${intentsOpen} |\n`
   md += `| Running intents | ${intentsRunning} |\n\n`

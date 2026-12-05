@@ -33,6 +33,21 @@ describe('generateFullReport', () => {
     expect(md).toContain('nmap \\| top ports')
   })
 
+  it('counts met goals in the summary', () => {
+    const engagement = {
+      task_id: 1, exploration_id: 1, description: '', goal: 'test',
+      goals: [
+        { id: 2, kind: 'goal', state: 'met', payload: { description: 'Domain admin' } },
+        { id: 3, kind: 'goal', state: 'open', payload: { description: 'Read the HR share' } },
+        { id: 4, kind: 'goal', state: 'abandoned', payload: { description: 'Phish the CFO' } },
+      ],
+      open_intents: [], running_intents: [], recent_done_intents: [], done_intents_total: 0,
+      frontier_open: 0, findings_total: 0, findings_dismissed: 0, findings_merged: 0, facts: 0,
+      finding_list: [], recent_facts: [], coverage: {}, task_credentials: [], hints: [],
+    } as unknown as EngagementData
+    expect(generateFullReport(engagement, [], [], [])).toContain('| Goals met / total | 1 / 3 |')
+  })
+
   it('lists every hint with its state', () => {
     const engagement = {
       goals: [], open_intents: [], running_intents: [], recent_done_intents: [], finding_list: [], recent_facts: [],

@@ -59,12 +59,12 @@ function SeverityTable({ findings }: { findings: Finding[] }) {
 }
 
 function StatsTable({ engagement, assets }: { engagement: EngagementData; assets: Asset[] }) {
-  const goalsProven = engagement.goals.filter(g => g.state === 'proven').length
+  const goalsMet = engagement.goals.filter(g => g.state === 'met').length
   const intentsTotal = engagement.done_intents_total + engagement.open_intents.length + engagement.running_intents.length
 
   const rows = [
     ['Assets discovered', String(assets.length)],
-    ['Goals proven / total', `${goalsProven} / ${engagement.goals.length}`],
+    ['Goals met / total', `${goalsMet} / ${engagement.goals.length}`],
     ['Intents completed / total', `${engagement.done_intents_total} / ${intentsTotal}`],
     ['Open intents', String(engagement.open_intents.length)],
     ['Running intents', String(engagement.running_intents.length)],
@@ -303,7 +303,7 @@ function GoalsTable({ engagement }: { engagement: EngagementData }) {
                 <tr key={g.id} className="border-b border-border">
                   <td className="py-1.5 px-3 text-foreground">{label}</td>
                   <td className="py-1.5 px-3">
-                    <Badge variant={g.state === 'proven' ? 'get' : 'default'}>{g.state}</Badge>
+                    <Badge variant={g.state === 'met' ? 'get' : 'default'}>{g.state}</Badge>
                   </td>
                 </tr>
               )
