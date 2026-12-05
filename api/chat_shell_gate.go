@@ -100,6 +100,9 @@ func shellPipeline(cmd string) []segment {
 	var words []string
 	cur := &strings.Builder{}
 	inWord, brace, litBrace := false, false, false
+	// subOnly marks a word that so far is only substitutions, which expand
+	// to words the reader does not know rather than to an empty one.
+	subOnly := false
 	litVars := 0
 	feed, subst, limited := -1, false, false
 	braced := 0
@@ -112,6 +115,7 @@ func shellPipeline(cmd string) []segment {
 		words                   []string
 		cur                     *strings.Builder
 		inWord, brace, litBrace bool
+		subOnly                 bool
 		litVars                 int
 		feed                    int
 		subst                   bool
@@ -143,16 +147,18 @@ func shellPipeline(cmd string) []segment {
 		if !inWord {
 			return
 		}
-		if brace {
+		switch {
+		case subOnly && cur.Len() == 0:
+		case brace:
 			ws, ok := braceExpand(cur.String(), maxBraceWords-braced)
 			braced += len(ws)
 			words = append(words, ws...)
 			limited = limited || !ok || litBrace
-		} else {
+		default:
 			words = append(words, cur.String())
 		}
 		cur.Reset()
-		inWord, brace, litBrace, litVars = false, false, false, 0
+		inWord, brace, litBrace, subOnly, litVars = false, false, false, false, 0
 	}
 	endSeg := func() {
 		endWord()
@@ -162,8 +168,8 @@ func shellPipeline(cmd string) []segment {
 		}
 	}
 	openSub := func(c byte) {
-		outer = append(outer, frame{words, cur, inWord, brace, litBrace, litVars, feed, subst, limited})
-		words, inWord, brace, litBrace, litVars = nil, false, false, false, 0
+		outer = append(outer, frame{words, cur, inWord, brace, litBrace, subOnly, litVars, feed, subst, limited})
+		words, inWord, brace, litBrace, subOnly, litVars = nil, false, false, false, false, 0
 		feed, subst, limited = -1, false, false
 		cur = &strings.Builder{}
 		open = append(open, c)
@@ -173,7 +179,9 @@ func shellPipeline(cmd string) []segment {
 		f := outer[len(outer)-1]
 		outer = outer[:len(outer)-1]
 		open = open[:len(open)-1]
-		words, inWord, brace, litBrace, litVars = f.words, f.inWord, f.brace, f.litBrace, f.litVars
+		// The substitution is part of the word it sits in, or starts one.
+		words, inWord, brace, litBrace, litVars = f.words, true, f.brace, f.litBrace, f.litVars
+		subOnly = f.subOnly || !f.inWord
 		feed, subst, limited = f.feed, true, f.limited
 		cur = f.cur
 	}
@@ -276,7 +284,7 @@ func shellPipeline(cmd string) []segment {
 			// An unquoted < or > starts a redirection, which ends the word
 			// before it unless that word is the file descriptor it names or
 			// the start of the same operator, such as <<<.
-			if (c == '<' || c == '>') && inWord && strings.Trim(cur.String(), "0123456789<>") != "" {
+			if (c == '<' || c == '>') && inWord && (cur.Len() == 0 || strings.Trim(cur.String(), "0123456789<>") != "") {
 				endWord()
 			}
 			brace = brace || c == '{' && (cur.Len() == 0 || !strings.HasSuffix(cur.String(), "$"))

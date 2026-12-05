@@ -1895,6 +1895,22 @@ func TestGlobScriptPaths(t *testing.T) {
 	}
 }
 
+func TestShellPipelineSubstitutionStartsAWord(t *testing.T) {
+	for _, c := range []struct {
+		cmd   string
+		words []string
+	}{
+		{"echo $(true)# not a comment", []string{"echo", "#", "not", "a", "comment"}},
+		{"echo $(x)>kc", []string{"echo", ">kc"}},
+		{"echo a$(x)>kc", []string{"echo", "a", ">kc"}},
+	} {
+		segs := shellPipeline(c.cmd)
+		if got := segs[len(segs)-1].words; !slices.Equal(got, c.words) {
+			t.Errorf("%q: words %q, want %q", c.cmd, got, c.words)
+		}
+	}
+}
+
 func TestShellPipelineFeeds(t *testing.T) {
 	for _, c := range []struct {
 		cmd   string

