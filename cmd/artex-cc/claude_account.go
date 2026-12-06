@@ -168,15 +168,17 @@ func claudeAccountAdd(args []string, getenv func(string) string, stdin io.Reader
 		return 1
 	}
 	if *relay {
-		r, err := newLoginCallbackRelay()
+		b, err := api.NewLoginBrowser()
 		if err != nil {
 			accounts.Remove(acct.ID) //nolint:errcheck
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		defer r.close()
-		env = append(env, "BROWSER="+r.browser)
-		go r.watch(stderr)
+		defer b.Close()
+		env = append(env, "BROWSER="+b.Path)
+		watchCtx, stopWatch := context.WithCancel(context.Background())
+		defer stopWatch()
+		go relayLoginCallback(watchCtx, b, stderr)
 	}
 	fmt.Fprintf(stderr, "Signing in to claude for account %s. The login is kept in %s.\n\n", acct.ID, accounts.Dir(acct.ID))
 	cmd := exec.Command(bin, loginArgs...) //nolint:gosec // bin is the operator's --claude-bin setting
@@ -213,6 +215,24 @@ func claudeAccountAdd(args []string, getenv func(string) string, stdin io.Reader
 	}
 	fmt.Fprintf(stdout, "\nAdded Claude account %s (%s): %s\n", acct.ID, acct.Label, statusText(acct))
 	return 0
+}
+
+// relayLoginCallback waits for claude to open the authorize URL, starts
+// relaying its callback port and prints the URL.
+func relayLoginCallback(ctx context.Context, b *api.LoginBrowser, stderr io.Writer) {
+	authorize, err := b.WaitURL(ctx)
+	if err != nil {
+		return
+	}
+	port, err := api.CallbackPort(authorize)
+	if err == nil {
+		err = b.Relay(port)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "\ncallback relay: %v; paste the code instead\n", err)
+		return
+	}
+	fmt.Fprintf(stderr, "\nOpen this address in a browser on the Docker host (or through ssh -L %d:127.0.0.1:%d to it); the sign-in returns to claude by itself:\n%s\n\n", port, port, authorize)
 }
 
 func readAPIKey(stdin io.Reader, stderr io.Writer) (string, error) {
