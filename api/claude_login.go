@@ -188,7 +188,7 @@ func (r *ClaudeLoginRunner) Start(_ context.Context, req ClaudeLoginRequest) (Cl
 	r.cancel = cancel
 	r.done = make(chan struct{})
 	slog.Info("claude sign-in started", "login", r.cur.ID, "account", acct.ID, "method", req.Method)
-	go r.run(ctx, r.cur.ID, acct.ID, cmd, browser, r.done)
+	go r.run(ctx, r.cur.ID, acct.ID, cmd, browser, r.done) //nolint:gosec // the sign-in outlives the request that starts it
 	return r.cur, nil
 }
 
@@ -430,7 +430,7 @@ func (c *ClaudeLoginClient) do(ctx context.Context, method, path string, body an
 		}
 		rd = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd) //nolint:gosec // base is the operator's ARTEX_CLAUDE_LOGIN_URL
 	if err != nil {
 		return st, err
 	}
@@ -438,7 +438,7 @@ func (c *ClaudeLoginClient) do(ctx context.Context, method, path string, body an
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.http.Do(req) //nolint:gosec // base is the operator's ARTEX_CLAUDE_LOGIN_URL
 	if err != nil {
 		return st, fmt.Errorf("the claude-login service is not reachable: %w", err)
 	}

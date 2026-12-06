@@ -120,7 +120,7 @@ func (s *ClaudeAccounts) Get(id string) (ClaudeAccount, error) {
 	if !validClaudeAccountID(id) {
 		return a, ErrClaudeAccountNotFound
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir(id), claudeAccountMetaFile))
+	data, err := os.ReadFile(filepath.Join(s.Dir(id), claudeAccountMetaFile)) //nolint:gosec // id matched claudeAccountIDRe
 	if errors.Is(err, os.ErrNotExist) {
 		return a, ErrClaudeAccountNotFound
 	}
@@ -230,15 +230,15 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		os.Remove(f.Name())
+		os.Remove(f.Name()) //nolint:gosec // the temporary file created above
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
+		os.Remove(f.Name()) //nolint:gosec // the temporary file created above
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		os.Remove(f.Name())
+	if err := os.Rename(f.Name(), path); err != nil { //nolint:gosec // path is in an account directory with a validated id
+		os.Remove(f.Name()) //nolint:gosec // the temporary file created above
 		return err
 	}
 	return nil
@@ -287,7 +287,7 @@ func (s *ClaudeAccounts) SetAPIKey(id, key string) error {
 }
 
 func (s *ClaudeAccounts) apiKey(id string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(s.Dir(id), claudeAccountKeyFile))
+	data, err := os.ReadFile(filepath.Join(s.Dir(id), claudeAccountKeyFile)) //nolint:gosec // id matched claudeAccountIDRe
 	if errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("claude account %s has no API key stored", id)
 	}
@@ -307,7 +307,7 @@ func (s *ClaudeAccounts) Remove(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return os.RemoveAll(s.Dir(id))
+	return os.RemoveAll(s.Dir(id)) //nolint:gosec // Get accepted id, so it matched claudeAccountIDRe
 }
 
 // claudeAuthVars are the variables through which claude picks its
