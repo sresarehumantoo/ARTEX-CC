@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Square } from 'lucide-react'
 import type { ConversationStatus } from '../../lib/chat-types'
 import { Button } from '../ui/button'
-import { SelectRoot, SelectTrigger, SelectContent, SelectValue } from '../ui/select'
+import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../ui/select'
 import { Textarea } from '../ui/textarea'
 import type { ModelOption } from '../../lib/api/llm'
 import { ModelOptions } from './ModelOptions'
 import { MentionPopover, useMentionResults, type Mention } from './MentionPopover'
+
+const PILL_TRIGGER =
+  "h-6 gap-1 rounded-full border-transparent bg-transparent py-0 pr-1.5 pl-2.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-6 data-[size=sm]:rounded-full dark:bg-transparent dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3 [&_svg]:opacity-60"
 
 const MENTION_RE = /(^|\s)@([\w.-]*)$/
 
@@ -18,6 +21,9 @@ interface ComposerProps {
   models: ModelOption[]
   model: string
   onModelChange: (model: string) => void
+  accounts?: { id: string; label: string }[]
+  account?: string
+  onAccountChange?: (account: string) => void
   status: ConversationStatus | null
   disabled?: boolean
   sending?: boolean
@@ -31,6 +37,9 @@ export function Composer({
   models,
   model,
   onModelChange,
+  accounts,
+  account,
+  onAccountChange,
   status,
   disabled,
   sending,
@@ -122,18 +131,38 @@ export function Composer({
         )}
       </div>
       <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-        <SelectRoot value={model} onValueChange={onModelChange} disabled={disabled}>
-          <SelectTrigger
-            size="sm"
-            aria-label="Model"
-            className="h-6 gap-1 rounded-full border-transparent bg-transparent py-0 pr-1.5 pl-2.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-6 data-[size=sm]:rounded-full dark:bg-transparent dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3 [&_svg]:opacity-60"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <ModelOptions models={models} />
-          </SelectContent>
-        </SelectRoot>
+        <div className="flex items-center gap-1">
+          <SelectRoot value={model} onValueChange={onModelChange} disabled={disabled}>
+            <SelectTrigger
+              size="sm"
+              aria-label="Model"
+              className={PILL_TRIGGER}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <ModelOptions models={models} />
+            </SelectContent>
+          </SelectRoot>
+          {accounts && account && onAccountChange && (
+            <SelectRoot value={account} onValueChange={onAccountChange} disabled={disabled}>
+              <SelectTrigger
+                size="sm"
+                aria-label="Claude account"
+                className={PILL_TRIGGER}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {accounts.map(a => (
+                  <SelectItem key={a.id} value={a.id}>
+                    {a.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </SelectRoot>
+          )}
+        </div>
         <span>{text.length > 0 ? `~${Math.ceil(text.length / 4)} tokens` : ''}</span>
       </div>
     </div>

@@ -24,6 +24,11 @@ export function useChatComposer(conversationId: string | null) {
     onSuccess: invalidate,
   })
 
+  const setAccount = useMutation({
+    mutationFn: (account_id: string) => updateConversation(conversationId!, { account_id }),
+    onSuccess: invalidate,
+  })
+
   const submit = useCallback(() => {
     const value = text.trim()
     if (!conversationId || !value || send.isPending) return
@@ -38,5 +43,5 @@ export function useChatComposer(conversationId: string | null) {
     })
   }, [conversationId, text, send])
 
-  return { text, setText, submit, send, stop, setModel }
+  return { text, setText, submit, send, stop, setModel, setAccount }
 }
