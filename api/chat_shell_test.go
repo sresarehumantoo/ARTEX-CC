@@ -25,6 +25,9 @@ import (
 // TestMain keeps the shell gate from reading the ssh config of the account
 // and host running the tests.
 func TestMain(m *testing.M) {
+	if os.Getenv("ARTEX_FAKE_CLAUDE_LOGIN") != "" {
+		os.Exit(fakeClaudeLogin(os.Args[1:]))
+	}
 	home, err := os.MkdirTemp("", "artex-api-home")
 	if err != nil {
 		panic(err)
