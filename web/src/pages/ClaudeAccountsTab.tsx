@@ -197,13 +197,13 @@ export default function ClaudeAccountsTab() {
           <div className="space-y-1.5">
             <Label>In Docker</Label>
             <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-              docker compose exec -it artex artex-cc claude-account add "Work" --data /app/data
+              docker compose run --rm --service-ports claude-login "Work"
             </pre>
           </div>
           <p className="text-xs text-muted-foreground">
             Add <code className="font-mono">--console</code> for an Anthropic Console account,{' '}
             <code className="font-mono">--sso</code> for SSO, or <code className="font-mono">--email you@example.com</code>{' '}
-            to fill in the login page. Under Podman, use <code className="font-mono">podman compose exec</code>.
+            to fill in the login page. In Docker, open the address it prints in a browser on the Docker host. Under Podman, use <code className="font-mono">podman compose run</code>.
           </p>
           <Button variant="outline" size="sm" disabled={isFetching} onClick={() => refetch()}>
             <RefreshCw className={isFetching ? 'animate-spin' : undefined} />

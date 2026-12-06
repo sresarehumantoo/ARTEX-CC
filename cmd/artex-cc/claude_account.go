@@ -119,12 +119,17 @@ func claudeAccountAdd(args []string, getenv func(string) string, stdin io.Reader
 	console := fs.Bool("console", false, "sign in to an Anthropic Console account (API usage billing) instead of a Claude subscription")
 	sso := fs.Bool("sso", false, "sign in with SSO")
 	apiKey := fs.Bool("api-key", false, "store a Console API key instead of signing in, read from stdin or prompted for")
+	relay := fs.Bool("callback-relay", false, "relay the browser's localhost callback from this machine's other addresses to claude, for a container that publishes the login ports")
 	pos, code, ok := parseInterspersed(fs, args, stderr)
 	if !ok {
 		return code
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: artex-cc claude-account add LABEL [--email X] [--console] [--sso] [--api-key] [--data DIR]")
+		fmt.Fprintln(stderr, "usage: artex-cc claude-account add LABEL [--email X] [--console] [--sso] [--callback-relay] [--api-key] [--data DIR]")
+		return 2
+	}
+	if *apiKey && *relay {
+		fmt.Fprintln(stderr, "--api-key does not sign in, so it takes no --callback-relay")
 		return 2
 	}
 	if *apiKey && (*email != "" || *console || *sso) {
@@ -161,6 +166,17 @@ func claudeAccountAdd(args []string, getenv func(string) string, stdin io.Reader
 		accounts.Remove(acct.ID) //nolint:errcheck
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if *relay {
+		r, err := newLoginCallbackRelay()
+		if err != nil {
+			accounts.Remove(acct.ID) //nolint:errcheck
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		defer r.close()
+		env = append(env, "BROWSER="+r.browser)
+		go r.watch(stderr)
 	}
 	fmt.Fprintf(stderr, "Signing in to claude for account %s. The login is kept in %s.\n\n", acct.ID, accounts.Dir(acct.ID))
 	cmd := exec.Command(bin, loginArgs...) //nolint:gosec // bin is the operator's --claude-bin setting

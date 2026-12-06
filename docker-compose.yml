@@ -98,6 +98,25 @@ services:
       - ${HOME}/.claude:/root/.claude
     restart: unless-stopped
 
+  # Adds a Claude account whose browser sign-in returns to claude by itself:
+  #   docker compose run --rm --service-ports claude-login "Work Max"
+  # claude's login callback listens on 127.0.0.1 on a port the kernel picks,
+  # so this container narrows the kernel's port range to the published ports
+  # and --callback-relay forwards the one claude picks from the container's
+  # address to it. The ports are published only while the login runs.
+  claude-login:
+    image: artex-cc:local
+    profiles: ["login"]
+    entrypoint: ["artex-cc", "claude-account", "add", "--data", "/app/data", "--callback-relay"]
+    environment:
+      ARTEX_CREDENTIAL_KEY: ${ARTEX_CREDENTIAL_KEY:-}
+    sysctls:
+      net.ipv4.ip_local_port_range: "54545 54554"
+    ports:
+      - "127.0.0.1:54545-54554:54545-54554"
+    volumes:
+      - data:/app/data
+
 volumes:
   pgdata:
   data:
