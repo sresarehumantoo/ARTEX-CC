@@ -1,0 +1,64 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+)
+
+const (
+	ClaudeLoginLocal       = "local"
+	ClaudeLoginSidecar     = "sidecar"
+	ClaudeLoginUnavailable = "unavailable"
+
+	// ClaudeLoginInContainer: serve runs in a container without the
+	// claude-login service, so no browser can reach claude's callback.
+	ClaudeLoginInContainer = "container"
+	// ClaudeLoginUnsupported: the platform cannot run the BROWSER script.
+	ClaudeLoginUnsupported = "unsupported"
+)
+
+var errClaudeLoginUnavailable = errors.New("signing in from the web UI is not available on this server; use artex-cc claude-account add")
+
+type claudeLoginInfo struct {
+	Mode   string            `json:"mode"`
+	Reason string            `json:"reason,omitempty"`
+	Error  string            `json:"error,omitempty"`
+	Login  ClaudeLoginStatus `json:"login"`
+}
+
+func (a *API) handleClaudeLoginStatus(w http.ResponseWriter, r *http.Request) {
+	if a.logins == nil {
+		writeJSON(w, http.StatusOK, claudeLoginInfo{Mode: ClaudeLoginUnavailable, Reason: a.loginUnavailable})
+		return
+	}
+	info := claudeLoginInfo{Mode: a.loginMode}
+	st, err := a.logins.Status(r.Context())
+	if err != nil {
+		info.Error = err.Error()
+	}
+	info.Login = st
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (a *API) handleStartClaudeLogin(w http.ResponseWriter, r *http.Request) {
+	if a.logins == nil {
+		writeError(w, http.StatusServiceUnavailable, errClaudeLoginUnavailable.Error())
+		return
+	}
+	var req ClaudeLoginRequest
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	st, err := a.logins.Start(r.Context(), req)
+	writeClaudeLogin(w, http.StatusCreated, st, err)
+}
+
+func (a *API) handleCancelClaudeLogin(w http.ResponseWriter, r *http.Request) {
+	if a.logins == nil {
+		writeError(w, http.StatusServiceUnavailable, errClaudeLoginUnavailable.Error())
+		return
+	}
+	st, err := a.logins.Cancel(r.Context(), r.PathValue("id"))
+	writeClaudeLogin(w, http.StatusOK, st, err)
+}

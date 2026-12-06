@@ -29,6 +29,10 @@ type API struct {
 	runner    ChatRunner
 	accounts  *ClaudeAccounts
 
+	logins           ClaudeLogins
+	loginMode        string
+	loginUnavailable string
+
 	toolList  []ToolInfo
 	gateTools map[string]bool
 
@@ -58,6 +62,18 @@ func WithDataDir(dir string) Option {
 // the data directory's accounts are used, with API keys unencrypted.
 func WithClaudeAccounts(s *ClaudeAccounts) Option {
 	return func(a *API) { a.accounts = s }
+}
+
+// WithClaudeLogins sets where web UI sign-ins run: ClaudeLoginLocal for a
+// runner in this process, ClaudeLoginSidecar for the claude-login service.
+func WithClaudeLogins(l ClaudeLogins, mode string) Option {
+	return func(a *API) { a.logins, a.loginMode = l, mode }
+}
+
+// WithClaudeLoginUnavailable says why the web UI cannot sign in, as one of
+// the ClaudeLoginUnavailable reasons.
+func WithClaudeLoginUnavailable(reason string) Option {
+	return func(a *API) { a.loginUnavailable = reason }
 }
 
 func WithRunner(r ChatRunner) Option {

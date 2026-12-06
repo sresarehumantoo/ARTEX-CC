@@ -395,7 +395,7 @@ func writeClaudeLogin(w http.ResponseWriter, ok int, st ClaudeLoginStatus, err e
 	status := http.StatusInternalServerError
 	var remote *claudeLoginRemoteError
 	switch {
-	case errors.As(err, &remote) && remote.status < 500:
+	case errors.As(err, &remote) && remote.status < 500 && remote.status != http.StatusUnauthorized && remote.status != http.StatusForbidden:
 		status = remote.status
 	case errors.As(err, &remote):
 		status = http.StatusBadGateway
