@@ -82,6 +82,9 @@ services:
       # In scope mode, keep in-scope names on their first resolved addresses
       # (on, default); off follows every new address, for churning CDNs.
       ARTEX_EXEC_EGRESS_PIN: ${ARTEX_EXEC_EGRESS_PIN:-}
+      # Where web UI Claude sign-ins run: the claude-login service, started
+      # with COMPOSE_PROFILES=login.
+      ARTEX_CLAUDE_LOGIN_URL: ${ARTEX_CLAUDE_LOGIN_URL:-http://claude-login:9411}
     # For the iptables chain ARTEX_EXEC_EGRESS installs in the container's
     # own network namespace.
     cap_add:
@@ -98,24 +101,30 @@ services:
       - ${HOME}/.claude:/root/.claude
     restart: unless-stopped
 
-  # Adds a Claude account whose browser sign-in returns to claude by itself:
-  #   docker compose run --rm --service-ports claude-login "Work Max"
-  # claude's login callback listens on 127.0.0.1 on a port the kernel picks,
-  # so this container narrows the kernel's port range to the published ports
-  # and --callback-relay forwards the one claude picks from the container's
-  # address to it. The ports are published only while the login runs.
+  # Runs the Claude sign-ins of the web UI (Settings, Claude accounts) for the
+  # artex service, which reaches it on port 9411 of the compose network with
+  # the token in /app/data/claude-login-token. Turn it on with
+  # COMPOSE_PROFILES=login in .env. claude's login callback listens on
+  # 127.0.0.1 on a port the kernel picks, so this container narrows the
+  # kernel's port range to the published ports and relays the one claude
+  # picks from its own address to it, copying bytes without reading them.
+  # Its own outgoing connections share those ten ports, so it runs nothing
+  # else and one sign-in at a time.
   claude-login:
     image: artex-cc:local
+    # Built by the artex service; never pulled.
+    pull_policy: never
     profiles: ["login"]
-    entrypoint: ["artex-cc", "claude-account", "add", "--data", "/app/data", "--callback-relay"]
+    entrypoint: ["/sbin/tini", "-s", "--", "artex-cc", "claude-login-server", "--data", "/app/data", "--listen", ":9411"]
     environment:
-      ARTEX_CREDENTIAL_KEY: ${ARTEX_CREDENTIAL_KEY:-}
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
     sysctls:
       net.ipv4.ip_local_port_range: "54545 54554"
     ports:
       - "127.0.0.1:54545-54554:54545-54554"
     volumes:
       - data:/app/data
+    restart: unless-stopped
 
 volumes:
   pgdata:
