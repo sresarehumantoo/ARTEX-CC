@@ -46,18 +46,99 @@ var pythonSafeEnv = []string{
 	"PYTHONNOUSERSITE=1",
 }
 
+// ExecConfigDir holds the empty .curlrc, wgetrc, gitconfig and pip.conf
+// that executors' curl, wget, git and pip read instead of the per-user ones
+// in HOME, which is in the workspace. It is root-owned: serve creates it at
+// start when it runs as root.
+const ExecConfigDir = "/usr/local/lib/artex-exec-config"
+
+var execConfigDir = ExecConfigDir
+
+// execConfigFiles are the empty files PrepareExecConfigDir creates.
+var execConfigFiles = []string{".curlrc", "wgetrc", "gitconfig", "pip.conf"}
+
+// userConfigEnv is added to every executor command unconditionally, so npm
+// reads no ~/.npmrc from HOME, where an archive can unpack one or the agent
+// can write one: a registry there would otherwise apply without appearing
+// on the command line the gate reads. Like pythonSafeEnv these are defaults
+// a command can undo, not a boundary.
+var userConfigEnv = []string{
+	"NPM_CONFIG_USERCONFIG=/dev/null",
+}
+
+// rcFileEnv points git, pip, curl and wget at the empty files in
+// execConfigDir instead of the per-user ones in HOME, for those that exist.
+// An existing file leaves the system gitconfig and pip.conf in effect and
+// makes git config --global fail with permission denied; without it git
+// and pip get /dev/null, which for pip skips the system pip.conf too. curl
+// falls back to $XDG_CONFIG_HOME and $HOME when $CURL_HOME has no .curlrc,
+// and wget refuses to run when WGETRC names a missing file or anything but
+// a regular one, such as /dev/null, so those two are set only when their
+// file is there.
+func rcFileEnv() []string {
+	file := func(name, fallback string) string {
+		if path := filepath.Join(execConfigDir, name); isRegularFile(path) {
+			return path
+		}
+		return fallback
+	}
+	env := []string{
+		"GIT_CONFIG_GLOBAL=" + file("gitconfig", "/dev/null"),
+		"PIP_CONFIG_FILE=" + file("pip.conf", "/dev/null"),
+	}
+	if file(".curlrc", "") != "" {
+		env = append(env, "CURL_HOME="+execConfigDir)
+	}
+	if wgetrc := file("wgetrc", ""); wgetrc != "" {
+		env = append(env, "WGETRC="+wgetrc)
+	}
+	return env
+}
+
+func isRegularFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// PrepareExecConfigDir creates dir, normally ExecConfigDir, with the empty
+// execConfigFiles, which every user can read and only the caller can write.
+func PrepareExecConfigDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Chmod(".", 0o755); err != nil {
+		return err
+	}
+	for _, name := range execConfigFiles {
+		if err := root.WriteFile(name, nil, 0o644); err != nil {
+			return err
+		}
+		if err := root.Chmod(name, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ExecEnv is the environment an executor's command runs with, but for
-// HOME: the allowlisted variables of environ, then extra and the Python
-// hardening variables.
+// HOME: the allowlisted variables of environ, then extra and the Python,
+// user config and rc file hardening variables.
 func ExecEnv(environ, extra []string) []string {
-	out := make([]string, 0, len(environ)+len(extra)+len(pythonSafeEnv))
+	out := make([]string, 0, len(environ)+len(extra)+len(pythonSafeEnv)+len(userConfigEnv)+4)
 	for _, kv := range environ {
 		if name, _, ok := strings.Cut(kv, "="); ok && execEnvNames[name] {
 			out = append(out, kv)
 		}
 	}
 	out = append(out, extra...)
-	return append(out, pythonSafeEnv...)
+	out = append(out, pythonSafeEnv...)
+	out = append(out, userConfigEnv...)
+	return append(out, rcFileEnv()...)
 }
 
 // UnprivilegedEnv drops NMAP_PRIVILEGED from env, for commands run with

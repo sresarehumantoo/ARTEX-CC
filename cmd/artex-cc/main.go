@@ -624,6 +624,11 @@ func cmdServe(args []string) {
 	reg := tools.NewRegistry()
 	tools.RegisterAll(reg, s, engCfg.TaskID, engCfg.ExplorationID)
 
+	if os.Geteuid() == 0 {
+		if err := tools.PrepareExecConfigDir(tools.ExecConfigDir); err != nil {
+			slog.Warn("executors' curl and wget will read rc files from the workspace", "path", tools.ExecConfigDir, "err", err)
+		}
+	}
 	evStore := evidence.NewStore(*dataDir)
 	if execCfg.Drop {
 		if err := tools.ClaimExecUID(execCfg.UID); err != nil {

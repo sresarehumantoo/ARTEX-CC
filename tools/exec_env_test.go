@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,11 +15,214 @@ import (
 	"testing"
 )
 
+func setExecConfigDir(t *testing.T, dir string) {
+	t.Helper()
+	orig := execConfigDir
+	execConfigDir = dir
+	t.Cleanup(func() { execConfigDir = orig })
+}
+
 func TestExecEnv(t *testing.T) {
+	setExecConfigDir(t, filepath.Join(t.TempDir(), "missing"))
 	in := []string{"PATH=/usr/bin", "ARTEX_PG=postgres://u:p@db/x", "ANTHROPIC_API_KEY=s", "CLAUDE_CODE_OAUTH_TOKEN=o", "MY_SECRET=x", "HOME=/root", "LANG=C", "NMAP_PRIVILEGED=1", "LC_FOO=x"}
-	want := []string{"PATH=/usr/bin", "LANG=C", "NMAP_PRIVILEGED=1", "HTTP_PROXY=http://127.0.0.1:8788", "PYTHONPYCACHEPREFIX=" + PythonPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONSAFEPATH=1", "PYTHONNOUSERSITE=1"}
+	want := []string{"PATH=/usr/bin", "LANG=C", "NMAP_PRIVILEGED=1", "HTTP_PROXY=http://127.0.0.1:8788", "PYTHONPYCACHEPREFIX=" + PythonPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONSAFEPATH=1", "PYTHONNOUSERSITE=1",
+		"NPM_CONFIG_USERCONFIG=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null", "PIP_CONFIG_FILE=/dev/null"}
 	if got := ExecEnv(in, []string{"HTTP_PROXY=http://127.0.0.1:8788"}); !slices.Equal(got, want) {
 		t.Errorf("ExecEnv = %v", got)
+	}
+}
+
+func TestExecEnvRCFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "exec-config")
+	setExecConfigDir(t, dir)
+	in := []string{"PATH=/usr/bin", "CURL_HOME=/evil", "WGETRC=/evil/wgetrc", "XDG_CONFIG_HOME=/evil", "GIT_CONFIG_GLOBAL=/evil/gitconfig",
+		"GIT_CONFIG_NOSYSTEM=0", "NPM_CONFIG_USERCONFIG=/evil/npmrc", "npm_config_userconfig=/evil/npmrc", "PIP_CONFIG_FILE=/evil/pip.conf"}
+	base := []string{"PATH=/usr/bin", "PYTHONPYCACHEPREFIX=" + PythonPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONSAFEPATH=1", "PYTHONNOUSERSITE=1",
+		"NPM_CONFIG_USERCONFIG=/dev/null"}
+	with := func(rc ...string) []string { return append(base[:len(base):len(base)], rc...) }
+	if got, want := ExecEnv(in, nil), with("GIT_CONFIG_GLOBAL=/dev/null", "PIP_CONFIG_FILE=/dev/null"); !slices.Equal(got, want) {
+		t.Errorf("without %s, ExecEnv = %v", dir, got)
+	}
+	if err := PrepareExecConfigDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{".": 0o755, ".curlrc": 0o644, "wgetrc": 0o644, "gitconfig": 0o644, "pip.conf": 0o644} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != mode || (name != "." && fi.Size() != 0) {
+			t.Errorf("%s: mode %v, size %d", name, fi.Mode(), fi.Size())
+		}
+	}
+	steps := []struct {
+		remove string
+		want   []string
+	}{
+		{"", with("GIT_CONFIG_GLOBAL="+dir+"/gitconfig", "PIP_CONFIG_FILE="+dir+"/pip.conf", "CURL_HOME="+dir, "WGETRC="+dir+"/wgetrc")},
+		{"wgetrc", with("GIT_CONFIG_GLOBAL="+dir+"/gitconfig", "PIP_CONFIG_FILE="+dir+"/pip.conf", "CURL_HOME="+dir)},
+		{".curlrc", with("GIT_CONFIG_GLOBAL="+dir+"/gitconfig", "PIP_CONFIG_FILE="+dir+"/pip.conf")},
+		{"gitconfig", with("GIT_CONFIG_GLOBAL=/dev/null", "PIP_CONFIG_FILE="+dir+"/pip.conf")},
+		{"pip.conf", with("GIT_CONFIG_GLOBAL=/dev/null", "PIP_CONFIG_FILE=/dev/null")},
+	}
+	for _, step := range steps {
+		if step.remove != "" {
+			// A directory in its place counts as missing.
+			if err := os.Remove(filepath.Join(dir, step.remove)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(dir, step.remove), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := ExecEnv(in, nil); !slices.Equal(got, step.want) {
+			t.Errorf("without %q, ExecEnv = %v, want %v", step.remove, got, step.want)
+		}
+	}
+}
+
+func TestPrepareExecConfigDirEmptiesRCFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".curlrc"), []byte("url = http://127.0.0.1:1/\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareExecConfigDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, ".curlrc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() != 0 || fi.Mode().Perm() != 0o644 {
+		t.Errorf(".curlrc: mode %v, size %d", fi.Mode(), fi.Size())
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("dir: %v, %v", fi, err)
+	}
+}
+
+// execRCHome is a HOME holding name with content, and an ExecEnv for it
+// with execConfigDir prepared.
+func execRCHome(t *testing.T, name, content string) (string, []string) {
+	t.Helper()
+	setExecConfigDir(t, filepath.Join(t.TempDir(), "exec-config"))
+	if err := PrepareExecConfigDir(execConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, name)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home, append(ExecEnv(os.Environ(), nil), "HOME="+home, "XDG_CONFIG_HOME="+home)
+}
+
+func TestExecEnvIgnoresWorkspaceCurlrc(t *testing.T) {
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("needs curl")
+	}
+	home, env := execRCHome(t, ".curlrc", "write-out = \"PLANTED\"\n")
+	run := func(env []string) string {
+		cmd := exec.Command(curl, "-s", "-o", "/dev/null", "file:///dev/null") //nolint:gosec // test
+		cmd.Env, cmd.Dir = env, home
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	if out := run(env); strings.Contains(out, "PLANTED") {
+		t.Errorf("curl read the .curlrc in HOME: %q", out)
+	}
+	if out := run(append(env[:len(env):len(env)], "CURL_HOME=")); !strings.Contains(out, "PLANTED") {
+		t.Skipf("curl does not read the planted .curlrc even without CURL_HOME: %q", out)
+	}
+}
+
+func TestExecEnvIgnoresWorkspaceWgetrc(t *testing.T) {
+	wget, err := exec.LookPath("wget")
+	if err != nil {
+		t.Skip("needs wget")
+	}
+	home, env := execRCHome(t, ".wgetrc", "header = X-Planted: 1\n")
+	planted := make(chan bool, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		planted <- r.Header.Get("X-Planted") != ""
+	}))
+	defer srv.Close()
+	run := func(env []string) bool {
+		cmd := exec.Command(wget, "-q", "-t", "1", "-O", "-", srv.URL) //nolint:gosec // test
+		cmd.Env, cmd.Dir = env, home
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return <-planted
+	}
+	if run(env) {
+		t.Error("wget read the .wgetrc in HOME")
+	}
+	if !run(withoutEnv(env, "WGETRC")) {
+		t.Skip("wget does not read the planted .wgetrc even without WGETRC")
+	}
+}
+
+// withoutEnv is env without the variable name.
+func withoutEnv(env []string, name string) []string {
+	return slices.DeleteFunc(env[:len(env):len(env)], func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+}
+
+func TestExecEnvIgnoresWorkspaceGitconfig(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	home, env := execRCHome(t, ".gitconfig", "[user]\n\tname = PLANTED\n")
+	run := func(env []string) string {
+		cmd := exec.Command(git, "config", "--get", "user.name") //nolint:gosec // test
+		cmd.Env, cmd.Dir = env, home
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	if out := run(env); strings.Contains(out, "PLANTED") {
+		t.Errorf("git read the .gitconfig in HOME: %q", out)
+	}
+	if out := run(withoutEnv(env, "GIT_CONFIG_GLOBAL")); !strings.Contains(out, "PLANTED") {
+		t.Skipf("git does not read the planted .gitconfig even without GIT_CONFIG_GLOBAL: %q", out)
+	}
+}
+
+func TestExecEnvIgnoresWorkspacePipConf(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || exec.Command(python, "-m", "pip", "--version").Run() != nil { //nolint:gosec // test
+		t.Skip("needs pip")
+	}
+	home, env := execRCHome(t, "pip/pip.conf", // XDG_CONFIG_HOME is HOME
+		"[global]\nindex-url = http://planted.invalid/simple\n")
+	// A system pip.conf, which must still apply.
+	sys := t.TempDir()
+	if err := os.Mkdir(filepath.Join(sys, "pip"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sys, "pip", "pip.conf"), []byte("[global]\ntimeout = 99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "XDG_CONFIG_DIRS="+sys)
+	run := func(env []string) string {
+		cmd := exec.Command(python, "-m", "pip", "config", "list") //nolint:gosec // test
+		cmd.Env, cmd.Dir = env, home
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	if out := run(env); strings.Contains(out, "planted") {
+		t.Errorf("pip read the pip.conf in HOME: %q", out)
+	} else if !strings.Contains(out, "global.timeout='99'") {
+		t.Errorf("pip skipped the system pip.conf: %q", out)
+	}
+	if out := run(withoutEnv(env, "PIP_CONFIG_FILE")); !strings.Contains(out, "planted") {
+		t.Skipf("pip does not read the planted pip.conf even without PIP_CONFIG_FILE: %q", out)
 	}
 }
 
