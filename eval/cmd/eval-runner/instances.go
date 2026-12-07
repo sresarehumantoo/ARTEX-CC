@@ -124,11 +124,12 @@ func buildPrompt(sc Scenario, instance, instances int, askOwner bool) string {
 }
 
 // serveEnv is the environment for the servers the runner starts, directly
-// or through claude's stdio config. Their anonymous modes (stdio, and HTTP
+// or through claude's stdio config. Runs are unattended, so ARTEX_AUTONOMOUS
+// is on. Their anonymous modes (stdio, and HTTP
 // with --identity=false) cannot satisfy ARTEX_REQUIRE_IDENTITY, so an
 // inherited value is cleared there; with identities it passes through.
 func serveEnv(rc runConfig) []string {
-	env := os.Environ()
+	env := append(os.Environ(), "ARTEX_AUTONOMOUS=1")
 	if rc.lease != "" {
 		env = append(env, "ARTEX_INTENT_LEASE="+rc.lease)
 	}

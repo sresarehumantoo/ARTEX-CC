@@ -611,6 +611,15 @@ func cmdServe(args []string) {
 	if !wrapupAuto {
 		slog.Info("automatic wrap-up is off; manual wrap-up requests still apply")
 	}
+	autonomous, err := boolEnv("ARTEX_AUTONOMOUS", os.Getenv("ARTEX_AUTONOMOUS"), false)
+	if err != nil {
+		slog.Error("invalid autonomous setting", "err", err)
+		os.Exit(1)
+	}
+	tools.Autonomous = autonomous
+	if autonomous {
+		slog.Info("graph_overview tells agents to work autonomously")
+	}
 	wrapupDefaults, err := api.ParseWrapupEnv(os.Getenv)
 	if err != nil {
 		slog.Error("invalid wrap-up setting", "err", err)

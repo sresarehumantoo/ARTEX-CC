@@ -39,6 +39,19 @@ func TestServeEnvRequireIdentity(t *testing.T) {
 	}
 }
 
+func TestServeEnvAutonomous(t *testing.T) {
+	t.Setenv("ARTEX_AUTONOMOUS", "0")
+	v := "unset"
+	for _, kv := range serveEnv(runConfig{transport: "stdio"}) {
+		if s, ok := strings.CutPrefix(kv, "ARTEX_AUTONOMOUS="); ok {
+			v = s
+		}
+	}
+	if v != "1" {
+		t.Fatalf("ARTEX_AUTONOMOUS = %q, want 1", v)
+	}
+}
+
 func TestParseKillAfter(t *testing.T) {
 	k, err := parseKillAfter("2:3m", 3)
 	if err != nil || k.Instance != 2 || k.After != 3*time.Minute {

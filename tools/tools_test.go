@@ -417,6 +417,22 @@ func TestGraphOverviewToolCallsMock(t *testing.T) {
 	if !strings.Contains(result.Content, `"data_note":"`+overviewDataNote+`"`) {
 		t.Fatalf("expected content to carry the data note, got: %s", result.Content)
 	}
+	if strings.Contains(result.Content, `"operating_mode"`) {
+		t.Fatalf("expected no operating mode without Autonomous, got: %s", result.Content)
+	}
+}
+
+// Not parallel: it sets the package-level Autonomous.
+func TestGraphOverviewOperatingModeAutonomous(t *testing.T) {
+	Autonomous = true
+	t.Cleanup(func() { Autonomous = false })
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
 	if !strings.HasPrefix(result.Content, `{"operating_mode":"`+overviewOperatingMode+`"`) {
 		t.Fatalf("expected content to lead with the operating mode, got: %s", result.Content)
 	}
