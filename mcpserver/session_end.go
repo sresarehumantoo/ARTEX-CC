@@ -53,12 +53,17 @@ func (s *Server) ReleaseOnSessionEnd(next http.Handler) http.Handler {
 		names := sess.identityNames()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		if rec.status == http.StatusOK && s.sessions.Get(id) == nil {
+		// A 200 means the transport ended the session; a session ID manager
+		// that refuses the DELETE answers 405. Deciding on the status alone,
+		// not on the session having left the shadow map, closes a race where
+		// a GET re-registers the id between the end and this check.
+		if rec.status == http.StatusOK {
 			s.sessions.markEnded(id)
 			s.releaseEndedSession(id, names)
 		}
 	})
 }
+
 
 type statusRecorder struct {
 	http.ResponseWriter
