@@ -796,6 +796,15 @@ func cmdServe(args []string) {
 		runner.SetIdentitySigner(webIdentity)
 		runner.SetClaimReleaser(s.ReleaseHolderClaims)
 		runner.SetUserConfig(envEnabled("ARTEX_CHAT_USER_CONFIG"))
+		chatTools, err := api.ParseChatAllowedTools(os.Getenv("ARTEX_CHAT_ALLOWED_TOOLS"))
+		if err != nil {
+			slog.Error("invalid chat allowed tools", "err", err)
+			os.Exit(1)
+		}
+		if len(chatTools) > 0 {
+			slog.Info("chat agents may also use", "tools", chatTools)
+		}
+		runner.SetAllowedTools(chatTools)
 		approvalTimeout, err := durationEnv("ARTEX_APPROVAL_TIMEOUT", api.DefaultApprovalTimeout)
 		if err != nil {
 			slog.Error("invalid approval timeout", "err", err)

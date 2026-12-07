@@ -66,6 +66,7 @@ type Runner struct {
 
 	shell      ShellConfig
 	userConfig bool
+	extraTools []string
 	shellExe   string
 	proxy      RunnerProxy
 	execMu     sync.Mutex
@@ -497,6 +498,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--allowedTools", "mcp__artex__*",
 	}
 	args = append(args, r.shellArgs()...)
+	args = append(args, r.extraTools...)
 	args = append(args, r.configArgs()...)
 	if model != "" {
 		args = append(args, "--model", model)

@@ -169,6 +169,18 @@ Each conversation's `claude` loads no settings but the runner's own: it starts w
 
 Deny rules are not an OS boundary, and Claude Code checks `Bash` against them only on a best-effort basis. So the shell gets one of its own.
 
+### Extra tools
+
+A conversation's `claude` runs non-interactively, so it can use only the tools it starts with permission for: the ARTEX tools, and `Bash` when the [chat shell](#chat-shell) is on. Any other tool, such as `WebSearch`, is refused, and an Intercept `allow` rule does not change that, since it only means ARTEX does not block the call. To give chat more tools, list them in `ARTEX_CHAT_ALLOWED_TOOLS`, comma-separated, as tool names or Claude Code permission rules:
+
+```sh
+ARTEX_CHAT_ALLOWED_TOOLS=WebSearch,WebFetch(domain:docs.example.com)
+```
+
+The setting applies to conversations started after `serve` restarts. `Bash` is refused, since `ARTEX_CHAT_SHELL` decides it and a `Bash` granted here would run as the server's user, outside the executor sandbox; so are `mcp__` tools, since a conversation loads only the ARTEX MCP server. Each call still goes through the `PreToolUse` hook below, so Intercept rules apply to it.
+
+`WebSearch` runs on Anthropic's side: it reaches no target and is not recorded. `WebFetch` runs in the agent's own `claude` process, not as an executor, so neither the scope gate nor `ARTEX_EXEC_EGRESS` covers it: it can fetch hosts outside scope. With `ARTEX_AGENT_PROXY` on (the default with `--proxy`) the recording proxy records each fetch and refuses the database, metadata and link-local addresses, but enforces no scope. Limit it with a domain rule as above, or add an Intercept `ask` rule on `WebFetch`. Fetched pages, like search results, can carry prompt injection.
+
 ### Intercept rules
 
 Every tool call a chat agent makes, ARTEX tools included, goes through a `PreToolUse` hook that asks the server first. A `Bash` call, and the command of a `capture_command_output` call, must pass the [chat shell](#chat-shell) checks, and an ARTEX tool the catalog does not mark read-only waits for the session's first usage reading like a `Bash` call (see [hold at start](/docs/hands-free/#web-ui-runner)); then the rules on the **Intercept** page apply. A rule matches by `tool_name` (an exact tool name or a glob such as `mcp__artex__*`), by `input` (text a shell command, or any other tool's JSON input or a string in it, contains), or by `risk` (shell commands at that risk level or above: `low`, `medium` or `high`). `input` and `risk` rules read a `capture_command_output` command the way they read a `Bash` one, but a `tool_name` rule for `Bash` does not cover it, since its tool name is `mcp__artex__capture_command_output`. Of the enabled rules that match, the strictest wins: `deny` over `ask` over `allow`. A call no rule matches is allowed.
