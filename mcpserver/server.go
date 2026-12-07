@@ -186,7 +186,9 @@ func (s *Server) addTool(t tools.Tool) {
 		if s.callHook != nil {
 			defer s.callHook(tools.IdentityName(ctx))()
 		}
-		return handle(ctx, req)
+		res, err := handle(ctx, req)
+		s.releaseIfSessionEnded(ctx)
+		return res, err
 	})
 }
 

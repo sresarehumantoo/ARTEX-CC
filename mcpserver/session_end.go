@@ -64,6 +64,23 @@ func (s *Server) ReleaseOnSessionEnd(next http.Handler) http.Handler {
 	})
 }
 
+// releaseIfSessionEnded releases the claims of a tool call whose session
+// ended while it was in flight. Such a call passed the ended-session check in
+// ReleaseOnSessionEnd before the DELETE completed, so its claim can be taken
+// after releaseEndedSession already ran and would then be held until its
+// lease lapses. markEnded runs before that release, so a call that finds its
+// session ended was either caught by it or releases its own claim here.
+func (s *Server) releaseIfSessionEnded(ctx context.Context) {
+	id := callerSessionID(ctx)
+	if id == "" || !s.sessions.hasEnded(id) {
+		return
+	}
+	var names []string
+	if name := tools.IdentityName(ctx); name != "" {
+		names = []string{name}
+	}
+	s.releaseEndedSession(id, names)
+}
 
 type statusRecorder struct {
 	http.ResponseWriter
