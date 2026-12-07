@@ -351,6 +351,46 @@ func TestAnthropicBodiesOptIn(t *testing.T) {
 	assertNotOnDisk(t, []string{"PROMPT-MARKER", "COMPLETION-MARKER"}, tr.dir, filepath.Join(data, "audit"))
 }
 
+// OAuth token endpoint bodies carry the refresh token, access token and
+// authorization code, so they are never written even with bodies on.
+func TestAnthropicOAuthBodiesMasked(t *testing.T) {
+	const (
+		refreshToken = "oauth-refresh-DONOTLEAK"
+		accessToken  = "oauth-access-DONOTLEAK"
+		authCode     = "oauth-code-DONOTLEAK"
+	)
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"` + accessToken + `","refresh_token":"` + refreshToken + `","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(api.Close)
+	apiURL, _ := url.Parse(api.URL)
+	tr, data, log := anthropicSetup(t, apiURL.Host, true)
+
+	body := fmt.Sprintf(`{"grant_type":"authorization_code","code":%q,"refresh_token":%q}`, authCode, refreshToken)
+	req, _ := http.NewRequest(http.MethodPost, api.URL+"/v1/oauth/token", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := proxyClient(t, tr).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	closeAudit(t, tr, log)
+
+	line := storeLines(t, data)[0]
+	if _, ok := line["request_body"]; ok {
+		t.Errorf("OAuth request body stored: %v", line["request_body"])
+	}
+	if _, ok := line["response_body"]; ok {
+		t.Errorf("OAuth response body stored: %v", line["response_body"])
+	}
+	attrs, _ := line["attrs"].(map[string]any)
+	if attrs["http.request.method"] != "POST" || !strings.HasSuffix(fmt.Sprint(attrs["url.template"]), "/oauth/token") {
+		t.Errorf("metadata missing from OAuth record: %v", attrs)
+	}
+	assertNotOnDisk(t, []string{refreshToken, accessToken, authCode}, tr.dir, data)
+}
+
 // A streamed response reaches the client event by event, and its token counts
 // and time to first token come from the events.
 func TestAnthropicSSE(t *testing.T) {

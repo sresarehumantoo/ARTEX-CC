@@ -546,6 +546,13 @@ type storedAnthropic struct {
 	ResponseBody    string         `json:"response_body,omitempty"`
 }
 
+// oauthTokenEndpoint reports whether u is an Anthropic OAuth token endpoint,
+// whose request and response bodies carry the authorization code, access token
+// and refresh token. Those bodies are never written, even with bodies on.
+func oauthTokenEndpoint(u *url.URL) bool {
+	return u != nil && strings.HasSuffix(u.Path, "/oauth/token")
+}
+
 // store appends x to the day's file. Credential headers are masked here, so
 // the credential never reaches disk; bodies only when configured.
 func (a *anthropicStream) store(id string, x anthropicExchange, ev audit.Event, now time.Time) error {
@@ -556,7 +563,7 @@ func (a *anthropicStream) store(id string, x anthropicExchange, ev audit.Event, 
 	if x.respHeader != nil {
 		rec.ResponseHeaders = maskHeaders(x.respHeader)
 	}
-	if a.bodies {
+	if a.bodies && !oauthTokenEndpoint(x.url) {
 		rec.RequestBody, rec.ResponseBody = string(x.reqBody), string(x.respBody)
 	}
 	line, err := json.Marshal(rec)
