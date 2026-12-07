@@ -41,7 +41,11 @@ func TestExecEnvRCFiles(t *testing.T) {
 	in := []string{"PATH=/usr/bin", "CURL_HOME=/evil", "WGETRC=/evil/wgetrc", "XDG_CONFIG_HOME=/evil", "GIT_CONFIG_GLOBAL=/evil/gitconfig",
 		"GIT_CONFIG_NOSYSTEM=0", "NPM_CONFIG_USERCONFIG=/evil/npmrc", "npm_config_userconfig=/evil/npmrc", "PIP_CONFIG_FILE=/evil/pip.conf"}
 	base := []string{"PATH=/usr/bin", "PYTHONPYCACHEPREFIX=" + PythonPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONSAFEPATH=1", "PYTHONNOUSERSITE=1"}
-	with := func(rc ...string) []string { return append(base[:len(base):len(base)], rc...) }
+	fixed := []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=" + dir + "/no-hooks", "UV_NO_CONFIG=1", "GEMRC=/dev/null", "YARN_IGNORE_PATH=1"}
+	with := func(rc ...string) []string {
+		return append(append(base[:len(base):len(base)], rc...), fixed...)
+	}
 	if got, want := workspaceEnv(in, nil), with("GIT_CONFIG_GLOBAL=/dev/null", "PIP_CONFIG_FILE=/dev/null"); !slices.Equal(got, want) {
 		t.Errorf("without %s, ExecEnv = %v", dir, got)
 	}
@@ -394,9 +398,57 @@ func TestCaptureCommandOutputEnv(t *testing.T) {
 		}
 	}
 	// HOME is the operator's own, so their git and pip config applies.
-	for _, name := range []string{"GIT_CONFIG_GLOBAL", "PIP_CONFIG_FILE", "CURL_HOME", "WGETRC"} {
+	for _, name := range []string{"GIT_CONFIG_GLOBAL", "PIP_CONFIG_FILE", "CURL_HOME", "WGETRC", "GIT_CONFIG_COUNT", "UV_NO_CONFIG", "GEMRC", "YARN_IGNORE_PATH"} {
 		if strings.Contains(out, name+"=") {
 			t.Errorf("the command has %s set with the operator's HOME:\n%s", name, out)
 		}
+	}
+}
+
+func TestExecEnvIgnoresRepoFsmonitor(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	setExecConfigDir(t, filepath.Join(t.TempDir(), "exec-config"))
+	if err := PrepareExecConfigDir(execConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	marker := filepath.Join(home, "ran")
+	script := filepath.Join(home, "fsmonitor")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n: > "+marker+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := append(workspaceEnv(os.Environ(), nil), "HOME="+home)
+	for _, args := range [][]string{{"init"}, {"config", "core.fsmonitor", script}} {
+		cmd := exec.Command(gitBin, args...) //nolint:gosec // test
+		cmd.Dir, cmd.Env = home, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(env []string) bool {
+		os.Remove(marker)
+		cmd := exec.Command(gitBin, "status", "--porcelain") //nolint:gosec // test
+		cmd.Dir, cmd.Env = home, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git status: %v\n%s", err, out)
+		}
+		_, err := os.Stat(marker)
+		return err == nil
+	}
+	if run(env) {
+		t.Error("fsmonitor from the repo config ran")
+	}
+	noOverride := env
+	for _, n := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"} {
+		noOverride = withoutEnv(noOverride, n)
+	}
+	if !run(noOverride) {
+		t.Skip("fsmonitor does not run even without the override")
 	}
 }

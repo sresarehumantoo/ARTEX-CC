@@ -66,6 +66,13 @@ var execConfigFiles = []string{".curlrc", "wgetrc", "gitconfig", "pip.conf"}
 // and wget refuses to run when WGETRC names a missing file or anything but
 // a regular one, such as /dev/null, so those two are set only when their
 // file is there.
+//
+// GIT_CONFIG_GLOBAL does not reach a repository's own .git/config, so the
+// GIT_CONFIG_* variables force core.fsmonitor off and core.hooksPath to a
+// nonexistent path under the root-owned execConfigDir, neutralizing a
+// planted repo's fsmonitor command and hooks. UV_NO_CONFIG, GEMRC and
+// YARN_IGNORE_PATH skip uv's and gem's per-user config and disable yarn 1's
+// yarn-path code execution. These are always set, since they name no file.
 func rcFileEnv() []string {
 	file := func(name, fallback string) string {
 		if path := filepath.Join(execConfigDir, name); isRegularFile(path) {
@@ -83,7 +90,14 @@ func rcFileEnv() []string {
 	if wgetrc := file("wgetrc", ""); wgetrc != "" {
 		env = append(env, "WGETRC="+wgetrc)
 	}
-	return env
+	return append(env,
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1="+filepath.Join(execConfigDir, "no-hooks"),
+		"UV_NO_CONFIG=1",
+		"GEMRC=/dev/null",
+		"YARN_IGNORE_PATH=1",
+	)
 }
 
 func isRegularFile(path string) bool {
@@ -117,12 +131,20 @@ func PrepareExecConfigDir(dir string) error {
 }
 
 // WorkspaceHomeEnv keeps curl, wget, git and pip off the per-user
-// config files in HOME, for commands whose HOME is a workspace the executor
-// can write to: the chat shell, and capture_command_output when it drops
-// to an executor uid. Commands that run with the operator's own HOME don't
-// get it, so the operator's ~/.gitconfig and pip.conf still apply. npm is
-// not covered: in the starting directory ~/.npmrc is also the project
-// .npmrc, which no environment variable makes npm skip.
+// config files in HOME, and git off a planted repo's fsmonitor command and
+// hooks, for commands whose HOME is a workspace the executor can write to:
+// the chat shell, and capture_command_output when it drops to an executor
+// uid. It also skips uv's and gem's per-user config and yarn 1's yarn-path.
+// Commands that run with the operator's own HOME don't get it, so the
+// operator's ~/.gitconfig and pip.conf still apply.
+//
+// Residuals no environment variable closes: npm reads ./.npmrc, which in
+// the starting directory is the workspace ~/.npmrc; ssh started by git over
+// ssh or ansible reads a planted ~/.ssh/config when ARTEX_EXEC_ACCOUNTS=1
+// puts the executor's home in the workspace; and git url.insteadOf and
+// yarn's rc registry cannot be cleared this way. ARTEX_EXEC_EGRESS=scope
+// blocks only direct connections, not HTTP egress recorded through the
+// proxy, so a redirected fetch still goes out.
 func WorkspaceHomeEnv() []string {
 	return rcFileEnv()
 }
