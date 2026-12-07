@@ -3546,6 +3546,10 @@
   "accounts": [],
   "encrypted": false
  },
+ "/api/claude/login": {
+  "mode": "local",
+  "login": {}
+ },
  "/api/intercept/rules": [
   {
    "id": "rfb5dea0530ab",

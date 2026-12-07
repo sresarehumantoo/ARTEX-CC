@@ -1,4 +1,4 @@
-import type { ChatHealth, ChatRateLimit, ConversationStatus } from '../../lib/chat-types'
+import type { ChatHealth, ChatModelFallback, ChatRateLimit, ConversationStatus } from '../../lib/chat-types'
 import { cn } from '../../lib/utils'
 import { Badge, type BadgeVariant } from '../ui/badge'
 import { Progress } from '../ui/progress'
@@ -57,6 +57,11 @@ interface Signal {
   minor?: boolean
 }
 
+export function fallbackSummary(fb: ChatModelFallback) {
+  const category = fb.category ? ` (${fb.category})` : ''
+  return `Safeguards moved this conversation from ${fb.original_model} to ${fb.fallback_model}${category}`
+}
+
 export function healthSignals(status: ConversationStatus | null, health?: ChatHealth, now = new Date()): Signal[] {
   const out: Signal[] = []
   const rl = liveRateLimit(health?.rate_limit, now)
@@ -76,11 +81,20 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
   if (health.refusal) {
     out.push({ label: `Refused: ${health.refusal}`, variant: 'high' })
   }
+  const fb = health.fallback
+  if (fb) {
+    const category = fb.category ? ` (${fb.category})` : ''
+    out.push({
+      label: `Fallback: ${fb.fallback_model.replace(/^claude-/, '')}${category}`,
+      variant: 'high',
+      title: [fallbackSummary(fb), fb.reason].filter(Boolean).join('\n\n'),
+    })
+  }
   if (health.terminal_reason && status !== 'limited') {
     const repeated = (health.error_results ?? 0) > 1 ? ` x${health.error_results}` : ''
     out.push({ label: `Stopped: ${health.terminal_reason}${repeated}`, variant: 'critical', title: health.api_error })
   }
-  if (health.model_mismatch && health.model) {
+  if (health.model_mismatch && health.model && health.model !== fb?.fallback_model) {
     out.push({ label: `Model: ${health.model}`, variant: 'medium', title: `Requested ${health.requested_model}`, minor: true })
   }
   return out

@@ -754,9 +754,11 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 			slog.Error("storing session id", "conversation", id, "err", err)
 		}
 	}
-	switch parsed.model {
-	case "":
-	case rc.model:
+	switch {
+	case parsed.model == "":
+	case parsed.initModel:
+		rc.model = ""
+	case parsed.model == rc.model:
 		parsed.model = ""
 	default:
 		rc.model = parsed.model
@@ -801,7 +803,7 @@ const stuckErrorResults = 3
 // health and, at the end of a turn, its status. It reports whether the rate
 // limit status changed and whether the conversation is now stuck.
 func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool) {
-	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.result == nil {
+	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.fallback == nil && p.result == nil {
 		return false, false
 	}
 	var status string
@@ -816,6 +818,14 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		if p.model != "" {
 			h.Model = p.model
 			h.ModelMismatch = modelMismatch(h.RequestedModel, p.model)
+			// init names the requested model even while a fallback is in
+			// effect, so only a message can show the session moved on.
+			if h.Fallback != nil && !p.initModel && p.model != h.Fallback.FallbackModel {
+				h.Fallback = nil
+			}
+		}
+		if p.fallback != nil {
+			h.Fallback = p.fallback
 		}
 		if rl := p.rateLimit; rl != nil {
 			rateLimitChanged = h.RateLimit == nil || h.RateLimit.Status != rl.Status || h.RateLimit.RateLimitType != rl.RateLimitType
@@ -949,6 +959,8 @@ func emitChatEvent(store *ChatStore, hub *Hub, id string, ev ChatEvent) {
 type parsedLine struct {
 	sessionID string
 	model     string
+	initModel bool
+	fallback  *ChatModelFallback
 	rateLimit *ChatRateLimit
 	retry     *ChatEvent
 	refusal   string
@@ -1013,11 +1025,26 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			}
 			if json.Unmarshal(line, &init) == nil {
 				out.model = rawString(init.Model)
+				out.initModel = true
 			}
 		case "api_retry":
 			out.retry = parseAPIRetry(line)
 			if out.retry != nil {
 				out.events = append(out.events, *out.retry)
+			}
+		case "model_refusal_fallback":
+			out.fallback = parseModelFallback(line)
+			if out.fallback != nil {
+				out.events = append(out.events, ChatEvent{Kind: ChatKindModelFallback, Text: out.fallback.Reason, Fallback: out.fallback})
+			}
+		case "informational":
+			var n struct {
+				Content json.RawMessage `json:"content"`
+			}
+			if json.Unmarshal(line, &n) == nil {
+				if text := rawString(n.Content); text != "" {
+					out.events = append(out.events, ChatEvent{Kind: ChatKindNotice, Text: text})
+				}
 			}
 		}
 	case "rate_limit_event":
@@ -1134,6 +1161,30 @@ func parseAPIRetry(line []byte) *ChatEvent {
 		APIError:       rawString(r.Error),
 		APIErrorStatus: rawInt(r.ErrorStatus),
 	}
+}
+
+func parseModelFallback(line []byte) *ChatModelFallback {
+	var f struct {
+		OriginalModel json.RawMessage `json:"original_model"`
+		FallbackModel json.RawMessage `json:"fallback_model"`
+		Scope         json.RawMessage `json:"scope"`
+		Category      json.RawMessage `json:"api_refusal_category"`
+		Content       json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(line, &f) != nil {
+		return nil
+	}
+	fb := &ChatModelFallback{
+		OriginalModel: rawString(f.OriginalModel),
+		FallbackModel: rawString(f.FallbackModel),
+		Category:      rawString(f.Category),
+		Scope:         rawString(f.Scope),
+		Reason:        rawString(f.Content),
+	}
+	if fb.FallbackModel == "" {
+		return nil
+	}
+	return fb
 }
 
 // rawString and rawInt read optional stream-json fields leniently, so a field

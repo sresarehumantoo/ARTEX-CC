@@ -345,3 +345,112 @@ func TestExitClearsRetries(t *testing.T) {
 		return c.Status == ChatStatusIdle && c.Health.APIRetries == 0 && c.Health.LastRetryError == ""
 	})
 }
+
+func TestModelFallbackHealthAndTranscript(t *testing.T) {
+	store := newTestChatStore(t)
+	r := NewRunner("claude", "", t.TempDir(), 1)
+	bindTestRunner(t, r, store, NewHub())
+	conv, _ := store.Create(CreateConversationRequest{})
+	rc := &runningConv{}
+	feed := func(lines ...string) {
+		t.Helper()
+		for _, l := range lines {
+			r.handleLine(conv.ID, rc, []byte(l))
+		}
+	}
+	health := func() *ChatHealth {
+		t.Helper()
+		c, err := store.Get(conv.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Health
+	}
+
+	feed(
+		`{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}`,
+		`{"type":"system","subtype":"informational","content":"Opus 5.5's safeguards stopped the response above · continuing once with that noted","level":"notice","session_id":"s"}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Your response above was stopped by a safety classifier."}]},"parent_tool_use_id":null,"session_id":"s","isSynthetic":true,"refusal_retry":true}`,
+		`{"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","scope":"session","original_model":"claude-opus-5-5","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber","content":"Opus 5.5's safeguards flagged this session. Opus 4.8 is answering instead.","session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"claude-opus-4-8","content":[{"type":"text","text":"ok"}]},"parent_tool_use_id":null,"session_id":"s"}`,
+		`{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","session_id":"s"}`,
+	)
+	want := ChatModelFallback{OriginalModel: "claude-opus-5-5", FallbackModel: "claude-opus-4-8", Category: "cyber", Scope: "session",
+		Reason: "Opus 5.5's safeguards flagged this session. Opus 4.8 is answering instead."}
+	h := health()
+	if h.Fallback == nil || *h.Fallback != want {
+		t.Fatalf("fallback after a clean result = %+v", h.Fallback)
+	}
+	if h.Model != "claude-opus-4-8" || h.ModelMismatch {
+		t.Errorf("with no requested model the mismatch flag stays off: %+v", h)
+	}
+
+	evs, _ := store.Events(conv.ID, 0)
+	var kinds []string
+	for _, ev := range evs {
+		kinds = append(kinds, ev.Kind)
+	}
+	if strings.Join(kinds, ",") != "notice,model_fallback,text,result" {
+		t.Fatalf("event kinds = %v", kinds)
+	}
+	if evs[0].Text != "Opus 5.5's safeguards stopped the response above · continuing once with that noted" {
+		t.Errorf("notice = %q", evs[0].Text)
+	}
+	if evs[1].Fallback == nil || *evs[1].Fallback != want || evs[1].Text != want.Reason {
+		t.Errorf("fallback event = %+v", evs[1])
+	}
+
+	rc = &runningConv{}
+	feed(
+		`{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"claude-opus-4-8","content":[]},"parent_tool_use_id":null,"session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[]},"parent_tool_use_id":"toolu_1","session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"<synthetic>","content":[]},"parent_tool_use_id":null,"session_id":"s"}`,
+	)
+	if h := health(); h.Fallback == nil {
+		t.Fatalf("a resumed init, a subagent or a synthetic message cleared the fallback: %+v", h)
+	}
+	feed(`{"type":"assistant","message":{"model":"claude-opus-5-5","content":[]},"parent_tool_use_id":null,"session_id":"s"}`)
+	if h := health(); h.Fallback != nil || h.Model != "claude-opus-5-5" {
+		t.Fatalf("a message from the original model kept the fallback: %+v", h)
+	}
+}
+
+func TestParseModelFallbackNeedsAFallbackModel(t *testing.T) {
+	p, err := parseClaudeLine([]byte(`{"type":"system","subtype":"model_refusal_fallback","original_model":"claude-opus-5-5","fallback_model":7}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.fallback != nil || len(p.events) != 0 {
+		t.Fatalf("fallback without a fallback model = %+v", p)
+	}
+	p, _ = parseClaudeLine([]byte(`{"type":"system","subtype":"informational","content":{"x":1}}`))
+	if len(p.events) != 0 {
+		t.Fatalf("informational without text = %+v", p.events)
+	}
+}
+
+func TestInitDoesNotHideTheServedModelOnALaterTurn(t *testing.T) {
+	store := newTestChatStore(t)
+	r := NewRunner("claude", "", t.TempDir(), 1)
+	bindTestRunner(t, r, store, NewHub())
+	conv, _ := store.Create(CreateConversationRequest{})
+	if _, err := store.Update(conv.ID, func(c *Conversation) { c.Health = &ChatHealth{RequestedModel: "claude-opus-5-5"} }); err != nil {
+		t.Fatal(err)
+	}
+	rc := &runningConv{}
+	for _, l := range []string{
+		`{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}`,
+		`{"type":"system","subtype":"model_refusal_fallback","scope":"session","original_model":"claude-opus-5-5","fallback_model":"claude-opus-4-8","api_refusal_category":"cyber","session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"claude-opus-4-8","content":[]},"parent_tool_use_id":null,"session_id":"s"}`,
+		`{"type":"result","subtype":"success","is_error":false,"terminal_reason":"completed","session_id":"s"}`,
+		`{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}`,
+		`{"type":"assistant","message":{"model":"claude-opus-4-8","content":[]},"parent_tool_use_id":null,"session_id":"s"}`,
+	} {
+		r.handleLine(conv.ID, rc, []byte(l))
+	}
+	c, _ := store.Get(conv.ID)
+	if h := c.Health; h.Model != "claude-opus-4-8" || !h.ModelMismatch || h.Fallback == nil {
+		t.Fatalf("health after the second turn = %+v", h)
+	}
+}

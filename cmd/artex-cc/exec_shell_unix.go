@@ -51,7 +51,7 @@ func cmdExecShell(args []string) {
 	if err != nil {
 		execShellFail(126, err)
 	}
-	env := tools.ExecEnv(os.Environ(), extra)
+	env := append(tools.ExecEnv(os.Environ(), extra), tools.WorkspaceHomeEnv()...)
 	if wd, err := os.Getwd(); err == nil {
 		env = append(env, "HOME="+wd)
 	}

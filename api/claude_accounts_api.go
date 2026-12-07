@@ -15,6 +15,9 @@ func (a *API) registerClaudeAccountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/claude/accounts", a.handleCreateClaudeAccount)
 	mux.HandleFunc("DELETE /api/claude/accounts/{id}", a.handleDeleteClaudeAccount)
 	mux.HandleFunc("POST /api/claude/accounts/{id}/refresh", a.handleRefreshClaudeAccount)
+	mux.HandleFunc("GET /api/claude/login", a.handleClaudeLoginStatus)
+	mux.HandleFunc("POST /api/claude/login", a.handleStartClaudeLogin)
+	mux.HandleFunc("POST /api/claude/login/{id}/cancel", a.handleCancelClaudeLogin)
 }
 
 type claudeAccountsResponse struct {
@@ -25,8 +28,8 @@ type claudeAccountsResponse struct {
 }
 
 // createClaudeAccountRequest adds an api_key account. Login accounts are
-// added only with the CLI, where the operator signs in to the real claude
-// binary: ARTEX never relays or stores a Claude.ai login.
+// added by a sign-in in the real claude binary, from the CLI or the
+// /api/claude/login routes.
 type createClaudeAccountRequest struct {
 	Label  string `json:"label"`
 	APIKey string `json:"api_key"`

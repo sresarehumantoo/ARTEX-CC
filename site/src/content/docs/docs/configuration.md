@@ -127,6 +127,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_CHAT_SHELL` | | Whether web UI chat agents get the `Bash` tool: `auto` gives it when `serve` runs as root on Linux, where each command drops to the executor user; `on` gives it anyway (unsafe without the drop); `off` never. See [Chat shell](/docs/web-ui/#chat-shell) | `auto` |
 | `ARTEX_APPROVAL_TIMEOUT` | | How long a chat tool call an intercept `ask` rule matches waits for the operator before it is denied (at least `1s`). See [Intercept rules](/docs/web-ui/#intercept-rules) | `5m` |
 | `ARTEX_CHAT_USER_CONFIG` | | Load the server user's own Claude Code settings, plugins, skills and `CLAUDE.md` in web UI chat conversations; off, they load only the runner's settings. Project and local settings never load. See [Chat isolation](/docs/web-ui/#chat-isolation) | off |
+| `ARTEX_CLAUDE_LOGIN_URL` | | Where web UI sign-ins for [Claude accounts](#sign-in-from-the-web-ui) run: the URL of the [`claude-login` service](#the-claude-login-service), reached with the token in `<data>/claude-login-token`. Unset, `serve` runs them itself, except in the Docker image (`ARTEX_CONTAINER=1`), where no browser could reach the callback, and on Windows | unset (`http://claude-login:9411` in `docker-compose.yml`) |
 | `ARTEX_NOISE_PROFILE` | | Pace traffic to targets: `off`, `quiet` (2 requests/s per host, burst 4), `balanced` (5/s, burst 10) or `aggressive` (20/s, burst 40). Applies to everything through the recording proxy except the [Anthropic stream](#claude-codes-own-api-traffic), and to the `enrich_*` HTTP probe. An unknown name is logged at startup and treated as `off`. See [Pacing](#pacing) | `off` |
 | `ARTEX_ANTHROPIC_HOSTS` | | Extra hosts for the recording proxy's [Anthropic stream](#claude-codes-own-api-traffic), comma-separated: `host`, `host:port`, or `*.domain` for its subdomains. Add gateways and cloud endpoints such as `bedrock-runtime.us-east-1.amazonaws.com` | none (the defaults and the host of `ANTHROPIC_BASE_URL` always apply) |
 | `ARTEX_ANTHROPIC_BODIES` | | Keep request and response bodies of the [Anthropic stream](#claude-codes-own-api-traffic) in `<data>/traffic-anthropic/` (`1`/`true`). Off, the store keeps metadata and masked headers only. The audit record never holds bodies | off |
@@ -170,7 +171,7 @@ The image also sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` and `ARTEX_PUB
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EXEC_EGRESS` and `ARTEX_EXEC_EGRESS_PIN`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -250,7 +251,7 @@ Each account is a directory under `<data>/claude-accounts/<id>/`, created 0700 b
 
 There are two kinds:
 
-- **login**: a Claude subscription, SSO or Console login, done by the real `claude auth login` in your terminal. ARTEX never sees, relays or stores the login code or token: the sign-in completes in Anthropic's own flow, and Anthropic's terms do not allow a third party to collect or intermediate Claude.ai credentials, so the web UI cannot add a login account.
+- **login**: a Claude subscription, SSO or Console login, done by the real `claude auth login`, from the [web UI](#sign-in-from-the-web-ui) or in your terminal. ARTEX never sees, relays or stores the login code or token: the sign-in completes in Anthropic's own flow and returns to the unmodified `claude` binary, since Anthropic's terms do not allow a third party to collect or intermediate Claude.ai credentials.
 - **api_key**: a Console API key, added in the web UI or with `--api-key`. It is stored encrypted with `ARTEX_CREDENTIAL_KEY` when that is set, and in plaintext otherwise, as [stored credentials](#credential-encryption) are. A key stored encrypted cannot be used once the key that encrypted it is gone or changed.
 
 ```sh
@@ -263,9 +264,41 @@ artex-cc claude-account status [ID] --data ./pentest
 artex-cc claude-account remove ID --data ./pentest
 ```
 
-In Docker, run it in the container with a terminal attached: `docker compose exec -it artex artex-cc claude-account add "Work Max" --data /app/data` (`podman compose exec` under Podman). Open the printed URL in any browser and paste the code back; the container cannot open a browser itself.
+In Docker, run it in the [`claude-login` service](#the-claude-login-service), with a terminal attached: `docker compose exec -it claude-login artex-cc claude-account add "Work Max" --callback-relay --data /app/data` (`podman compose exec` under Podman). `--callback-relay` prints the full sign-in address once `claude` is listening and forwards the callback to it, as described below; open the address in a browser on the Docker host. Pasting the code into `claude` in a container fails after the exchange, so use the relay there.
 
 `add` makes the account directory, then runs `claude auth login` (with `--console`, `--sso` and `--email` passed on) with `CLAUDE_CONFIG_DIR` set to it, attached to your terminal. It runs the binary `--claude-bin` or `ARTEX_CLAUDE_BIN` names, as `serve` does, without the credential variables listed below and without the proxy variables, so the login never goes through the recording proxy. When the login fails, is interrupted, or `claude auth status` reports no login afterwards, the directory is removed. The id comes from the label (`Work Max` becomes `work-max`, with a number added when taken). `status` runs `claude auth status --json` for one account or all and records what it reports: the method, email, organization and subscription. It does not check a key or token with Anthropic, so a revoked credential still reads as logged in until a conversation fails. `remove` runs `claude auth logout` for a login account, which also clears a macOS Keychain entry, then deletes the directory. It refuses an account that LLM settings name as the default, or that a conversation stored as running uses; `list --json` prints the metadata.
+
+### Sign in from the web UI
+
+**Settings**, **Claude accounts**, **Add a login account** takes a label, the account type (Claude subscription, Anthropic Console or SSO) and an optional email to fill in on the sign-in page. **Sign in** opens a new tab at once, so the browser does not block it, and starts `claude auth login` (with `--claudeai`, `--console` or `--sso`, and `--email`) into a new account directory, as `claude-account add` does: the same variables are dropped and the proxy variables are left out. `BROWSER` is a script in a private temporary directory that hands the sign-in address to ARTEX, which points the tab at it and shows it as a link too. The address carries the sign-in's `state` and PKCE challenge, not a credential; it is returned only to the logged-in web UI, kept only while the sign-in waits, and never logged. After you approve, Anthropic's page sends the browser to `http://localhost:<port>/callback`, where `claude` listens, and `claude` exchanges the code itself. ARTEX never reads `claude`'s output. The tab shows a countdown and a **Cancel** button; the account appears in the list when `claude` exits and `claude auth status` reports the login.
+
+One sign-in runs at a time, for at most 5 minutes. Cancel, the time limit and a failed sign-in kill `claude` with its process group and remove the account directory. The server's log (in Docker, the `claude-login` container's output) gets a line when a sign-in starts and one when it ends, with the account id and the outcome, never the address.
+
+The callback goes to `localhost`, so the browser must run on the machine where `claude` listens:
+
+- **Native `serve`**: `claude` runs in the server's process, so use a browser on the machine that runs ARTEX. From another machine, forward the port the tab shows first (`ssh -L 43117:127.0.0.1:43117 artex-host`), then reload the page that failed to load.
+- **Docker**: the sign-in runs in the `claude-login` service, below, and the callback ports are published on the Docker host's `127.0.0.1`, so use a browser on the Docker host, or forward the port the tab shows (one of 54545-54554) with `ssh -L` as above. Without the service the tab says how to turn it on.
+- **Windows**: not available; use the CLI.
+
+`claude` checks the callback's `state` against the one it generated, so a stray or forged request to the port makes it fail the sign-in but cannot complete it with another code.
+
+### The claude-login service
+
+`claude auth login` listens for its callback on `127.0.0.1` of its own container, on a port the kernel picks, and no setting changes either. The `claude-login` compose service gets the callback there. It runs `artex-cc claude-login-server` from the same image as `artex`, with the `data` volume, and:
+
+- narrows the kernel's local port range in its own network namespace to 54545-54554 (`net.ipv4.ip_local_port_range`), so the port `claude` picks is one of them, and publishes those ports on the Docker host's `127.0.0.1`;
+- relays the port `claude` picked from the container's own address to `claude`'s loopback listener while the sign-in waits, copying bytes without reading them;
+- serves the sign-in API on port 9411 of the compose network only, not published, to the `artex` service, which forwards the web UI's requests there when `ARTEX_CLAUDE_LOGIN_URL` is set (`docker-compose.yml` sets `http://claude-login:9411`). Each request carries a bearer token from `<data>/claude-login-token`, generated by whichever of the two starts first, root-owned and 0600, so chat agents' commands, which run as executor users, cannot read it. They can reach the compose network when [executor egress](/docs/web-ui/#executor-egress) is `off`, and the service through the recording proxy in any mode, so the token is what keeps them out.
+
+It is off by default. Turn it on with a line in `.env` next to `docker-compose.yml`, so every `docker compose` command, `down` included, covers it:
+
+```sh
+COMPOSE_PROFILES=login
+```
+
+then `docker compose up -d`. It uses the image the `artex` service builds and never pulls one, so `docker compose up --build` rebuilds both.
+
+Its own outgoing connections and DNS lookups take their local ports from the same ten. Linux shares a local port among connections to different destinations, and a sign-in needs one listening port plus a few short connections to Anthropic, so one sign-in at a time fits. Docker's embedded DNS resolver binds one of the ten on `127.0.0.11` when the container starts, and each relayed callback holds a loopback port in `TIME-WAIT` for 60 seconds. If all ten were busy, `claude` could not listen and the sign-in would fail; it runs nothing else, which is why it is a separate container rather than a setting on `artex`, whose proxy and executors need many ports. A connection to a published port while no sign-in waits is closed at once.
 
 When a conversation uses an account, the runner drops these variables from the environment `claude` inherits from `serve`, then sets the account's `CLAUDE_CONFIG_DIR` and `ANTHROPIC_CONFIG_DIR` and, for an API key account, `ANTHROPIC_API_KEY`: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CLAUDE_CODE_SIMPLE`, every `CLAUDE_CODE_USE_*` provider switch, `ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_IDENTITY_TOKEN`, `ANTHROPIC_IDENTITY_TOKEN_FILE`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, `ANTHROPIC_WORKSPACE_ID`, `ANTHROPIC_SCOPE`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`. The last two go because a base URL set for the server's own credentials points at a gateway or proxy, which would otherwise receive the account's login token or key; an account always talks to Anthropic directly. A `host` conversation keeps the environment exactly as before. None of these variables reach chat agents' commands where they run as executor users, whose environment is rebuilt from an allowlist.
 

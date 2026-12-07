@@ -69,6 +69,8 @@ func main() {
 		cmdWrapup(os.Args[2:])
 	case "claude-account":
 		cmdClaudeAccount(os.Args[2:])
+	case "claude-login-server":
+		cmdClaudeLoginServer(os.Args[2:])
 	case "completion":
 		cmdCompletion(os.Args[2:])
 	case "hook":
@@ -96,6 +98,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
 	fmt.Fprintln(os.Stderr, "  wrapup      Send a usage-limit wrap-up signal (for a statusline)")
 	fmt.Fprintln(os.Stderr, "  claude-account  Add, list, check or remove the Claude accounts web UI conversations run as")
+	fmt.Fprintln(os.Stderr, "  claude-login-server  Run web UI Claude sign-ins for a serve in another container (the claude-login service)")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
 	os.Exit(1)
@@ -763,6 +766,7 @@ func cmdServe(args []string) {
 	var mcpToken string
 	var webIdentity *identity.Signer
 	var setupToken string
+	stopLogin := func() {}
 	if *webUI {
 		apiOpts := webAPIOptions(*dataDir, webAuth, hosts, reg.Tools(), *claudeBin)
 		if secureCookie != nil {
@@ -804,12 +808,24 @@ func cmdServe(args []string) {
 			}
 			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy})
 		}
-		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(api.NewClaudeAccounts(*dataDir, credentialKey)))
+		accounts := api.NewClaudeAccounts(*dataDir, credentialKey)
+		loginOpt, stop, err := claudeLoginOption(*dataDir, *claudeBin, accounts, os.Getenv)
+		if err != nil {
+			slog.Error("setting up web UI sign-in failed", "err", err)
+			os.Exit(1)
+		}
+		stopLogin = stop
+		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(accounts), loginOpt)
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 		if setupToken, err = restAPI.IssueSetupToken(); err != nil {
 			slog.Error("generating setup token failed", "err", err)
 			os.Exit(1)
+		}
+	}
+	if os.Geteuid() == 0 && (execCfg.Drop || chatShell) {
+		if err := tools.PrepareExecConfigDir(tools.ExecConfigDir); err != nil {
+			slog.Warn("executors' curl and wget will read rc files from the workspace", "path", tools.ExecConfigDir, "err", err)
 		}
 	}
 	proxyListen := ""
@@ -927,6 +943,7 @@ func cmdServe(args []string) {
 		defer sdCancel()
 		// Conversations wrap up through /mcp, so stop them before the HTTP server.
 		runner.StopAll(sdCtx)
+		stopLogin()
 		httpServer.Shutdown(sdCtx)
 	} else {
 		middleware := listenMiddleware(srv, loadIdentitySigner(*dataDir), listenToken)

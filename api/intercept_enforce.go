@@ -827,6 +827,9 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 	if sc.tooManyReads {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command runs or names more than %d scripts and config files, the most it reads for one command. Split the work into smaller commands.", maxGateReads), RiskReport{}, nil
 	}
+	if sc.tooManyConfigCommands {
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: the config files this command uses have their tools run more than %d command lines, the most the gate checks for one command. Use config files with fewer exec plugins, cmd-path auth providers, credential_process values or aliases.", maxConfigCommands), RiskReport{}, nil
+	}
 	if sc.cfgUnreadable != "" {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command uses the config file %s, which the gate could not read to check the hosts in it (larger than 1 MiB, not a regular file, not readable, a kubeconfig that is not YAML or names a server with no host, a path built with a shell expansion the gate does not resolve, or a file this command writes before the tool reads it). Use a readable config file of at most 1 MiB that already exists, named by a plain path, or none.", sc.cfgUnreadable), RiskReport{}, nil
 	}

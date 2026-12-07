@@ -59,6 +59,55 @@ export function refreshClaudeAccount(id: string) {
   return request<ClaudeAccount>(`/api/claude/accounts/${encodeURIComponent(id)}/refresh`, { method: 'POST' })
 }
 
+export type ClaudeLoginMethod = 'claudeai' | 'console' | 'sso'
+
+export interface ClaudeLoginStatus {
+  id?: string
+  state?: 'starting' | 'waiting' | 'succeeded' | 'failed' | 'canceled'
+  label?: string
+  method?: ClaudeLoginMethod
+  url?: string
+  callback_port?: number
+  account?: ClaudeAccount
+  error?: string
+  started_at?: string
+  expires_at?: string
+}
+
+export interface ClaudeLoginInfo {
+  // local: the server runs claude itself; sidecar: the Docker claude-login
+  // service does; unavailable: neither, for the reason given.
+  mode: 'local' | 'sidecar' | 'unavailable'
+  reason?: 'container' | 'unsupported'
+  error?: string
+  login: ClaudeLoginStatus
+}
+
+export const claudeLoginKey = ['claude-login'] as const
+
+// The ports the claude-login service publishes for claude's callback.
+export const CALLBACK_PORTS = '54545-54554'
+
+export function getClaudeLogin() {
+  return request<ClaudeLoginInfo>('/api/claude/login')
+}
+
+export function startClaudeLogin(label: string, method: ClaudeLoginMethod, email: string) {
+  return request<ClaudeLoginStatus>('/api/claude/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label, method, email }),
+  })
+}
+
+export function cancelClaudeLogin(id: string) {
+  return request<ClaudeLoginStatus>(`/api/claude/login/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
+}
+
+export function loginActive(s: ClaudeLoginStatus | undefined) {
+  return s?.state === 'starting' || s?.state === 'waiting'
+}
+
 export function accountLabel(accounts: ClaudeAccount[] | undefined, id: string | undefined) {
   if (!id) return 'Host login'
   return accounts?.find(a => a.id === id)?.label ?? id

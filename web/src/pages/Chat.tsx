@@ -114,6 +114,13 @@ export default function Chat() {
             models={models}
             model={conversation.model ?? 'sonnet'}
             onModelChange={m => composer.setModel.mutate(m)}
+            {...(accounts.length > 0 && !conversation.session_id && status !== 'running'
+              ? {
+                  accounts: [{ id: HOST_ACCOUNT, label: 'Host login' }, ...accounts],
+                  account: conversation.account_id || HOST_ACCOUNT,
+                  onAccountChange: (a: string) => composer.setAccount.mutate(a === HOST_ACCOUNT ? '' : a),
+                }
+              : {})}
             status={status}
             sending={composer.send.isPending}
           />

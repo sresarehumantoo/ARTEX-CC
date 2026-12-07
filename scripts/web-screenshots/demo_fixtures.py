@@ -212,7 +212,7 @@ def capture():
     for p in ["/api/engagement", "/api/graph", "/api/findings", "/api/coverage", "/api/coverage/gaps", "/api/credentials",
               "/api/constraints", "/api/hints", "/api/scope", "/api/wrapup", "/api/tasks", "/api/system", "/api/tools", "/api/mcp/servers", "/api/skills", "/api/agents",
               "/api/llm/settings", "/api/llm/status", "/api/usage", "/api/usage/totals", "/api/commands/stats",
-              "/api/claude/status", "/api/claude/accounts", "/api/intercept/rules", "/api/approvals", "/api/conversations"]:
+              "/api/claude/status", "/api/claude/accounts", "/api/claude/login", "/api/intercept/rules", "/api/approvals", "/api/conversations"]:
         keep(p)
     for t in routes["/api/tasks"]:
         keep(f"/api/tasks/{t['id']}/goals")

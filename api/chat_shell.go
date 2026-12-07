@@ -763,7 +763,8 @@ var (
 // maxGateReads; hostsLimited is set when its ssh config, nested command
 // lines or brace expansions go past what the gate follows, and stdinUnread
 // when a shell in it reads a script on standard input that the gate cannot
-// see.
+// see. cfg is the state of the config files and config command lines read
+// for the whole command, shared with the command lines those run.
 type shellCommand struct {
 	cmd           string
 	ws            Workspace
@@ -778,7 +779,59 @@ type shellCommand struct {
 	cfgUnreadable string
 	cfgLines      []string
 	depth         int
+
+	// tooManyConfigCommands is set when config files run more than
+	// maxConfigCommands command lines.
+	tooManyConfigCommands bool
+	cfg                   *configState
 }
+
+// maxConfigCommands bounds how many command lines from config files, a
+// repeat or a file named again included, one command's check visits; past
+// it the gate blocks.
+const maxConfigCommands = 256
+
+// configState is what one command's check has read of config files, so
+// that a config file named again, by itself or by another, is read and
+// parsed once, and a config command line checked at one depth is not
+// checked again: files holds each file's parse result by path and format,
+// checked the command lines checked by depth, and commands counts the
+// command lines visited, against maxConfigCommands.
+type configState struct {
+	files    map[configFileKey]configFile
+	checked  map[configLineKey]bool
+	commands int
+}
+
+type configFileKey struct {
+	path   string
+	format string
+}
+
+type configLineKey struct {
+	line  string
+	depth int
+}
+
+// configFile is a config file's parse result: ok is false when the gate
+// could not read it.
+type configFile struct {
+	refs configRefs
+	err  error
+	ok   bool
+}
+
+// configFormat is a config file format and its parser.
+type configFormat struct {
+	name  string
+	parse func([]byte) (configRefs, error)
+}
+
+var (
+	kubeconfigFormat = configFormat{"kubeconfig", parseKubeconfig}
+	awsConfigFormat  = configFormat{"aws config", parseAWSConfig}
+	awsAliasFormat   = configFormat{"aws alias", parseAWSAlias}
+)
 
 func newShellCommand(cmd string, ws Workspace) shellCommand {
 	c := shellCommand{cmd: cmd, ws: ws}
@@ -1563,6 +1616,9 @@ func expansionEnd(word string, i int) int {
 // large, not a regular file, or not a kubeconfig it can read, or a path
 // the gate cannot expand, sets cfgUnreadable, which blocks the command.
 func (c *shellCommand) configFileTargets() []string {
+	if c.cfg == nil {
+		c.cfg = &configState{files: map[configFileKey]configFile{}, checked: map[configLineKey]bool{}}
+	}
 	s := configScan{tools: map[string]bool{}, seen: map[configValue]bool{}, unexported: map[string]bool{}, exported: map[string]bool{}}
 	texts := slices.Clone(c.lines)
 	for _, sc := range c.scripts {
@@ -1583,7 +1639,7 @@ func (c *shellCommand) configFileTargets() []string {
 	var homes []string
 	var written map[string]bool
 	var writtenDirs []string
-	read := func(path string, parse func([]byte) (configRefs, error)) {
+	read := func(path string, format configFormat) {
 		if seen[path] {
 			return
 		}
@@ -1596,24 +1652,40 @@ func (c *shellCommand) configFileTargets() []string {
 			return
 		}
 		seen[path] = true
-		data, ok := c.readFile(path, false)
-		if !ok {
+		key := configFileKey{filepath.Clean(path), format.name}
+		f, cached := c.cfg.files[key]
+		if !cached {
+			var data []byte
+			data, f.ok = c.readFile(path, false)
+			if f.ok {
+				f.refs, f.err = format.parse(data)
+			}
+			if f.ok || !c.tooManyReads {
+				c.cfg.files[key] = f
+			}
+		}
+		if !f.ok {
 			if !c.tooManyReads && unreadableConfig(path) {
 				block(path)
 			}
 			return
 		}
-		refs, err := parse(data)
-		if err != nil {
+		if f.err != nil {
 			block(path)
 		}
+		refs := f.refs
 		targets = append(targets, refs.targets...)
 		for _, l := range refs.commands {
+			if c.cfg.commands == maxConfigCommands {
+				c.tooManyConfigCommands = true
+				return
+			}
+			c.cfg.commands++
 			targets = append(targets, c.configCommand(l)...)
 			texts = append(texts, c.configScripts(l, filepath.Dir(path), scriptSeen)...)
 		}
 	}
-	named := func(name string, parse func([]byte) (configRefs, error)) {
+	named := func(name string, format configFormat) {
 		for _, v := range s.values {
 			if v.name != name {
 				continue
@@ -1627,22 +1699,22 @@ func (c *shellCommand) configFileTargets() []string {
 				block(v.word)
 			}
 			for _, p := range paths {
-				read(p, parse)
+				read(p, format)
 			}
 		}
 	}
-	defaultFiles := func(def string, parse func([]byte) (configRefs, error)) {
+	defaultFiles := func(def string, format configFormat) {
 		if c.ws.Root == "" {
 			return
 		}
 		for _, h := range homes {
-			read(filepath.Join(h, def), parse)
+			read(filepath.Join(h, def), format)
 		}
 		if strings.HasPrefix(def, ".aws/") {
 			// With HOME unset and no account entry, Python leaves ~ as it is,
 			// so the aws CLI reads a directory named ~ below where it starts.
 			for _, d := range dirs {
-				read(filepath.Join(d, "~", def), parse)
+				read(filepath.Join(d, "~", def), format)
 			}
 		}
 	}
@@ -1664,16 +1736,16 @@ func (c *shellCommand) configFileTargets() []string {
 		case s.tools["kube"] && !done["kube"]:
 			done["kube"] = true
 			targets = append(targets, s.servers(homes, dirs, block)...)
-			named("KUBECONFIG", parseKubeconfig)
-			named("--kubeconfig", parseKubeconfig)
-			defaultFiles(".kube/config", parseKubeconfig)
+			named("KUBECONFIG", kubeconfigFormat)
+			named("--kubeconfig", kubeconfigFormat)
+			defaultFiles(".kube/config", kubeconfigFormat)
 		case s.tools["aws"] && !done["aws"]:
 			done["aws"] = true
-			named("AWS_CONFIG_FILE", parseAWSConfig)
-			named("AWS_SHARED_CREDENTIALS_FILE", parseAWSConfig)
-			defaultFiles(".aws/config", parseAWSConfig)
-			defaultFiles(".aws/credentials", parseAWSConfig)
-			defaultFiles(".aws/cli/alias", parseAWSAlias)
+			named("AWS_CONFIG_FILE", awsConfigFormat)
+			named("AWS_SHARED_CREDENTIALS_FILE", awsConfigFormat)
+			defaultFiles(".aws/config", awsConfigFormat)
+			defaultFiles(".aws/credentials", awsConfigFormat)
+			defaultFiles(".aws/cli/alias", awsAliasFormat)
 		default:
 			return targets
 		}
@@ -1768,18 +1840,26 @@ const maxConfigNesting = 4
 // configCommand runs the gate's reading of a typed command over line, a
 // command line a config file has its tool run, so that the command lines
 // nested in it, the scripts it runs and the config files it names count as
-// the command's own, and returns the targets of those config files.
+// the command's own, and returns the targets of those config files. A line
+// already checked at this depth for the same command is skipped, since what
+// its check found already counts.
 func (c *shellCommand) configCommand(line string) []string {
 	if c.depth >= maxConfigNesting {
 		c.hostsLimited = true
 		return nil
 	}
-	sub := shellCommand{cmd: line, ws: c.ws, depth: c.depth + 1, reads: c.reads}
+	key := configLineKey{line, c.depth}
+	if c.cfg.checked[key] {
+		return nil
+	}
+	c.cfg.checked[key] = true
+	sub := shellCommand{cmd: line, ws: c.ws, depth: c.depth + 1, reads: c.reads, cfg: c.cfg}
 	sub.lines = sub.commandLines()
 	sub.scripts = sub.executedScripts()
 	sub.cfgTargets = sub.configFileTargets()
 	c.reads = sub.reads
 	c.tooManyReads = c.tooManyReads || sub.tooManyReads
+	c.tooManyConfigCommands = c.tooManyConfigCommands || sub.tooManyConfigCommands
 	c.hostsLimited = c.hostsLimited || sub.hostsLimited
 	c.stdinUnread = c.stdinUnread || sub.stdinUnread
 	if c.cfgUnreadable == "" {

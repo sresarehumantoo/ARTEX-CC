@@ -72,6 +72,40 @@ describe('healthSignals', () => {
     expect(labels).toEqual(['Near usage limit (91%)', 'Retrying (2)', 'Refused: cyber', 'Stopped: model_error x3'])
   })
 
+  it('shows a safeguard fallback without a requested model and hides the duplicate model badge', () => {
+    const fallback = {
+      original_model: 'claude-opus-5-5',
+      fallback_model: 'claude-opus-4-8',
+      category: 'cyber',
+      scope: 'session',
+      reason: 'Opus 4.8 is answering instead.',
+    }
+    const signals = healthSignals('idle', { model: 'claude-opus-4-8', fallback })
+    expect(signals).toEqual([
+      {
+        label: 'Fallback: opus-4-8 (cyber)',
+        variant: 'high',
+        title: 'Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 (cyber)\n\nOpus 4.8 is answering instead.',
+      },
+    ])
+    const requested = healthSignals('idle', {
+      requested_model: 'claude-opus-5-5',
+      model: 'claude-opus-4-8',
+      model_mismatch: true,
+      fallback,
+    })
+    expect(requested.map(s => s.label)).toEqual(['Fallback: opus-4-8 (cyber)'])
+
+    render(<HealthBar status="idle" health={{ model: 'claude-opus-4-8', fallback }} />)
+    const badge = screen.getByText('Fallback: opus-4-8 (cyber)')
+    expect(badge).not.toHaveClass('hidden')
+    expect(badge.getAttribute('title')).toContain('Opus 4.8 is answering instead.')
+  })
+
+  it('shows no model badge when no model was requested', () => {
+    expect(healthSignals('idle', { model: 'claude-opus-4-8' })).toEqual([])
+  })
+
   it('flags a limited conversation even before health arrives', () => {
     expect(healthSignals('limited', undefined).map(s => s.label)).toEqual(['Usage limit reached'])
   })
@@ -84,6 +118,34 @@ describe('Transcript notices', () => {
     text: `API retry ${attempt}/10 in 1s`,
     api_error: 'overloaded',
     time: '2100-01-01T00:00:00Z',
+  })
+
+  it('shows the safeguard notice and where the model fell back', () => {
+    render(
+      <Transcript
+        events={[
+          { seq: 1, kind: 'user', text: 'go', time: '2100-01-01T00:00:00Z' },
+          {
+            seq: 2,
+            kind: 'notice',
+            text: "Opus 5.5's safeguards stopped the response above · continuing once with that noted",
+            time: '2100-01-01T00:00:00Z',
+          },
+          {
+            seq: 3,
+            kind: 'model_fallback',
+            text: 'Opus 4.8 is answering instead.',
+            fallback: { original_model: 'claude-opus-5-5', fallback_model: 'claude-opus-4-8', category: 'cyber' },
+            time: '2100-01-01T00:00:00Z',
+          },
+        ]}
+      />,
+    )
+    expect(screen.getByText(/safeguards stopped the response above/)).toBeInTheDocument()
+    expect(
+      screen.getByText('Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 (cyber)'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Opus 4.8 is answering instead.')).toBeInTheDocument()
   })
 
   it('keeps only the latest retry of a turn and is not a live region', () => {

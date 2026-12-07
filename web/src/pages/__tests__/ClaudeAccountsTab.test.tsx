@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -36,6 +36,7 @@ function stubFetch() {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
+    if (url === '/api/claude/login') return Promise.resolve(new Response(JSON.stringify({ mode: 'local', login: {} })))
     if (url === '/api/system') return Promise.resolve(new Response(JSON.stringify({ data_dir: '/srv/pentest' })))
     if (url === '/api/claude/accounts' && method === 'POST') {
       return Promise.resolve(new Response(JSON.stringify({ ...accounts[1], id: 'new', label: 'New' }), { status: 201 }))
@@ -55,6 +56,16 @@ function renderTab() {
   )
 }
 
+class NoResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', NoResizeObserver)
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -69,7 +80,8 @@ describe('ClaudeAccountsTab', () => {
     expect(within(consoleRow).getByText('Key in plaintext')).toBeInTheDocument()
     expect(screen.getByText('Host login')).toBeInTheDocument()
     expect(await screen.findByText(/claude-account add "Work" --data \/srv\/pentest/)).toBeInTheDocument()
-    expect(screen.getByText(/docker compose exec -it artex/)).toBeInTheDocument()
+    expect(screen.getByText(/docker compose exec -it claude-login artex-cc claude-account add "Work" --callback-relay/)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument()
   })
 
   it('posts a new API key once and clears the field', async () => {

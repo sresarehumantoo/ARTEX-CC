@@ -11,6 +11,7 @@ import {
   removeClaudeAccount,
 } from '../lib/api/accounts'
 import type { ClaudeAccount } from '../lib/api/accounts'
+import ClaudeLoginCard from './ClaudeLoginCard'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/ui/card'
@@ -181,12 +182,14 @@ export default function ClaudeAccountsTab() {
         </CardContent>
       </Card>
 
+      <ClaudeLoginCard />
+
       <Card>
         <CardHeader>
-          <CardTitle>Add a login account</CardTitle>
+          <CardTitle>Sign in from a terminal</CardTitle>
           <CardDescription>
-            Sign in to the real claude CLI in a terminal on the server. The login completes in Anthropic's own flow;
-            ARTEX never sees or relays it.
+            Or run the sign-in yourself in a terminal on the server, attached to the real claude CLI. It adds the same
+            kind of account.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -197,13 +200,14 @@ export default function ClaudeAccountsTab() {
           <div className="space-y-1.5">
             <Label>In Docker</Label>
             <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">
-              docker compose exec -it artex artex-cc claude-account add "Work" --data /app/data
+              docker compose exec -it claude-login artex-cc claude-account add "Work" --callback-relay --data /app/data
             </pre>
           </div>
           <p className="text-xs text-muted-foreground">
             Add <code className="font-mono">--console</code> for an Anthropic Console account,{' '}
             <code className="font-mono">--sso</code> for SSO, or <code className="font-mono">--email you@example.com</code>{' '}
-            to fill in the login page. Under Podman, use <code className="font-mono">podman compose exec</code>.
+            to fill in the login page. In Docker this needs the claude-login service (<code className="font-mono">COMPOSE_PROFILES=login</code>);
+            open the address it prints in a browser on the Docker host. Under Podman, use <code className="font-mono">podman compose exec</code>.
           </p>
           <Button variant="outline" size="sm" disabled={isFetching} onClick={() => refetch()}>
             <RefreshCw className={isFetching ? 'animate-spin' : undefined} />

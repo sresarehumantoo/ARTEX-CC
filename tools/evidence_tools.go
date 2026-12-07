@@ -408,6 +408,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			cmd.Stdout, cmd.Stderr = out, out
 			var execErr error
 			if ec.Drop {
+				cmd.Env = append(cmd.Env, WorkspaceHomeEnv()...)
 				if wd, err := os.Getwd(); err == nil {
 					cmd.Env = append(cmd.Env, "HOME="+wd)
 				}
