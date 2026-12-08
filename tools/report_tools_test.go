@@ -15,7 +15,7 @@ type reportMockStore struct {
 	rootErr     error
 	findings    []ReportFinding
 	findingsErr error
-	assets      []Asset
+	assetCounts map[string]int
 	assetsErr   error
 }
 
@@ -30,11 +30,8 @@ func (m *reportMockStore) ListFindingsForReport(_ context.Context, _ int64) ([]R
 	return m.findings, m.findingsErr
 }
 
-func (m *reportMockStore) ListAssets(_ context.Context, _ AssetFilter) ([]Asset, int, error) {
-	if m.assetsErr != nil {
-		return nil, 0, m.assetsErr
-	}
-	return m.assets, len(m.assets), nil
+func (m *reportMockStore) CountAssetsByType(_ context.Context, _ int64) (map[string]int, error) {
+	return m.assetCounts, m.assetsErr
 }
 
 func TestGenerateReportHappyPath(t *testing.T) {
@@ -45,11 +42,7 @@ func TestGenerateReportHappyPath(t *testing.T) {
 			{ID: 1, VulnClass: "xss", Name: "Reflected XSS", Severity: "high", Summary: "XSS in search", Evidence: "alert(1)"},
 			{ID: 2, VulnClass: "sqli", Name: "SQL Injection", Severity: "critical", Summary: "SQLi in login"},
 		},
-		assets: []Asset{
-			{ID: 1, Type: "subdomain", Label: "app.example.com"},
-			{ID: 2, Type: "ip", Label: "10.0.0.1"},
-			{ID: 3, Type: "subdomain", Label: "api.example.com"},
-		},
+		assetCounts: map[string]int{"subdomain": 2, "ip": 1},
 	}
 	reg := NewRegistry()
 	RegisterReportTools(reg, ms, 1, 1)
@@ -151,7 +144,7 @@ func TestGenerateReportAssetsError(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !r.IsError {
-		t.Fatal("expected error from ListAssets failure")
+		t.Fatal("expected error from CountAssetsByType failure")
 	}
 	if !strings.Contains(r.Content, "assets broken") {
 		t.Errorf("expected store error, got: %s", r.Content)
@@ -191,12 +184,8 @@ func TestGenerateReportSeverityOrdering(t *testing.T) {
 func TestGenerateReportAssetCounts(t *testing.T) {
 	t.Parallel()
 	ms := &reportMockStore{
-		goal: "test",
-		assets: []Asset{
-			{ID: 1, Type: "subdomain"},
-			{ID: 2, Type: "subdomain"},
-			{ID: 3, Type: "ip"},
-		},
+		goal:        "test",
+		assetCounts: map[string]int{"subdomain": 2500, "ip": 1},
 	}
 	reg := NewRegistry()
 	RegisterReportTools(reg, ms, 1, 1)
@@ -212,8 +201,8 @@ func TestGenerateReportAssetCounts(t *testing.T) {
 	if !strings.Contains(r.Content, "ip 1") {
 		t.Errorf("expected 'ip 1', got: %s", r.Content)
 	}
-	if !strings.Contains(r.Content, "subdomain 2") {
-		t.Errorf("expected 'subdomain 2', got: %s", r.Content)
+	if !strings.Contains(r.Content, "subdomain 2500") {
+		t.Errorf("expected 'subdomain 2500', got: %s", r.Content)
 	}
 }
 

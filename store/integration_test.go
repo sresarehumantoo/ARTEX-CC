@@ -1305,6 +1305,41 @@ func TestInterceptRules(t *testing.T) {
 	}
 }
 
+func TestCountAssetsByTypeIsNotCapped(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	task, err := s.CreateTask(ctx, "asset counts", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	other, err := s.CreateTask(ctx, "asset counts other", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := s.ExecContext(ctx, `
+		INSERT INTO assets (type, domain, root_domain, task_ids)
+		SELECT 'subdomain', 'h' || g || '.count-' || $1::bigint || '.example', 'count-' || $1::bigint || '.example', ARRAY[$1::bigint]
+		FROM generate_series(1, 1205) g`, task.ID); err != nil {
+		t.Fatalf("insert subdomains: %v", err)
+	}
+	if _, err := s.InsertAsset(ctx, task.ID, tools.AssetInput{Type: "root_domain", Domain: fmt.Sprintf("count-%d.example", task.ID)}); err != nil {
+		t.Fatalf("InsertAsset: %v", err)
+	}
+	if _, err := s.InsertAsset(ctx, other.ID, tools.AssetInput{Type: "root_domain", Domain: fmt.Sprintf("count-%d.example", other.ID)}); err != nil {
+		t.Fatalf("InsertAsset: %v", err)
+	}
+
+	counts, err := s.CountAssetsByType(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("CountAssetsByType: %v", err)
+	}
+	if len(counts) != 2 || counts["subdomain"] != 1205 || counts["root_domain"] != 1 {
+		t.Errorf("counts = %v, want subdomain 1205 and root_domain 1", counts)
+	}
+}
+
 func TestListUntestedAssetsSkipsTooBroadScope(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)

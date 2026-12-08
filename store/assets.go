@@ -511,6 +511,24 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 	return out, total, nil
 }
 
+func (s *Store) CountAssetsByType(ctx context.Context, taskID int64) (map[string]int, error) {
+	rows, err := s.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) GROUP BY type`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var t string
+		var n int
+		if err := rows.Scan(&t, &n); err != nil {
+			return nil, err
+		}
+		counts[t] = n
+	}
+	return counts, rows.Err()
+}
+
 func assetToTools(a Asset) tools.Asset {
 	data := map[string]any{}
 	if a.Domain != "" {

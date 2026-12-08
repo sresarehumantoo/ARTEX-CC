@@ -30,13 +30,9 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				return errResult(err.Error()), nil
 			}
 
-			assets, _, err := store.ListAssets(ctx, AssetFilter{TaskID: taskID, Limit: 10000})
+			assetCounts, err := store.CountAssetsByType(ctx, taskID)
 			if err != nil {
 				return errResult(err.Error()), nil
-			}
-			assetCounts := map[string]int{}
-			for _, a := range assets {
-				assetCounts[a.Type]++
 			}
 
 			reportFindings := make([]report.ReportFinding, len(findings))

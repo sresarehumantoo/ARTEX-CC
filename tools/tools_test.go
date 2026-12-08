@@ -22,6 +22,10 @@ func (m *mockStore) ListUntestedAssets(_ context.Context, _ int64, _ string, _, 
 	return nil, 0, nil
 }
 
+func (m *mockStore) CountAssetsByType(_ context.Context, _ int64) (map[string]int, error) {
+	return nil, nil
+}
+
 func (m *mockStore) ListCompanies(_ context.Context) ([]Company, error) {
 	return nil, nil
 }

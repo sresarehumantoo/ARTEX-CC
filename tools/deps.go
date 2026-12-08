@@ -17,6 +17,7 @@ type Store interface {
 	InsertAsset(ctx context.Context, taskID int64, item AssetInput) (int64, error)
 	ListAssets(ctx context.Context, filter AssetFilter) ([]Asset, int, error)
 	ListUntestedAssets(ctx context.Context, taskID int64, assetType string, limit, offset int) ([]Asset, int, error)
+	CountAssetsByType(ctx context.Context, taskID int64) (map[string]int, error)
 
 	// Companies
 	ListCompanies(ctx context.Context) ([]Company, error)
