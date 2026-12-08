@@ -165,12 +165,12 @@ func pipTool(words []string) int {
 	})
 }
 
-// npmTool is the index of the first word that names npm, yarn or pnpm or
-// assigns npm_config_registry, -1 for none.
+// npmTool is the index of the first word that names npm, npx, yarn, pnpm
+// or pnpx or assigns one of npmConfigVars, -1 for none.
 func npmTool(words []string) int {
 	return slices.IndexFunc(words, func(w string) bool {
 		k, _, ok := strings.Cut(w, "=")
-		return named("npm", "yarn", "pnpm")([]string{w}) == 0 || ok && strings.EqualFold(k, "npm_config_registry")
+		return slices.Contains(npmTools, filepath.Base(w)) || ok && npmConfigVars.MatchString(k)
 	})
 }
 
@@ -232,8 +232,8 @@ var shellRiskSignals = []riskSignal{
 		regexp.MustCompile(`sys\.path\.(insert|append)\b`), nil, nil},
 	{"python-startup", "sitecustomize.py or usercustomize.py present (runs at Python startup)", 20,
 		regexp.MustCompile(`\b(sitecustomize|usercustomize)\.py\b`), nil, nil},
-	{name: "npm-registry", reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, match: inWords(npmCustomRegistry, npmTool,
-		mentions(regexp.MustCompile(`\b(npm|yarn|pnpm)\b`), regexp.MustCompile(`(?i)registry`)))},
+	{name: "npm-registry", reason: "npm/yarn/pnpm install from a custom registry (postinstall scripts run by default)", points: 30, re: npmrcWrite, match: inWords(npmCustomRegistry, npmTool,
+		mentions(regexp.MustCompile(`\b(npm|npx|yarn|pnpm|pnpx)\b`), regexp.MustCompile(`(?i)registry|config|@`)))},
 	{"db-client", "rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
 	{name: "git-clone", reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
@@ -411,59 +411,102 @@ func trustedURL(v string, schemes []string, hosts ...string) bool {
 }
 
 // npm takes any unambiguous prefix of an option, so --reg is --registry.
-var npmRegistryFlag = regexp.MustCompile(`(?i)^--(@[^:=]*:)?reg(i(s(t(r(y)?)?)?)?)?$`)
+var (
+	npmRegistryFlag = regexp.MustCompile(`(?i)^--(@[^:=]*:)?reg(i(s(t(r(y)?)?)?)?)?$`)
+	npmConfigFlag   = regexp.MustCompile(`(?i)^--(user|global)c(o(n(f(i(g)?)?)?)?)?$`)
+	npmRegistryKey  = regexp.MustCompile(`(?i)^((@[^:=]*:)?registry|npmRegistryServer)$`)
+	npmConfigVars   = regexp.MustCompile(`(?i)^npm_config_((@[^:=]*:)?registry|userconfig|globalconfig)$`)
+	npmGitSpec      = regexp.MustCompile(`^(?:[^@/:]+@)+([^@/:]+):`)
+	npmrcWrite      = regexp.MustCompile(`(>>?\|?\s*|\btee\s+(-\S+\s+)*)['"]?[^\s;&|<>'"]*\.(npmrc|yarnrc(\.yml)?)\b|\b(cp|mv|ln|install)\s[^;&|\n]*\s['"]?[^\s;&|'"]*\.(npmrc|yarnrc(\.yml)?)['"]?\s*($|[;&|)\n])`)
+)
 
-// npmInstalls are the subcommands that fetch and run packages; others,
-// such as view or whoami, only query a registry.
-var npmInstalls = []string{"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "install-test", "it", "ci", "clean-install", "ic", "install-clean", "isntall-clean", "install-ci-test", "cit", "update", "up", "upgrade", "exec", "x", "create", "init", "dlx"}
+var npmTools = []string{"npm", "npx", "yarn", "pnpm", "pnpx"}
 
-// npmCustomRegistry reports an npm, yarn or pnpm command, or an
-// npm_config_registry variable, that names a registry other than
-// npmjs.org. Every word after the first that names one of them is read,
-// whatever the subcommand, so options before it or a wrapper such as
-// sudo -u npm does not hide a --registry, and one with no value counts.
+// npmQueries are the npm and pnpm subcommands that fetch no package to
+// install or run. npm takes any unambiguous prefix of a subcommand and
+// camelCase for its dashes, so every other word, a prefix of one of these
+// included, counts as one that does.
+var npmQueries = []string{"view", "v", "info", "show", "whoami", "ls", "list", "la", "ll", "search", "s", "se", "find", "outdated", "owner", "author", "ping", "help", "help-search", "docs", "home", "bugs", "issues", "repo", "version", "root", "prefix", "config", "c", "get", "set", "run", "run-script", "rum", "urn", "test", "t", "tst", "start", "stop", "restart", "explain", "why", "fund", "audit", "login", "logout", "adduser", "add-user", "access", "token", "profile", "team", "star", "stars", "unstar", "completion", "doctor", "publish", "unpublish", "deprecate", "dist-tag", "pkg", "query", "sbom", "org", "hook"}
+
+// npmCustomRegistry reports an npm, npx, yarn or pnpm command, or one of
+// npmConfigVars, that names a registry other than npmjs.org, a config file
+// or a package by URL or git@host:path. Every word after the first that
+// names one of them is read, whatever the subcommand, so options before it
+// or a wrapper such as sudo -u npm does not hide a --registry, and one with
+// no value counts. It counts for yarn, npx and pnpx, and for npm and pnpm
+// unless their first word that is not an option is one of npmQueries with
+// no option before it, which could take that word as its value. npm config
+// set counts when it sets a registry.
 func npmCustomRegistry(words []string) bool {
 	if slices.ContainsFunc(words, func(w string) bool {
 		k, v, ok := strings.Cut(w, "=")
-		return ok && strings.EqualFold(k, "npm_config_registry") && customNpmRegistry(v)
+		return ok && npmConfigVars.MatchString(k) && (!npmRegistryKey.MatchString(k[len("npm_config_"):]) || customNpmRegistry(v))
 	}) {
 		return true
 	}
-	i := slices.IndexFunc(words, func(w string) bool {
-		switch filepath.Base(w) {
-		case "npm", "yarn", "pnpm":
-			return true
-		}
-		return false
-	})
+	i := slices.IndexFunc(words, func(w string) bool { return slices.Contains(npmTools, filepath.Base(w)) })
 	if i < 0 {
 		return false
 	}
 	args := words[i+1:]
-	install := filepath.Base(words[i]) == "yarn" || slices.ContainsFunc(args, func(w string) bool { return slices.Contains(npmInstalls, w) })
-	if !install {
+	var sub []string
+	custom, optionFirst := false, false
+	for j := 0; j < len(args); j++ {
+		w := args[j]
+		k, v, ok := strings.Cut(w, "=")
+		switch {
+		case npmRegistryFlag.MatchString(k):
+			if !ok {
+				if j+1 >= len(args) {
+					custom = true
+					continue
+				}
+				j++
+				v = args[j]
+			}
+			custom = custom || customNpmRegistry(v)
+		case npmConfigFlag.MatchString(k):
+			custom = true
+			if !ok {
+				j++
+			}
+		case strings.HasPrefix(w, "-"):
+			optionFirst = optionFirst || len(sub) == 0
+		case len(sub) > 0 && slices.Contains([]string{"config", "c", "set"}, sub[0]) && npmRegistryKey.MatchString(k):
+			sub = append(sub, k)
+			if !ok && j+1 < len(args) {
+				j++
+				v, ok = args[j], true
+			}
+			custom = custom || ok && customNpmRegistry(v)
+		default:
+			sub = append(sub, w)
+			custom = custom || (strings.Contains(w, "://") || strings.HasPrefix(w, "git+")) && customNpmRegistry(w) || npmGitHost(w)
+		}
+	}
+	if !custom {
 		return false
 	}
-	for j := 0; j < len(args); j++ {
-		k, v, ok := strings.Cut(args[j], "=")
-		if !npmRegistryFlag.MatchString(k) {
-			if !strings.HasPrefix(args[j], "-") && (strings.Contains(args[j], "://") || strings.HasPrefix(args[j], "git+")) && customNpmRegistry(args[j]) {
-				return true
-			}
-			continue
-		}
-		if !ok {
-			if j+1 >= len(args) {
-				return true
-			}
-			j++
-			v = args[j]
-		}
-		if customNpmRegistry(v) {
-			return true
-		}
+	switch tool := filepath.Base(words[i]); {
+	case tool == "yarn" || tool == "npx" || tool == "pnpx" || optionFirst || len(sub) == 0:
+		return true
+	case sub[0] == "audit":
+		return slices.Contains(sub[1:], "fix")
+	case sub[0] == "config" || sub[0] == "c":
+		return slices.Contains(sub, "set") && slices.ContainsFunc(sub, npmRegistryKey.MatchString)
+	case sub[0] == "set":
+		return slices.ContainsFunc(sub, npmRegistryKey.MatchString)
 	}
-	return false
+	return !slices.Contains(npmQueries, sub[0])
+}
+
+// npmGitHost reports a package spec that names a git repository as
+// user@host:path, also behind an alias such as x@git@host:path. A word
+// before the colon that is a spec type npm knows, such as npm: or file:,
+// is not a host.
+func npmGitHost(w string) bool {
+	m := npmGitSpec.FindStringSubmatch(w)
+	return m != nil && !slices.Contains([]string{"npm", "file", "link", "workspace", "github", "gitlab", "bitbucket", "gist", "git", "http", "https", "catalog", "jsr"}, m[1])
 }
 
 func customNpmRegistry(v string) bool {
