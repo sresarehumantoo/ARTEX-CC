@@ -91,7 +91,7 @@ func allowEntry(e string) (string, bool) {
 		return net.JoinHostPort(host, port), true
 	}
 	wild := strings.HasPrefix(host, "*.")
-	name := strings.TrimSuffix(strings.TrimPrefix(host, "*."), ".")
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(host, "*."), "."))
 	if name == "" || strings.ContainsAny(name, "*/:[]") {
 		return "", false
 	}

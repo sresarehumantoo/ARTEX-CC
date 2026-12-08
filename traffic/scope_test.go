@@ -117,6 +117,16 @@ func TestEgressAllowList(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"xn--bcher-kva.example", "[2001:db8::1]:443", "2001:db8::2"}) {
 		t.Errorf("normalized = %q, %v", got, err)
 	}
+	got, err = EgressAllowList("My_Host.Example, Svc_A.Example:8443")
+	if err != nil || !slices.Equal(got, []string{"my_host.example", "svc_a.example:8443"}) {
+		t.Errorf("names IDNA rejects = %q, %v, want them lowercased", got, err)
+	}
+	tr := &Traffic{}
+	tr.SetEgressPolicy(EgressBlock, got)
+	tr.SetScope(scopeOf())
+	if v := tr.egressVerdict("my_host.example", 80); v.class != destInfra {
+		t.Errorf("my_host.example class %s, want %s", v.class, destInfra)
+	}
 	if _, err := EgressAllowList("10.0.0.0/33"); err == nil || !strings.Contains(err.Error(), "neither") {
 		t.Errorf("bad CIDR error = %v, want it named as an invalid entry", err)
 	}
