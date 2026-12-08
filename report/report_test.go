@@ -514,6 +514,9 @@ func TestEvidenceWithFenceStaysInBlock(t *testing.T) {
 		if !strings.HasSuffix(md[:i], "\n````\n") || !strings.HasPrefix(md[i+len(ev):], "\n````\n") {
 			t.Errorf("%s: evidence is not wrapped in a four-backtick fence:\n%s", name, md)
 		}
+	}
+}
+
 func TestMarkdownSOWWindow(t *testing.T) {
 	t.Parallel()
 	et := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)

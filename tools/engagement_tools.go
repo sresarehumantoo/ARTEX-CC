@@ -136,7 +136,7 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 				if remaining <= 0 {
 					msg += "\nWARNING: the SOW window has ended"
 				} else {
-					msg += fmt.Sprintf("\nSOW window ends in %s", shortEngagementDuration(remaining))
+					msg += fmt.Sprintf("\nSOW window ends in %s", shortDuration(remaining))
 				}
 			}
 			return textResult(msg), nil
@@ -351,16 +351,3 @@ func makeListCoverageGaps(store Store, taskID, explorationID int64) Tool {
 	}
 }
 
-func shortEngagementDuration(d time.Duration) string {
-	s := d.Truncate(time.Minute).String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	if s == "0s" {
-		return "0s"
-	}
-	return s
-}

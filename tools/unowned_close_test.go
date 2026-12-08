@@ -60,7 +60,6 @@ func TestGoalMetWarnsAboutUnrestoredChanges(t *testing.T) {
 }
 
 func TestGoalMetIncludesSOWWindow(t *testing.T) {
-	t.Parallel()
 	past := time.Now().Add(-1 * time.Hour)
 	EndTime = &past
 	t.Cleanup(func() { EndTime = nil })
