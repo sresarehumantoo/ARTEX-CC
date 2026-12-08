@@ -133,6 +133,19 @@ func TestAlertDedup(t *testing.T) {
 	}
 }
 
+func TestAlertVariantSplitsDedup(t *testing.T) {
+	l, sink, _ := openDetect(t, Options{})
+	for _, v := range []string{"flag", "flag", "block", "block"} {
+		if err := l.Alert(StreamTarget, Alert{Rule: ruleOut, Severity: AlertWarning, Reason: v, Domain: "evil.test", Variant: v}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sink.alerts()
+	if len(got) != 2 || got[0].Body != "flag" || got[1].Body != "block" || got[1].Attrs["artex.alert.count"] != int64(1) {
+		t.Fatalf("got %d alerts, want one per variant", len(got))
+	}
+}
+
 func TestAlertRepeatsWrittenOnClose(t *testing.T) {
 	l, sink, _ := openDetect(t, Options{})
 	for range 3 {

@@ -24,7 +24,7 @@ func TestAlertKeysAreCapped(t *testing.T) {
 	l, sink, _ := openDetect(t, Options{})
 	l.detect.mu.Lock()
 	for i := range maxAlertKeys {
-		l.detect.states[alertKey{"scope.out", "", fmt.Sprintf("d%d.test", i)}] = &alertState{}
+		l.detect.states[alertKey{"scope.out", "", fmt.Sprintf("d%d.test", i), ""}] = &alertState{}
 	}
 	l.detect.mu.Unlock()
 	for range 2 {

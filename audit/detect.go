@@ -45,7 +45,7 @@ type Correlation struct {
 	Severity AlertSeverity
 }
 
-type alertKey struct{ signal, identity, domain string }
+type alertKey struct{ signal, identity, domain, variant string }
 
 type alertState struct {
 	first, last time.Time
@@ -160,7 +160,7 @@ func (d *detections) raise(stream Stream, a Alert) (Event, bool, error) {
 	id := identityKey(&a)
 	d.correlate(id, &a)
 
-	key := alertKey{a.Rule.Name, id, a.Domain}
+	key := alertKey{a.Rule.Name, id, a.Domain, a.Variant}
 	st := d.states[key]
 	if st == nil {
 		st = &alertState{first: a.Time, last: a.Time}

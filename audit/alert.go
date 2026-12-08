@@ -61,6 +61,9 @@ type Alert struct {
 	ExchangeID     string
 	// Attrs holds the detector's own fields.
 	Attrs map[string]any
+	// Variant joins the dedup key, for an alert whose repeats differ in a
+	// way that matters, such as the action a policy took. It is not written.
+	Variant string
 	// NoDedup writes every occurrence in full, for alerts whose details
 	// matter each time, such as audit.tamper, or that their source already
 	// rate-limits. It is still counted.
