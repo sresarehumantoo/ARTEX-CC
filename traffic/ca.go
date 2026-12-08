@@ -74,6 +74,9 @@ func loadCA(dir string) (cert.CA, error) {
 // openCADir creates dir/_ca if missing and opens it as a root, refusing a dir or
 // _ca that is a symlink: os.OpenRoot would follow it.
 func openCADir(dir string) (*os.Root, error) {
+	if err := checkCADirs(dir); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "_ca"), 0o755); err != nil {
 		return nil, err
 	}
@@ -92,10 +95,38 @@ func openCADir(dir string) (*os.Root, error) {
 	return openCheckedRoot(filepath.Join(dir, "_ca"), want, func() (*os.Root, error) { return root.OpenRoot("_ca") })
 }
 
+// checkCADirs refuses a dir or dir/_ca that exists but is a symlink or not a
+// directory, before anything is created through it.
+func checkCADirs(dir string) error {
+	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
+		fi, err := os.Lstat(d)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := realDir(d, fi); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func realDir(shown string, fi os.FileInfo) error {
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink", shown)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory (%s)", shown, fi.Mode().Type())
+	}
+	return nil
+}
+
 // openCheckedRoot opens a root and makes sure it is the directory want described.
 func openCheckedRoot(shown string, want os.FileInfo, open func() (*os.Root, error)) (*os.Root, error) {
-	if !want.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory (%s)", shown, want.Mode().Type())
+	if err := realDir(shown, want); err != nil {
+		return nil, err
 	}
 	root, err := open()
 	if err != nil {

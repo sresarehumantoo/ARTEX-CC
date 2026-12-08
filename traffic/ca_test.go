@@ -183,7 +183,7 @@ func TestOpenRefusesSymlinkedCADir(t *testing.T) {
 		tr.Close()
 		t.Fatal("Open accepted a symlinked _ca")
 	}
-	if !strings.Contains(err.Error(), "not a directory") {
+	if !strings.Contains(err.Error(), "is a symlink") {
 		t.Fatalf("err = %v", err)
 	}
 	entries, err := os.ReadDir(outside)
@@ -193,4 +193,34 @@ func TestOpenRefusesSymlinkedCADir(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("files written outside: %v", entries)
 	}
+}
+
+func TestOpenRefusesSymlinkedTrafficDir(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.Chmod(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "traffic")
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err == nil {
+		tr.Close()
+		t.Fatal("Open accepted a symlinked traffic directory")
+	}
+	if !strings.Contains(err.Error(), "is a symlink") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := CreateCA(dir); err == nil || !strings.Contains(err.Error(), "is a symlink") {
+		t.Fatalf("CreateCA err = %v", err)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("files written outside: %v", entries)
+	}
+	assertMode(t, outside, 0o755)
 }

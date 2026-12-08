@@ -371,6 +371,9 @@ func Open(dir, addr string) (*Traffic, error) {
 	if host, port, err := net.SplitHostPort(addr); err == nil && port == "0" {
 		addr = net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	}
+	if err := checkCADirs(dir); err != nil {
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
 	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
