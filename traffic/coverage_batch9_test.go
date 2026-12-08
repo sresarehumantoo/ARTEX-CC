@@ -654,49 +654,6 @@ func TestStartReturnsErrServerClosedAfterShutdown(t *testing.T) {
 	}
 }
 
-func TestValidateProxyURL(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		raw     string
-		wantErr bool
-	}{
-		{"http://proxy.test:8080", false},
-		{"https://proxy.test:443", false},
-		{"socks5://proxy.test:1080", false},
-		{"http://user:pass@proxy.test:8080", false},
-		{"proxy.test:8080", true},
-		{"ftp://proxy.test:8080", true},
-		{"http://", true},
-		{"", true},
-	} {
-		_, err := validateProxyURL(tc.raw)
-		if (err != nil) != tc.wantErr {
-			t.Fatalf("validateProxyURL(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
-		}
-	}
-}
-
-func TestSetUpstreamProxy(t *testing.T) {
-	t.Parallel()
-	tr := openTestTraffic(t)
-
-	if err := tr.SetUpstreamProxy("http://proxy.test:8080"); err != nil {
-		t.Fatal(err)
-	}
-	if u := tr.upstream.Load(); u == nil || u.Host != "proxy.test:8080" {
-		t.Fatalf("upstream = %v", u)
-	}
-	if err := tr.SetUpstreamProxy(""); err != nil {
-		t.Fatal(err)
-	}
-	if tr.upstream.Load() != nil {
-		t.Fatal("expected nil after clear")
-	}
-	if err := tr.SetUpstreamProxy("not-a-url"); err == nil {
-		t.Fatal("expected error")
-	}
-}
-
 func TestPage(t *testing.T) {
 	t.Parallel()
 	tr := openTestTraffic(t)

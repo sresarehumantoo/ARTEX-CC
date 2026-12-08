@@ -282,11 +282,6 @@ type Traffic struct {
 	// pinned is the address each passthrough host:port is dialed to, chosen
 	// by reachable and kept for passthroughTTL.
 	pinned sync.Map // host:port(string) -> pinnedAddr
-	// upstream is the global egress proxy every captured request is forwarded
-	// through (nil = dial targets directly). Both the intercepted and the
-	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
-	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
-	upstream atomic.Pointer[url.URL]
 	// proxyAuth holds the credentials clients other than loopback must send in
 	// Proxy-Authorization. Nil refuses every non-loopback client.
 	proxyAuth atomic.Pointer[url.Userinfo]
@@ -429,15 +424,11 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
 	}
-	// Upstream selection. By default (no global egress proxy set) targets are
-	// dialed DIRECTLY: go-mitmproxy's own default upstream uses
+	// Targets are dialed directly: go-mitmproxy's default upstream uses
 	// http.ProxyFromEnvironment, so an HTTP_PROXY/HTTPS_PROXY in the environment
 	// (a VPN/system proxy) would make it forward target requests through that
-	// external proxy — which can't reach the target → 502. Returning nil forces
-	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
-	// every captured request — intercepted AND transparently tunneled — is
-	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	// external proxy, which can't reach the target, and answer 502.
+	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
 	p.SetAuthProxy(t.authorizeClient)
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
@@ -649,7 +640,7 @@ func (t *Traffic) admitConnect(w http.ResponseWriter, req *http.Request) (bool, 
 		http.Error(w, msg, http.StatusForbidden)
 		return false, errors.New(msg)
 	}
-	if len(addrs) > 0 && net.ParseIP(host) == nil && t.upstream.Load() == nil && t.tunneling(host) {
+	if len(addrs) > 0 && net.ParseIP(host) == nil && t.tunneling(host) {
 		req.URL.Host = net.JoinHostPort(t.pinAddr(req.Context(), req.Host, addrs, port).String(), portStr)
 	}
 	return true, nil
@@ -663,7 +654,7 @@ func (t *Traffic) passThrough(req *http.Request) bool {
 	if !t.tunneling(hostOnly(req.Host)) {
 		return false
 	}
-	return t.refusals.Load() == nil || t.upstream.Load() != nil || net.ParseIP(req.URL.Hostname()) != nil
+	return t.refusals.Load() == nil || net.ParseIP(req.URL.Hostname()) != nil
 }
 
 // reachableTimeout bounds each connection attempt reachable makes, and
@@ -762,24 +753,6 @@ func (t *Traffic) isProxyCredential(user, pass string) bool {
 	return subtle.ConstantTimeCompare([]byte(user+":"+pass), []byte(want.Username()+":"+wantPass)) == 1
 }
 
-// SetUpstreamProxy points every captured request at a global egress proxy
-// (http/https/socks5, optional user:pass in the URL). An empty raw string clears
-// it, restoring direct dialing. The change is atomic and takes effect on the next
-// connection — no restart, no proxy rebuild. go-mitmproxy dials all three schemes
-// itself, so socks5 works uniformly here regardless of the target tool.
-func (t *Traffic) SetUpstreamProxy(raw string) error {
-	if strings.TrimSpace(raw) == "" {
-		t.upstream.Store(nil)
-		return nil
-	}
-	u, err := validateProxyURL(raw)
-	if err != nil {
-		return err
-	}
-	t.upstream.Store(u)
-	return nil
-}
-
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
 // is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
 // its request saw for its response as well.
@@ -787,27 +760,6 @@ func (t *Traffic) SetRewriteRules(s *rewrite.Set) { t.rewriteRules.Store(s) }
 
 // RewriteRules returns the snapshot last published, nil when there is none.
 func (t *Traffic) RewriteRules() *rewrite.Set { return t.rewriteRules.Load() }
-
-// validateProxyURL parses and checks a proxy URL (http/https/socks5, optional
-// user:pass), returning the parsed URL.
-func validateProxyURL(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("parse proxy address %q: %w", raw, err)
-	}
-	switch u.Scheme {
-	case "http", "https", "socks5":
-	case "":
-		return nil, fmt.Errorf("proxy %q is missing a scheme (use http://, https://, or socks5://)", raw)
-	default:
-		return nil, fmt.Errorf("unsupported proxy scheme %q (use http, https, or socks5)", u.Scheme)
-	}
-	if u.Host == "" {
-		return nil, fmt.Errorf("proxy %q is missing a host", raw)
-	}
-	return u, nil
-}
 
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
 // the MITM proxy (go-mitmproxy writes it here on first start).

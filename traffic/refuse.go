@@ -68,8 +68,6 @@ func (t *Traffic) SetRefusals(r *Refusals) { t.refusals.Store(r) }
 // address that decided it, and every address host resolved to, none when
 // there are no refusals. err is a failed lookup of a name, which fails
 // closed: a passthrough tunnel is dialed only to an address checked here.
-// Through an upstream proxy, which may resolve names this host cannot, a
-// failed lookup refuses nothing.
 func (t *Traffic) refusal(ctx context.Context, host string, port int) (why string, addr netip.Addr, addrs []netip.Addr, err error) {
 	r := t.refusals.Load()
 	if r == nil {
@@ -77,9 +75,6 @@ func (t *Traffic) refusal(ctx context.Context, host string, port int) (why strin
 	}
 	addrs, err = resolveHost(ctx, host)
 	if err != nil {
-		if t.upstream.Load() != nil {
-			err = nil
-		}
 		return "", netip.Addr{}, nil, err
 	}
 	gateway := t.anthropicConfigured(host, port)
@@ -142,7 +137,7 @@ func (r *Refusals) Control(ctx context.Context, _, address string, _ syscall.Raw
 func (t *Traffic) dialChecked(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := net.Dialer{ControlContext: func(ctx context.Context, _, address string, _ syscall.RawConn) error {
 		r := t.refusals.Load()
-		if r == nil || t.upstream.Load() != nil {
+		if r == nil {
 			return nil
 		}
 		ap, err := netip.ParseAddrPort(address)
@@ -280,10 +275,10 @@ func (t *Traffic) refuseRequest(f *mproxy.Flow) bool {
 
 // checkServerConn closes a connection the proxy just made to a refused
 // address, which a name can resolve to between the check before the dial
-// and the dial itself. Through an upstream proxy the peer is that proxy.
+// and the dial itself.
 func (t *Traffic) checkServerConn(cc *mproxy.ConnContext) {
 	r := t.refusals.Load()
-	if r == nil || t.upstream.Load() != nil || cc.ServerConn == nil || cc.ServerConn.Conn == nil {
+	if r == nil || cc.ServerConn == nil || cc.ServerConn.Conn == nil {
 		return
 	}
 	ap, err := netip.ParseAddrPort(cc.ServerConn.Conn.RemoteAddr().String())
