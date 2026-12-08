@@ -75,7 +75,7 @@ func inWords(f func([]string) bool, tool func([]string) int, mentioned func(stri
 		}
 		return slices.ContainsFunc(shellPipeline(cmd), func(seg segment) bool {
 			words := dropRedirects(seg.words)
-			if f(words) || slices.ContainsFunc(envSplitStrings(words), match) {
+			if f(words) || match(envSplitString(words)) {
 				return true
 			}
 			i := tool(words)
@@ -85,34 +85,39 @@ func inWords(f func([]string) bool, tool func([]string) int, mentioned func(stri
 	return match
 }
 
-// envSplitStrings is the command lines env -S, or --split-string, is given
-// in words, which env splits into its command and arguments.
-func envSplitStrings(words []string) []string {
+// envSplitString is the command line env -S, or --split-string or one of
+// its abbreviations, is given in words: the string, with each \_ read as
+// the space env splits it at, followed by the words after it, which env
+// appends to the command the string names.
+func envSplitString(words []string) string {
 	e := named("env")(words)
 	if e < 0 {
-		return nil
+		return ""
 	}
-	var out []string
 	for k := e + 1; k < len(words); k++ {
 		w := words[k]
-		rest, ok := "", false
+		name, rest, _ := strings.Cut(w, "=")
+		ok := false
 		switch {
-		case w == "--split-string":
-			ok = true
-		case strings.HasPrefix(w, "--split-string="):
-			rest, ok = strings.TrimPrefix(w, "--split-string="), true
-		case strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "S"):
+		case strings.HasPrefix(w, "--"):
+			ok = len(name) > 2 && strings.HasPrefix("--split-string", name)
+		case strings.HasPrefix(w, "-") && strings.Contains(w, "S"):
 			rest, ok = w[strings.IndexByte(w, 'S')+1:], true
 		}
-		if ok && rest == "" && k+1 < len(words) {
+		if !ok {
+			continue
+		}
+		if rest == "" && k+1 < len(words) {
 			k++
 			rest = words[k]
 		}
-		if rest != "" {
-			out = append(out, rest)
+		line := strings.ReplaceAll(rest, `\_`, " ")
+		for _, a := range words[k+1:] {
+			line += " " + shellQuote(a)
 		}
+		return line
 	}
-	return out
+	return ""
 }
 
 var hereDoc = regexp.MustCompile(`<<($|[^<])`)

