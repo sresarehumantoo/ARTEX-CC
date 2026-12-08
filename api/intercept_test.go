@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInterceptRulesCRUD(t *testing.T) {
@@ -756,6 +757,22 @@ func TestShellRiskNucleiEnvAndFileAccess(t *testing.T) {
 	}
 	if got := ShellRisk("nuclei -u http://t.htb -code -ev -lfa").Score; got < 30+20+20 {
 		t.Errorf("combined score = %d, want at least 70", got)
+	}
+}
+
+func TestShellRiskLinear(t *testing.T) {
+	const size = 128 << 10
+	timed := func(unit string) time.Duration {
+		cmd := strings.Repeat(unit, size/len(unit)) + "x"
+		start := time.Now()
+		ShellRisk(cmd)
+		return time.Since(start)
+	}
+	base := timed("a ")
+	for _, unit := range []string{"env -Sx ", "env -S'env -Sx' ", "pip ", "uv ", "uvx --with ", "uv run --with ", "pipx run --spec ", "npm ", "npx --package ", "pnpm dlx ", "git ", "git -C ", "git clone https://github.com/a/b ", "git submodule add ../x ", "git -c alias.x=y ", "git config set ", "git clone --config "} {
+		if d := timed(unit); d > 4*base+time.Second {
+			t.Errorf("%q repeated to %d bytes took %v, plain words %v", unit, size, d, base)
+		}
 	}
 }
 

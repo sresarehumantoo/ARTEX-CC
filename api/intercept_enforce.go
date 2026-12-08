@@ -67,32 +67,41 @@ type riskSignal struct {
 // arguments are unknown and count as a match. The reader takes a here-doc's
 // lines for commands, so a quote in one can join the lines after it into a
 // word; where cmd holds one, mentioned decides from the text as written.
+// The command an env -S runs is read the same way, up to maxEnvSplits
+// deep; one nested deeper counts as a match.
 func inWords(f func([]string) bool, tool func([]string) int, mentioned func(string) bool) func(string) bool {
-	var match func(string) bool
-	match = func(cmd string) bool {
+	return func(cmd string) bool {
 		if hereDoc.MatchString(cmd) && mentioned(cmd) {
 			return true
 		}
 		return slices.ContainsFunc(shellPipeline(cmd), func(seg segment) bool {
 			words := dropRedirects(seg.words)
-			if f(words) || match(envSplitString(words)) {
-				return true
+			for range maxEnvSplits + 1 {
+				if f(words) {
+					return true
+				}
+				if i := tool(words); i >= 0 && (seg.subst || seg.limited || slices.ContainsFunc(words[i+1:], unknownWord)) {
+					return true
+				}
+				if words = envSplitWords(words); words == nil {
+					return false
+				}
 			}
-			i := tool(words)
-			return i >= 0 && (seg.subst || seg.limited || slices.ContainsFunc(words[i+1:], unknownWord))
+			return true
 		})
 	}
-	return match
 }
 
-// envSplitString is the command line env -S, or --split-string or one of
-// its abbreviations, is given in words: the string, with each \_ read as
-// the space env splits it at, followed by the words after it, which env
-// appends to the command the string names.
-func envSplitString(words []string) string {
+const maxEnvSplits = 4
+
+// envSplitWords is the command env -S, or --split-string or one of its
+// abbreviations, runs in words, nil for none: the words of the string,
+// with each \_ read as the space env splits it at, followed by the words
+// after it, which env appends to them.
+func envSplitWords(words []string) []string {
 	e := named("env")(words)
 	if e < 0 {
-		return ""
+		return nil
 	}
 	for k := e + 1; k < len(words); k++ {
 		w := words[k]
@@ -111,13 +120,9 @@ func envSplitString(words []string) string {
 			k++
 			rest = words[k]
 		}
-		line := strings.ReplaceAll(rest, `\_`, " ")
-		for _, a := range words[k+1:] {
-			line += " " + shellQuote(a)
-		}
-		return line
+		return slices.Concat(slices.Concat(shellSegments(strings.ReplaceAll(rest, `\_`, " "))...), words[k+1:])
 	}
-	return ""
+	return nil
 }
 
 var hereDoc = regexp.MustCompile(`<<($|[^<])`)
@@ -161,15 +166,17 @@ func named(tools ...string) func([]string) int {
 // pipSourceVars, -1 for none. The program uvx or a run form runs takes its
 // own arguments, which routinely hold expansions.
 func pipTool(words []string) int {
-	for i, w := range words {
-		k, _, ok := strings.Cut(w, "=")
+	for i := 0; i < len(words); i++ {
+		k, _, ok := strings.Cut(words[i], "=")
 		if ok && (slices.Contains(pipIndexVars, strings.ToUpper(k)) || slices.Contains(pipSourceVars, strings.ToUpper(k))) {
 			return i
 		}
-		if pipWord(w) {
-			if _, run := pipArgs(words, i); !run {
+		if pipWord(words[i]) {
+			args, run := pipArgs(words, i)
+			if !run {
 				return i
 			}
+			i += max(len(args)-1, 0)
 		}
 	}
 	return -1
@@ -188,19 +195,19 @@ func npmTool(words []string) int {
 // clone, submodule add, remote add or set-url, or of a git-core program
 // for one of them, -1 for none.
 func cloneTool(words []string) int {
-	for g, w := range words {
-		switch filepath.Base(w) {
-		case "git":
-			rest := words[g+1:]
-			if slices.Contains(rest, "clone") || slices.Contains(rest, "set-url") || slices.Contains(rest, "add") && (slices.Contains(rest, "submodule") || slices.Contains(rest, "remote")) {
-				return g
-			}
-		case "git-clone", "git-submodule", "git-remote":
-			return g
-		}
+	core := slices.IndexFunc(words, func(w string) bool { return slices.Contains(gitRepoPrograms, filepath.Base(w)) })
+	g := named("git")(words)
+	if g < 0 || core >= 0 && core < g {
+		return core
 	}
-	return -1
+	rest := words[g+1:]
+	if slices.Contains(rest, "clone") || slices.Contains(rest, "set-url") || slices.Contains(rest, "add") && (slices.Contains(rest, "submodule") || slices.Contains(rest, "remote")) {
+		return g
+	}
+	return core
 }
+
+var gitRepoPrograms = []string{"git-clone", "git-submodule", "git-remote"}
 
 // shellRiskBase is the score of a command that matches no signal. A
 // destructive or reverse-shell signal alone reaches high (70).
@@ -422,9 +429,10 @@ func pipArgs(words []string, i int) ([]string, bool) {
 // or pipSourceVars, that takes packages from somewhere other than PyPI over
 // https: an index or extra index on another host, find-links, a config
 // file other than /dev/null, a git+ requirement or any other URL it is
-// given. Every word after each that names one of them is read, so pip's own
-// options, a subcommand other than install, or a wrapper such as sudo -u
-// pip before it does not hide one.
+// given. Every word after the first that names one of them and runs no
+// program of its own is read, once, so pip's own options, a subcommand
+// other than install, or a wrapper such as sudo -u pip before it does not
+// hide one; a run form is read up to its program, which is read next.
 func pipCustomIndex(words []string) bool {
 	for _, w := range words {
 		k, v, _ := strings.Cut(w, "=")
@@ -438,14 +446,18 @@ func pipCustomIndex(words []string) bool {
 			return true
 		}
 	}
-	for i, w := range words {
-		if !pipWord(w) {
+	for i := 0; i < len(words); i++ {
+		if !pipWord(words[i]) {
 			continue
 		}
 		args, run := pipArgs(words, i)
-		if run && slices.ContainsFunc(args, unknownWord) || pipIndexArgs(args) {
+		if !run {
+			return pipIndexArgs(args)
+		}
+		if slices.ContainsFunc(args, unknownWord) || pipIndexArgs(args) {
 			return true
 		}
+		i += max(len(args)-1, 0)
 	}
 	return false
 }
@@ -619,26 +631,34 @@ var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
 
 // untrustedClone reports a git clone, submodule add, remote add or remote
 // set-url of anything but a GitHub, GitLab or Bitbucket URL, also through
-// a git-core program such as /usr/lib/git-core/git-clone.
+// a git-core program such as /usr/lib/git-core/git-clone. A git before it,
+// such as sudo -u git's user, does not hide it; the first one whose
+// arguments are read decides, since they hold every later word.
 func untrustedClone(words []string) bool {
-	for g, w := range words {
-		switch b := filepath.Base(w); b {
-		case "git":
-			if untrustedCloneAt(words, g) {
-				return true
+	for g := 0; g < len(words); g++ {
+		b := filepath.Base(words[g])
+		switch {
+		case b == "git":
+			j := gitSubcommand(words, g)
+			if j >= len(words) {
+				return false
 			}
-		case "git-clone", "git-submodule", "git-remote":
-			if untrustedRepos(strings.TrimPrefix(b, "git-"), words[g+1:]) {
-				return true
+			if untrusted, read := untrustedRepos(words[j], words[j+1:]); read {
+				return untrusted
+			}
+			g = j - 1
+		case slices.Contains(gitRepoPrograms, b):
+			if untrusted, read := untrustedRepos(strings.TrimPrefix(b, "git-"), words[g+1:]); read {
+				return untrusted
 			}
 		}
 	}
 	return false
 }
 
-// untrustedCloneAt is untrustedClone for the git at words[g], so a git
-// before it, such as sudo -u git's user, does not hide it.
-func untrustedCloneAt(words []string, g int) bool {
+// gitSubcommand is the index of the subcommand of the git at words[g],
+// past git's own options, len(words) for none.
+func gitSubcommand(words []string, g int) int {
 	j := g + 1
 	for j < len(words) && strings.HasPrefix(words[j], "-") {
 		switch words[j] {
@@ -647,30 +667,32 @@ func untrustedCloneAt(words []string, g int) bool {
 		}
 		j++
 	}
-	return j < len(words) && untrustedRepos(words[j], words[j+1:])
+	return j
 }
 
 // untrustedRepos reports git subcommand sub, given args, taking a
 // repository from anything but a GitHub, GitLab or Bitbucket URL, each
 // repository-like argument judged on its own host, or a clone given a
-// template directory, whose hooks run on checkout from any host.
-func untrustedRepos(sub string, args []string) bool {
+// template directory, whose hooks run on checkout from any host. A clone
+// of a local path counts, a submodule or remote added from one does not.
+// read reports whether sub is one whose arguments it reads.
+func untrustedRepos(sub string, args []string) (untrusted, read bool) {
 	switch sub {
 	case "clone":
 		if slices.ContainsFunc(args, func(a string) bool {
 			name, _, _ := strings.Cut(a, "=")
 			return len(name) > 3 && strings.HasPrefix("--template", name)
 		}) {
-			return true
+			return true, true
 		}
 	case "submodule", "remote":
 		k := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
 		if k < 0 || args[k] != "add" && (sub != "remote" || args[k] != "set-url") {
-			return false
+			return false, false
 		}
 		args = args[k+1:]
 	default:
-		return false
+		return false, false
 	}
 	urls := 0
 	for _, a := range args {
@@ -679,10 +701,10 @@ func untrustedRepos(sub string, args []string) bool {
 		case strings.HasPrefix(a, "-"):
 			continue
 		case strings.ContainsAny(a, "$`"):
-			return true
+			return true, true
 		case strings.Contains(a, "://"):
 			if !trustedURL(a, []string{"https", "ssh", "git+ssh", "ssh+git"}, "github.com", "gitlab.com", "bitbucket.org") {
-				return true
+				return true, true
 			}
 			urls++
 			continue
@@ -695,10 +717,10 @@ func untrustedRepos(sub string, args []string) bool {
 		switch strings.TrimSuffix(strings.ToLower(host), ".") {
 		case "github.com", "gitlab.com", "bitbucket.org":
 		default:
-			return true
+			return true, true
 		}
 	}
-	return urls == 0
+	return urls == 0 && sub == "clone", true
 }
 
 // unquotedCommand is cmd as its words read once the shell removes quotes
