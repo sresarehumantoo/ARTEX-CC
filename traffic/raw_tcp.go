@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// RawTCPStream is one recorded raw TCP connection relayed by the opt-in SOCKS5
+// RawTCPStream is one recorded raw TCP connection relayed by the SOCKS5
 // listener. It never creates an HTTP exchanges row.
 type RawTCPStream struct {
 	ID         string `json:"id"`
@@ -29,6 +29,7 @@ type RawTCPStream struct {
 	C2SBlob    string `json:"c2s_blob,omitempty"`
 	S2CPreview []byte `json:"s2c_preview,omitempty"`
 	S2CBlob    string `json:"s2c_blob,omitempty"`
+	Attribution
 }
 
 // RawTCPFilter narrows ListRawTCPStreams queries.
@@ -154,15 +155,18 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	identity, tagValid, client := attributionArgs(rec.Attribution)
 	if _, err := tx.Exec(`
 INSERT INTO raw_tcp_streams(
   id, protocol, host, port, started_at, ended_at, duration_ms,
-  c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob
-) VALUES(?, 'tcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob,
+  identity, tag_valid, client_addr
+) VALUES(?, 'tcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, strings.ToLower(strings.TrimSpace(rec.Host)), rec.Port,
 		started.UnixMilli(), ended.UnixMilli(), durMs,
 		rec.C2SBytes, rec.S2CBytes, trunc,
 		c2sPrev, nullIfEmpty(c2sBlob), s2cPrev, nullIfEmpty(s2cBlob),
+		identity, tagValid, client,
 	); err != nil {
 		return "", fmt.Errorf("insert raw_tcp_streams: %w", err)
 	}
@@ -190,13 +194,16 @@ func (t *Traffic) GetRawTCPStream(id string) (*RawTCPStream, error) {
 	}
 	var s RawTCPStream
 	var trunc int
-	var c2sBlob, s2cBlob sql.NullString
+	var c2sBlob, s2cBlob, identity, client sql.NullString
+	var tagValid sql.NullBool
 	err := t.db.QueryRow(`
 SELECT id, protocol, host, port, started_at, ended_at, duration_ms,
-       c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob
+       c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob,
+       identity, tag_valid, client_addr
 FROM raw_tcp_streams WHERE id = ?`, id).Scan(
 		&s.ID, &s.Protocol, &s.Host, &s.Port, &s.StartedAt, &s.EndedAt, &s.DurationMs,
 		&s.C2SBytes, &s.S2CBytes, &trunc, &s.C2SPreview, &c2sBlob, &s.S2CPreview, &s2cBlob,
+		&identity, &tagValid, &client,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -207,6 +214,7 @@ FROM raw_tcp_streams WHERE id = ?`, id).Scan(
 	s.Truncated = trunc != 0
 	s.C2SBlob = c2sBlob.String
 	s.S2CBlob = s2cBlob.String
+	s.Attribution = scanAttribution(identity, client, tagValid)
 	return &s, nil
 }
 
@@ -251,7 +259,8 @@ func (t *Traffic) ListRawTCPStreams(f RawTCPFilter) ([]RawTCPStream, int, error)
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := t.db.Query(`
 SELECT id, protocol, host, port, started_at, ended_at, duration_ms,
-       c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob
+       c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob,
+       identity, tag_valid, client_addr
 FROM raw_tcp_streams`+where+`
 ORDER BY started_at DESC, id DESC
 LIMIT ? OFFSET ?`, qArgs...)
@@ -264,16 +273,19 @@ LIMIT ? OFFSET ?`, qArgs...)
 	for rows.Next() {
 		var s RawTCPStream
 		var trunc int
-		var c2sBlob, s2cBlob sql.NullString
+		var c2sBlob, s2cBlob, identity, client sql.NullString
+		var tagValid sql.NullBool
 		if err := rows.Scan(
 			&s.ID, &s.Protocol, &s.Host, &s.Port, &s.StartedAt, &s.EndedAt, &s.DurationMs,
 			&s.C2SBytes, &s.S2CBytes, &trunc, &s.C2SPreview, &c2sBlob, &s.S2CPreview, &s2cBlob,
+			&identity, &tagValid, &client,
 		); err != nil {
 			return nil, 0, err
 		}
 		s.Truncated = trunc != 0
 		s.C2SBlob = c2sBlob.String
 		s.S2CBlob = s2cBlob.String
+		s.Attribution = scanAttribution(identity, client, tagValid)
 		out = append(out, s)
 	}
 	return out, total, rows.Err()
@@ -293,4 +305,18 @@ func (t *Traffic) CountRawTCPStreams(host string) (int, error) {
 	}
 	err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams WHERE host = ?`, h).Scan(&n)
 	return n, err
+}
+
+// deleteRawTCPWhere removes the raw TCP streams matching the condition and
+// their blob references.
+func deleteRawTCPWhere(tx *sql.Tx, where string, args ...any) (int64, error) {
+	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE exchange_id IN (SELECT id FROM raw_tcp_streams WHERE `+where+`)`, args...); err != nil {
+		return 0, fmt.Errorf("delete raw tcp blob references: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM raw_tcp_streams WHERE `+where, args...)
+	if err != nil {
+		return 0, fmt.Errorf("delete raw tcp streams: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }

@@ -122,3 +122,38 @@ func TestTunnelEventsMatchSchema(t *testing.T) {
 	replace := append(portReplacements(u.Host, "8443"), portReplacements(closed, "9443")...)
 	schematest.Check(t, audit.EventTunnel, lines, replace...)
 }
+
+func TestTCPEventsMatchSchema(t *testing.T) {
+	target := echoServer(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := ln.Addr().String()
+	ln.Close()
+
+	tr := openTestTraffic(t)
+	tr.SetTagKey(testTagKey)
+	log, path := openFixtureLog(t)
+	tr.SetAudit(log)
+	proxy := startSOCKS5(t, tr, SOCKS5Config{MaxBytesPerDir: 4})
+
+	mac, _ := MintProxyTag(testTagKey, "chat/fixture")
+	c, _ := socksConnect(t, proxy, target, "chat/fixture", mac)
+	echo(t, c, "ping")
+	c.Close()
+	schematest.ReadLines(t, path, 1)
+
+	c, _ = socksConnect(t, proxy, target, "", "")
+	echo(t, c, "truncated")
+	c.Close()
+	schematest.ReadLines(t, path, 2)
+
+	if _, rep := socksConnect(t, proxy, closed, "", ""); rep == socks5RepSuccess {
+		t.Fatal("CONNECT to a closed port succeeded")
+	}
+
+	lines := schematest.ReadLines(t, path, 3)
+	replace := append(portReplacements(target, "7000"), portReplacements(closed, "7001")...)
+	schematest.Check(t, audit.EventTCP, lines, replace...)
+}

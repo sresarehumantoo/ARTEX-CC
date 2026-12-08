@@ -4,4 +4,5 @@ package audit
 const (
 	EventHTTP   = "artex.http"
 	EventTunnel = "artex.tunnel"
+	EventTCP    = "artex.tcp"
 )

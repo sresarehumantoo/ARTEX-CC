@@ -149,10 +149,10 @@ CREATE TABLE IF NOT EXISTS exchange_rewrites (
   PRIMARY KEY (exchange_id, seq)
 );
 
--- Raw TCP streams relayed through the opt-in SOCKS5 CONNECT listener (P4.1a).
--- Stored separately from HTTP exchanges: a raw TCP stream never creates a row
--- in exchanges. Oversized directional payloads spill to _blobs/sha256 and
--- register their hashes in blob_refs under the stream's tcp-* id.
+-- Raw TCP streams relayed through the SOCKS5 listener. A raw TCP stream never
+-- creates a row in exchanges. Oversized directional payloads spill to
+-- _blobs/sha256 and register their hashes in blob_refs under the stream's
+-- tcp-* id. ensureAttributionColumns adds identity, tag_valid and client_addr.
 CREATE TABLE IF NOT EXISTS raw_tcp_streams (
   id          TEXT PRIMARY KEY,
   protocol    TEXT NOT NULL DEFAULT 'tcp',
@@ -506,6 +506,9 @@ func (t *Traffic) initIndex() error {
 	if err := ensureExchangeAttributionColumns(ctx, conn); err != nil {
 		return err
 	}
+	if err := ensureAttributionColumns(ctx, conn, "raw_tcp_streams"); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		slog.Warn("full-text index unavailable; body search will be disabled", "err", err)
 		return nil
@@ -527,14 +530,26 @@ func (t *Traffic) SetTamperHooks(hs *HookSet) {
 }
 
 // OnExchange sets the function called with the host of each recorded
-// exchange and the label of its proxy tag when the tag is valid, or clears
-// it when fn is nil. fn must return quickly.
+// exchange and SOCKS5 stream and the label of its proxy tag when the tag is
+// valid, or clears it when fn is nil. fn must return quickly.
 func (t *Traffic) OnExchange(fn func(host, identity string)) {
 	if fn == nil {
 		t.onExchange.Store(nil)
 		return
 	}
 	t.onExchange.Store(&fn)
+}
+
+func (t *Traffic) touchHost(host string, a Attribution) {
+	fn := t.onExchange.Load()
+	if fn == nil {
+		return
+	}
+	identity := ""
+	if a.TagValid != nil && *a.TagValid {
+		identity = a.Identity
+	}
+	(*fn)(host, identity)
 }
 
 // TamperHooks returns the currently active HookSet, or nil when disabled.
@@ -719,22 +734,30 @@ func reachable(ctx context.Context, addrs []netip.Addr, port int) netip.Addr {
 // Proxy-Authorization or a tag carrying it; with tags required, every client
 // also needs a valid tag.
 func (t *Traffic) authenticate(req *http.Request) (bool, error) {
-	tag := t.readTag(req.Header)
-	if !loopbackRemote(req.RemoteAddr) {
+	user, pass, _ := proxyBasic(req.Header)
+	if err := t.admit(loopbackRemote(req.RemoteAddr), user, pass, t.readTag(req.Header)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// admit is why a client of either listener that sent the credentials user
+// and pass, read as tag, is refused, or nil when it is admitted.
+func (t *Traffic) admit(loopback bool, user, pass string, tag tagCheck) error {
+	if !loopback {
 		want := t.proxyAuth.Load()
 		if want == nil {
-			return false, errors.New("proxy credentials are not configured for non-loopback clients")
+			return errors.New("proxy credentials are not configured for non-loopback clients")
 		}
-		pass, _ := want.Password()
-		user, got, _ := proxyBasic(req.Header)
-		if !t.isProxyCredential(user, got) && (!tag.sent || pass == "" || subtle.ConstantTimeCompare([]byte(tag.secret), []byte(pass)) != 1) {
-			return false, errors.New("missing or wrong proxy credentials")
+		wantPass, _ := want.Password()
+		if !t.isProxyCredential(user, pass) && (!tag.sent || wantPass == "" || subtle.ConstantTimeCompare([]byte(tag.secret), []byte(wantPass)) != 1) {
+			return errors.New("missing or wrong proxy credentials")
 		}
 	}
 	if t.requireTag.Load() && !tag.valid {
-		return false, errors.New("missing or invalid proxy attribution tag")
+		return errors.New("missing or invalid proxy attribution tag")
 	}
-	return true, nil
+	return nil
 }
 
 func loopbackRemote(remote string) bool {
@@ -1072,12 +1095,8 @@ VALUES(?,?,?,?,?,?,?)`,
 		return "", nil
 	}
 	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
-	if fn := t.onExchange.Load(); fn != nil && host != "" {
-		identity := ""
-		if rq.attr.TagValid != nil && *rq.attr.TagValid {
-			identity = rq.attr.Identity
-		}
-		(*fn)(host, identity)
+	if host != "" {
+		t.touchHost(host, rq.attr)
 	}
 	return id, job
 }
@@ -1832,6 +1851,10 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 	if err != nil {
 		return 0, 0, err
 	}
+	streams, err := deleteRawTCPWhere(tx, `host LIKE ?`, args[0])
+	if err != nil {
+		return 0, 0, err
+	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, and before gcBlobs so reference collection sees the correct live
 	// set — a staged tree is invisible to it.
@@ -1843,7 +1866,7 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
-	if n > 0 {
+	if n > 0 || streams > 0 {
 		t.reclaim()
 		if err := t.gcBlobs(); err != nil {
 			return n, kept, err
@@ -1880,6 +1903,9 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 	if deleted, err = t.deleteWhere(tx, `1=1`); err != nil {
+		return 0, 0, err
+	}
+	if _, err := deleteRawTCPWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
 	// deleteWhere misses pending text whose exchange was replaced under a reused id.
@@ -2270,6 +2296,9 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 		if err != nil {
 			return fail(err)
 		}
+		if _, err := deleteRawTCPWhere(tx, `host=?`, h); err != nil {
+			return fail(err)
+		}
 		stage.deleted += n
 	}
 
@@ -2405,6 +2434,9 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 	defer tx.Rollback() //nolint:errcheck
 	for _, host := range hosts {
 		if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
+			return err
+		}
+		if _, err := deleteRawTCPWhere(tx, `host=?`, host); err != nil {
 			return err
 		}
 	}

@@ -32,6 +32,7 @@ var normalized = map[string]string{
 	"time":                     `"2026-01-01T00:00:00.000000000Z"`,
 	"log.record.uid":           `"01KDX0000000000000000000AA"`,
 	"artex.exchange_id":        `"1767225600-0001"`,
+	"artex.tcp.stream_id":      `"tcp-1767225600000-0001"`,
 	"artex.duration_ns":        `1500000`,
 	"artex.heartbeat.uptime_s": `1`,
 	"artex.alert.first_seen":   `"2026-01-01T00:00:00.000000000Z"`,

@@ -12,9 +12,6 @@ func TestSOCKS5ConfigWithDefaults(t *testing.T) {
 	t.Parallel()
 	t.Run("zero_config", func(t *testing.T) {
 		cfg := SOCKS5Config{}.withDefaults()
-		if cfg.Addr != DefaultSOCKS5Addr {
-			t.Fatalf("addr = %q", cfg.Addr)
-		}
 		if cfg.MaxConcurrent != DefaultSOCKS5MaxConcurrent {
 			t.Fatalf("max concurrent = %d", cfg.MaxConcurrent)
 		}
@@ -32,9 +29,6 @@ func TestSOCKS5ConfigWithDefaults(t *testing.T) {
 		}
 		if cfg.DialTimeout != DefaultSOCKS5DialTimeout {
 			t.Fatalf("dial = %v", cfg.DialTimeout)
-		}
-		if cfg.DialContext == nil {
-			t.Fatal("dial context nil")
 		}
 	})
 
@@ -231,7 +225,7 @@ func TestReadSOCKS5UserPass(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ok := readSOCKS5UserPass(s)
+		_, _, ok := readSOCKS5UserPass(s)
 		s.Close()
 		<-done
 		return ok

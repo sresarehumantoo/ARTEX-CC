@@ -176,6 +176,41 @@ func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
 	t.emitAuditTo(stream, audit.Event{Severity: sev, Name: audit.EventTunnel, Body: body, Attrs: attrs})
 }
 
+// emitTCP reports a TCP stream the SOCKS5 listener relayed and recorded
+// under id, or one whose dial failed with err. An Anthropic host's, which
+// is not recorded, goes to the anthropic stream.
+func (t *Traffic) emitTCP(rec RawTCPCapture, id string, anthropic bool, err error) {
+	if t.auditor.Load() == nil {
+		return
+	}
+	attrs := map[string]any{"artex.duration_ns": rec.EndedAt.Sub(rec.StartedAt).Nanoseconds()}
+	serverAttrs(attrs, rec.Host, rec.Port)
+	attributionAttrs(attrs, rec.Attribution)
+	target := net.JoinHostPort(rec.Host, strconv.Itoa(rec.Port))
+	body := "tcp " + target
+	sev := audit.SeverityInfo
+	if err != nil {
+		attrs["error.type"] = connectErrorType(err)
+		body += " failed"
+		sev = audit.SeverityWarn
+	} else {
+		attrs["artex.tcp.bytes_sent"] = rec.C2SBytes
+		attrs["artex.tcp.bytes_received"] = rec.S2CBytes
+		body += ", " + strconv.FormatInt(rec.C2SBytes, 10) + " bytes sent, " + strconv.FormatInt(rec.S2CBytes, 10) + " received"
+	}
+	if id != "" {
+		attrs["artex.tcp.stream_id"] = id
+	}
+	if rec.Truncated {
+		attrs["artex.tcp.truncated"] = true
+	}
+	stream := audit.StreamTarget
+	if anthropic {
+		stream = audit.StreamAnthropic
+	}
+	t.emitAuditTo(stream, audit.Event{Severity: sev, Name: audit.EventTCP, Body: body, Attrs: attrs})
+}
+
 func serverAttrs(attrs map[string]any, host string, port int) {
 	attrs["server.address"] = host
 	if port > 0 {

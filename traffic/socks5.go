@@ -8,36 +8,26 @@ import (
 	"io"
 	"log/slog"
 	"net"
-
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 )
 
-// Opt-in environment flags for the SOCKS5 inbound listener (P4.1a).
-// Off by default: when neither is set, no SOCKS5 listener is started and the
-// HTTP recording proxy is unchanged.
 const (
-	// SOCKS5EnabledEnv turns on the SOCKS5 CONNECT listener on DefaultSOCKS5Addr
-	// (loopback) when set to 1/true/on/yes.
-	SOCKS5EnabledEnv = "ARTEX_SOCKS5_ENABLED"
-	// SOCKS5AddrEnv optionally overrides the bind address (default 127.0.0.1:1080).
-	// Setting a non-empty address also enables the listener unless
-	// ARTEX_SOCKS5_ENABLED is explicitly false/0/off/no.
-	SOCKS5AddrEnv = "ARTEX_SOCKS5_ADDR"
-
-	DefaultSOCKS5Addr             = "127.0.0.1:1080"
 	DefaultSOCKS5MaxConcurrent    = 64
 	DefaultSOCKS5MaxBytesPerDir   = 4 * 1024 * 1024
 	DefaultSOCKS5PreviewBytes     = blobPreview
-	DefaultSOCKS5IdleTimeout      = 2 * time.Minute
+	DefaultSOCKS5IdleTimeout      = 10 * time.Minute
 	DefaultSOCKS5HandshakeTimeout = 10 * time.Second
 	DefaultSOCKS5DialTimeout      = 30 * time.Second
 )
 
-// RFC 1928 / RFC 1929 protocol constants.
+// RFC 1928 and RFC 1929 protocol constants.
 const (
 	socks5Version      = 0x05
 	socks5AuthNone     = 0x00
@@ -63,36 +53,27 @@ const (
 	socks5RepAtypNotSupported   = 0x08
 )
 
-// SOCKS5Config configures the opt-in RFC 1928 SOCKS5 CONNECT listener.
+// SOCKS5Config configures the SOCKS5 CONNECT listener. Zero values take the
+// defaults above.
 type SOCKS5Config struct {
-	// Addr is the TCP bind address (default DefaultSOCKS5Addr, loopback-bound).
-	Addr string
-	// MaxConcurrent bounds simultaneous active SOCKS5 streams (default 64).
+	// Addr is the TCP bind address; a bare :port binds loopback.
+	Addr          string
 	MaxConcurrent int
-	// MaxBytesPerDir caps bytes captured for storage per direction (default 4 MiB).
-	// Relay continues counting total bytes; exceeding the cap sets Truncated=true.
+	// MaxBytesPerDir caps the bytes kept per direction of one stream, which
+	// bounds its memory. Past it bytes are still relayed and counted, and the
+	// stream is marked truncated.
 	MaxBytesPerDir int64
-	// PreviewBytes caps the inline preview per direction (default 8 KiB).
+	// PreviewBytes is how much of each direction stays inline in the index;
+	// the rest of what was kept goes to the blob store.
 	PreviewBytes int
-	// IdleTimeout closes a relayed stream after no bytes move in either direction.
-	IdleTimeout time.Duration
-	// HandshakeTimeout bounds the RFC 1928 greeting, auth, and CONNECT request.
+	// IdleTimeout closes a stream when no bytes move either way for this long.
+	IdleTimeout      time.Duration
 	HandshakeTimeout time.Duration
-	// DialTimeout bounds the outbound TCP dial.
-	DialTimeout time.Duration
-	// DialContext opens the outbound TCP connection after policy checks.
-	// Defaults to net.Dialer{}.DialContext.
-	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
-	// BaseContext, when non-nil, derives the context passed to the egress
-	// governor and DialContext.
-	BaseContext func() context.Context
-	// OnRecord, when non-nil, receives each completed raw TCP capture.
-	// When nil and attached to a Traffic store, the store's raw-TCP recorder runs.
-	OnRecord func(RawTCPCapture)
+	DialTimeout      time.Duration
 }
 
-// RawTCPCapture is the completed metadata and bounded directional payloads of
-// one relayed SOCKS5 TCP connection.
+// RawTCPCapture is one relayed TCP stream with the bytes kept of each
+// direction.
 type RawTCPCapture struct {
 	Host      string
 	Port      int
@@ -103,12 +84,10 @@ type RawTCPCapture struct {
 	C2SData   []byte
 	S2CData   []byte
 	Truncated bool
+	Attribution
 }
 
 func (c SOCKS5Config) withDefaults() SOCKS5Config {
-	if strings.TrimSpace(c.Addr) == "" {
-		c.Addr = DefaultSOCKS5Addr
-	}
 	if c.MaxConcurrent <= 0 {
 		c.MaxConcurrent = DefaultSOCKS5MaxConcurrent
 	}
@@ -127,10 +106,6 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 	if c.DialTimeout <= 0 {
 		c.DialTimeout = DefaultSOCKS5DialTimeout
 	}
-	if c.DialContext == nil {
-		var d net.Dialer
-		c.DialContext = d.DialContext
-	}
 	return c
 }
 
@@ -147,13 +122,22 @@ type socks5Server struct {
 	active map[io.Closer]struct{}
 }
 
-// StartSOCKS5 binds and starts the opt-in RFC 1928 SOCKS5 listener on t.
-// Returns the actual bound address (useful when cfg.Addr uses port 0).
+// StartSOCKS5 starts a SOCKS5 CONNECT listener that relays TCP streams to
+// targets and records them. It admits clients as the HTTP proxy does: from
+// loopback freely, from elsewhere only with the ARTEX_PROXY_AUTH credentials
+// or a tag carrying their password, and with tags required only with a valid
+// tag. Its username and password are read as an attribution tag, and it
+// refuses the destinations the HTTP proxy refuses. It returns the address
+// it listens on.
 func (t *Traffic) StartSOCKS5(cfg SOCKS5Config) (string, error) {
 	cfg = cfg.withDefaults()
-	ln, err := net.Listen("tcp", cfg.Addr)
+	if strings.TrimSpace(cfg.Addr) == "" {
+		return "", errors.New("socks5: no listen address")
+	}
+	addr := ListenAddr(cfg.Addr)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return "", fmt.Errorf("socks5 listen %s: %w", cfg.Addr, err)
+		return "", fmt.Errorf("socks5 listen %s: %w", addr, err)
 	}
 	srv := &socks5Server{
 		t:      t,
@@ -257,20 +241,18 @@ func (s *socks5Server) serve() {
 }
 
 func (s *socks5Server) handleConn(client net.Conn) {
-	// 1. Handshake (greeting + optional RFC 1929 auth + CONNECT request) under HandshakeTimeout.
 	_ = client.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
 
-	if !s.negotiateAuth(client) {
+	attr, ok := s.negotiateAuth(client)
+	if !ok {
 		return
 	}
-
 	host, port, rep := readSOCKS5Request(client)
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
 		return
 	}
 
-	// 2. Enforce max concurrent streams before touching policy or dialing.
 	select {
 	case s.sem <- struct{}{}:
 		defer func() { <-s.sem }()
@@ -279,9 +261,8 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		return
 	}
 
-	// 3. Apply the egress governor and target gate before dialing.
-	targetAddr := net.JoinHostPort(host, strconv.Itoa(port))
-	upstream, rep := s.dialTarget(host, port, targetAddr)
+	startedAt := time.Now()
+	upstream, rep := s.dialTarget(host, port, attr, startedAt)
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
 		return
@@ -294,70 +275,77 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	defer s.untrackConn(upstream)
 	defer upstream.Close()
 
-	// Clear handshake deadline before replying and starting the relay.
 	_ = client.SetDeadline(time.Time{})
 	if err := writeSOCKS5Reply(client, socks5RepSuccess, upstream.LocalAddr()); err != nil {
 		return
 	}
+	s.t.touchHost(host, attr)
 
-	// 4. Bidirectional half-close-aware relay with idle timeout and bounded capture.
-	startedAt := time.Now().UTC()
-	c2sCap := &limitedCapture{max: s.cfg.MaxBytesPerDir}
-	s2cCap := &limitedCapture{max: s.cfg.MaxBytesPerDir}
+	// An Anthropic host's bytes never go to the target store, as with the
+	// HTTP proxy's Anthropic stream.
+	keep := s.cfg.MaxBytesPerDir
+	anthropic := s.t.anthropicHost(net.JoinHostPort(host, strconv.Itoa(port)))
+	if anthropic {
+		keep = 0
+	}
+	c2sCap := &limitedCapture{max: keep}
+	s2cCap := &limitedCapture{max: keep}
 
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
 	var relayWG sync.WaitGroup
 	relayWG.Add(2)
 	go func() {
 		defer relayWG.Done()
-		relayHalf(upstream, client, c2sCap, s.cfg.IdleTimeout)
+		relayHalf(upstream, client, c2sCap, s.cfg.IdleTimeout, &last)
 		closeWrite(upstream)
 	}()
 	go func() {
 		defer relayWG.Done()
-		relayHalf(client, upstream, s2cCap, s.cfg.IdleTimeout)
+		relayHalf(client, upstream, s2cCap, s.cfg.IdleTimeout, &last)
 		closeWrite(client)
 	}()
 	relayWG.Wait()
-	endedAt := time.Now().UTC()
 
 	rec := RawTCPCapture{
-		Host:      host,
-		Port:      port,
-		StartedAt: startedAt,
-		EndedAt:   endedAt,
-		C2SBytes:  c2sCap.total,
-		S2CBytes:  s2cCap.total,
-		C2SData:   c2sCap.buf,
-		S2CData:   s2cCap.buf,
-		Truncated: c2sCap.truncated || s2cCap.truncated,
+		Host:        host,
+		Port:        port,
+		StartedAt:   startedAt,
+		EndedAt:     time.Now(),
+		C2SBytes:    c2sCap.total,
+		S2CBytes:    s2cCap.total,
+		C2SData:     c2sCap.buf,
+		S2CData:     s2cCap.buf,
+		Truncated:   !anthropic && (c2sCap.truncated || s2cCap.truncated),
+		Attribution: attr,
 	}
-	s.recordCapture(rec)
-}
-
-func (s *socks5Server) recordCapture(rec RawTCPCapture) {
-	if s.t != nil && s.t.db != nil {
-		if _, err := s.t.RecordRawTCPStream(rec, s.cfg.PreviewBytes); err != nil {
-			slog.Error("failed to record raw tcp stream", "host", rec.Host, "port", rec.Port, "err", err)
+	id := ""
+	if !anthropic {
+		var err error
+		if id, err = s.t.RecordRawTCPStream(rec, s.cfg.PreviewBytes); err != nil {
+			slog.Error("failed to record raw tcp stream", "host", host, "port", port, "err", err)
 		}
 	}
-	if s.cfg.OnRecord != nil {
-		s.cfg.OnRecord(rec)
-	}
+	s.t.emitTCP(rec, id, anthropic, nil)
 }
 
-func (s *socks5Server) negotiateAuth(conn net.Conn) bool {
+// negotiateAuth runs the RFC 1928 method selection and, when the client
+// sends one, the RFC 1929 username and password, read as an attribution
+// tag. It admits the client as authenticate does an HTTP proxy client and
+// returns its attribution.
+func (s *socks5Server) negotiateAuth(conn net.Conn) (Attribution, bool) {
+	attr := Attribution{ClientAddr: hostOnly(conn.RemoteAddr().String())}
 	var hdr [2]byte
 	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
-		return false
+		return attr, false
 	}
 	if hdr[0] != socks5Version || hdr[1] == 0 {
-		return false
+		return attr, false
 	}
 	methods := make([]byte, int(hdr[1]))
 	if _, err := io.ReadFull(conn, methods); err != nil {
-		return false
+		return attr, false
 	}
-
 	var hasNone, hasUserPass bool
 	for _, m := range methods {
 		switch m {
@@ -368,61 +356,61 @@ func (s *socks5Server) negotiateAuth(conn net.Conn) bool {
 		}
 	}
 
-	// Credentials are never verified, so username/password grants no more trust
-	// than no-auth. Both are accepted from loopback clients only, so a
-	// non-loopback bind is not an open proxy.
-	if !isLoopbackRemote(conn.RemoteAddr()) {
-		_, _ = conn.Write([]byte{socks5Version, socks5AuthNoAccept})
-		return false
-	}
-	// Prefer username/password when offered so clients whose proxy URL carries a
-	// userinfo connect without requiring real credentials.
-	if hasUserPass {
+	loopback := isLoopbackRemote(conn.RemoteAddr())
+	switch {
+	case hasUserPass:
 		if _, err := conn.Write([]byte{socks5Version, socks5AuthUserPass}); err != nil {
-			return false
+			return attr, false
 		}
-		return readSOCKS5UserPass(conn)
-	}
-	if hasNone {
+		user, pass, ok := readSOCKS5UserPass(conn)
+		if !ok {
+			return attr, false
+		}
+		tag := s.t.tagOf(user, pass)
+		if err := s.t.admit(loopback, user, pass, tag); err != nil {
+			slog.Debug("socks5 client refused", "client", attr.ClientAddr, "err", err)
+			_, _ = conn.Write([]byte{socks5UserPassVer, 0x01})
+			return attr, false
+		}
+		if _, err := conn.Write([]byte{socks5UserPassVer, 0x00}); err != nil {
+			return attr, false
+		}
+		a := tag.attribution()
+		a.ClientAddr = attr.ClientAddr
+		return a, true
+	case hasNone && s.t.admit(loopback, "", "", tagCheck{}) == nil:
 		if _, err := conn.Write([]byte{socks5Version, socks5AuthNone}); err != nil {
-			return false
+			return attr, false
 		}
-		return true
+		return attr, true
 	}
 	_, _ = conn.Write([]byte{socks5Version, socks5AuthNoAccept})
-	return false
+	return attr, false
 }
 
-// readSOCKS5UserPass parses an RFC 1929 username/password subnegotiation.
-// Credentials are never verified (any username/password succeeds, which is why
-// negotiateAuth only offers this method to loopback clients).
-func readSOCKS5UserPass(conn net.Conn) bool {
+// readSOCKS5UserPass reads an RFC 1929 username and password request.
+func readSOCKS5UserPass(conn net.Conn) (user, pass string, ok bool) {
 	var head [2]byte
 	if _, err := io.ReadFull(conn, head[:]); err != nil {
-		return false
+		return "", "", false
 	}
 	if head[0] != socks5UserPassVer {
 		_, _ = conn.Write([]byte{socks5UserPassVer, 0x01})
-		return false
+		return "", "", false
 	}
 	uname := make([]byte, int(head[1]))
 	if _, err := io.ReadFull(conn, uname); err != nil {
-		return false
+		return "", "", false
 	}
 	var plen [1]byte
 	if _, err := io.ReadFull(conn, plen[:]); err != nil {
-		return false
+		return "", "", false
 	}
-	if plen[0] > 0 {
-		pass := make([]byte, int(plen[0]))
-		if _, err := io.ReadFull(conn, pass); err != nil {
-			return false
-		}
+	pw := make([]byte, int(plen[0]))
+	if _, err := io.ReadFull(conn, pw); err != nil {
+		return "", "", false
 	}
-	if _, err := conn.Write([]byte{socks5UserPassVer, 0x00}); err != nil {
-		return false
-	}
-	return true
+	return string(uname), string(pw), true
 }
 
 func readSOCKS5Request(conn net.Conn) (host string, port int, rep byte) {
@@ -488,12 +476,9 @@ func readSOCKS5Request(conn net.Conn) (host string, port int, rep byte) {
 func writeSOCKS5Reply(conn net.Conn, rep byte, bindAddr net.Addr) error {
 	var bndIP net.IP
 	var bndPort int
-	switch a := bindAddr.(type) {
-	case *net.TCPAddr:
-		if a != nil {
-			bndIP = a.IP
-			bndPort = a.Port
-		}
+	if a, ok := bindAddr.(*net.TCPAddr); ok && a != nil {
+		bndIP = a.IP
+		bndPort = a.Port
 	}
 	var out []byte
 	if ip4 := bndIP.To4(); ip4 != nil {
@@ -515,36 +500,57 @@ func writeSOCKS5Reply(conn net.Conn, rep byte, bindAddr net.Addr) error {
 	return err
 }
 
-// dialTarget has no refusal check: serve does not start this listener, and
-// wiring it up needs Refusals.Control on its dialer first.
-func (s *socks5Server) dialTarget(host string, port int, targetAddr string) (net.Conn, byte) {
-	baseCtx := context.Background()
-	if s.cfg.BaseContext != nil {
-		if ctx := s.cfg.BaseContext(); ctx != nil {
-			baseCtx = ctx
-		}
-	}
-	stopCtx, stopCancel := context.WithCancel(baseCtx)
-	defer stopCancel()
+// dialTarget connects to host:port unless the refusals refuse it, as
+// admitConnect does a CONNECT, after the host's pacing wait. The dial itself
+// goes through dialChecked, so a name that resolves to a refused address by
+// the time it is dialed is refused too.
+func (s *socks5Server) dialTarget(host string, port int, attr Attribution, startedAt time.Time) (net.Conn, byte) {
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), attributionKey{}, attr))
+	defer cancel()
 	go func() {
 		select {
 		case <-s.stop:
-			stopCancel()
-		case <-stopCtx.Done():
+			cancel()
+		case <-ctx.Done():
 		}
 	}()
 
-	dialCtx, dialCancel := context.WithTimeout(stopCtx, s.cfg.DialTimeout)
-	defer dialCancel()
-
-	conn, err := s.cfg.DialContext(dialCtx, "tcp", targetAddr)
+	why, addr, _, err := s.t.refusal(ctx, host, port)
 	if err != nil {
+		slog.Warn("socks5 could not resolve a destination", "host", host, "err", err)
+		return nil, socks5RepHostUnreachable
+	}
+	if why != "" {
+		s.t.alertRefused(host, port, addr, why, attr)
+		return nil, socks5RepNotAllowed
+	}
+
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	key := connectPaceKey(target)
+	waitCtx, waitCancel := context.WithTimeout(ctx, paceWaitMax)
+	if err := egress.Wait(waitCtx, key); err != nil && ctx.Err() == nil {
+		slog.Warn("pacing wait ended early, sending unpaced", "host", key, "err", err)
+	}
+	waitCancel()
+
+	dialCtx, dialCancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
+	defer dialCancel()
+	conn, err := s.t.dialChecked(dialCtx, "tcp", target)
+	if err != nil {
+		var refused *RefusedError
+		if !errors.As(err, &refused) {
+			s.t.emitTCP(RawTCPCapture{Host: host, Port: port, StartedAt: startedAt, EndedAt: time.Now(), Attribution: attr}, "", s.t.anthropicHost(target), err)
+		}
 		return nil, mapDialErrorToSOCKS5Reply(err)
 	}
 	return conn, socks5RepSuccess
 }
 
 func mapDialErrorToSOCKS5Reply(err error) byte {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return socks5RepNotAllowed
+	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return socks5RepHostUnreachable
@@ -615,7 +621,9 @@ func (c *limitedCapture) record(p []byte) {
 	c.buf = append(c.buf, p...)
 }
 
-func relayHalf(dst, src net.Conn, cap *limitedCapture, idle time.Duration) {
+// relayHalf copies src to dst until either fails or neither direction has
+// moved a byte for idle; last is when either direction last did.
+func relayHalf(dst, src net.Conn, cap *limitedCapture, idle time.Duration, last *atomic.Int64) {
 	buf := make([]byte, 32*1024)
 	for {
 		if idle > 0 {
@@ -623,6 +631,7 @@ func relayHalf(dst, src net.Conn, cap *limitedCapture, idle time.Duration) {
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
+			last.Store(time.Now().UnixNano())
 			chunk := buf[:n]
 			cap.record(chunk)
 			if idle > 0 {
@@ -633,6 +642,10 @@ func relayHalf(dst, src net.Conn, cap *limitedCapture, idle time.Duration) {
 			}
 		}
 		if rerr != nil {
+			var ne net.Error
+			if errors.As(rerr, &ne) && ne.Timeout() && time.Since(time.Unix(0, last.Load())) < idle {
+				continue
+			}
 			return
 		}
 	}
