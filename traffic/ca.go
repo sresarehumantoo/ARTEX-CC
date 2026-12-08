@@ -183,7 +183,7 @@ func createKey(ca *os.Root) error {
 		return err
 	}
 	err = ca.Link(tmp, caKeyName)
-	ca.Remove(tmp)
+	_ = ca.Remove(tmp)
 	if errors.Is(err, fs.ErrExist) {
 		return nil
 	}
@@ -254,7 +254,7 @@ func createFile(ca *os.Root, name string, data []byte, perm os.FileMode, owner o
 		err = cerr
 	}
 	if err != nil {
-		ca.Remove(name)
+		_ = ca.Remove(name)
 	}
 	return err
 }
@@ -308,7 +308,7 @@ func replaceKey(ca *os.Root, fi os.FileInfo, data []byte) error {
 		return err
 	}
 	if err := ca.Rename(tmp, caKeyName); err != nil {
-		ca.Remove(tmp)
+		_ = ca.Remove(tmp)
 		return err
 	}
 	return nil
