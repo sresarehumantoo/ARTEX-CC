@@ -41,6 +41,7 @@ func (a *API) handleAddScope(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a.notifyScopeChanged()
 	a.Broadcast(eventStoreChanged, map[string]any{"action": "add_scope"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -70,6 +71,13 @@ func (a *API) changeScope(w http.ResponseWriter, r *http.Request, action string,
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	a.notifyScopeChanged()
 	a.Broadcast(eventStoreChanged, map[string]any{"action": action, "table": table, "id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *API) notifyScopeChanged() {
+	if a.scopeChanged != nil {
+		a.scopeChanged()
+	}
 }

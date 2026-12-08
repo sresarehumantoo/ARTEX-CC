@@ -39,6 +39,7 @@ type API struct {
 	captureExec tools.ExecConfig
 
 	wrapupChanged   func()
+	scopeChanged    func()
 	approvals       approvalWaiters
 	approvalTimeout time.Duration
 
@@ -104,6 +105,12 @@ func WithApprovalTimeout(d time.Duration) Option {
 
 func WithWrapupChanged(fn func()) Option {
 	return func(a *API) { a.wrapupChanged = fn }
+}
+
+// WithScopeChanged installs a callback run after the web UI changes the
+// scope, so the recording proxy in the same process checks against the new one.
+func WithScopeChanged(fn func()) Option {
+	return func(a *API) { a.scopeChanged = fn }
 }
 
 func WithClaudeBin(path string) Option {

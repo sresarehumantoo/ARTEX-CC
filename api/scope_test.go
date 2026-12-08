@@ -29,7 +29,8 @@ func TestScopeRoutesApprovePendingEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := New(s, nil, taskID, expID).Handler()
+	changed := 0
+	h := New(s, nil, taskID, expID, WithScopeChanged(func() { changed++ })).Handler()
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		rec := httptest.NewRecorder()
@@ -90,6 +91,9 @@ func TestScopeRoutesApprovePendingEntry(t *testing.T) {
 	}
 	if ok, _, _, _ := s.IsInScope(ctx, taskID, "www.api-scope-extra.example"); ok {
 		t.Error("deleted entry is still enforced")
+	}
+	if changed != 3 {
+		t.Errorf("scope change callback ran %d times, want 3: add, approve and delete, not the failed calls", changed)
 	}
 }
 
