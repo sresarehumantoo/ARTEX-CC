@@ -348,6 +348,7 @@ type anthropicExchange struct {
 	respBody   []byte
 	respSize   int
 	transport  error
+	attr       Attribution
 	result     modelResult
 }
 
@@ -358,6 +359,7 @@ func requestExchange(f *mproxy.Flow) anthropicExchange {
 // recordAnthropic records an exchange the Response hook saw whole.
 func (t *Traffic) recordAnthropic(f *mproxy.Flow) {
 	x := requestExchange(f)
+	x.attr = t.attributionOf(f)
 	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
 	x.respBody, x.respSize = f.Response.Body, len(f.Response.Body)
 	if dec, ok := decodeBody(x.respHeader, x.respBody, maxIndexBody); ok {
@@ -375,6 +377,7 @@ func (t *Traffic) finishAnthropicSSE(f *mproxy.Flow) {
 		return
 	}
 	x := requestExchange(f)
+	x.attr = t.attributionOf(f)
 	x.status, x.respHeader = f.Response.StatusCode, f.Response.Header
 	var events []*mproxy.SSEEvent
 	if f.SSE != nil {
@@ -405,6 +408,7 @@ func (t *Traffic) failAnthropic(f *mproxy.Flow, err error) {
 		return
 	}
 	x := requestExchange(f)
+	x.attr = t.attributionOf(f)
 	x.transport = err
 	x.respSize = -1
 	t.writeAnthropic(x)
@@ -423,6 +427,7 @@ func (t *Traffic) writeAnthropic(x anthropicExchange) {
 	now := time.Now()
 	id := audit.NewULID(now)
 	ev := a.event(id, x, now)
+	attributionAttrs(ev.Attrs, x.attr)
 	if a.dir != "" {
 		if err := a.store(id, x, ev, now); err != nil {
 			slog.Error("failed to record anthropic exchange", "host", x.url.Hostname(), "err", err)
