@@ -76,6 +76,10 @@ services:
       ARTEX_AGENT_PROXY: ${ARTEX_AGENT_PROXY:-}
       # Pace traffic to targets: off (default), quiet, balanced or aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
+      # What the recording proxy does with out-of-scope hosts: alert
+      # (default), block or observe, and hosts it never flags.
+      ARTEX_EGRESS_POLICY: ${ARTEX_EGRESS_POLICY:-}
+      ARTEX_EGRESS_ALLOW: ${ARTEX_EGRESS_ALLOW:-}
       # Limit chat agents' shell commands to the recording proxy, DNS and
       # in-scope addresses (scope, default here), to the proxy and DNS alone
       # (proxy), or leave them open (off). serve refuses to start when it
