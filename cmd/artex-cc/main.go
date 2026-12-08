@@ -871,6 +871,7 @@ func cmdServe(args []string) {
 		}
 		stopLogin = stop
 		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(accounts), loginOpt)
+		apiOpts = append(apiOpts, api.WithAudit(auditLog))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
 		if pscope != nil {
 			apiOpts = append(apiOpts, api.WithScopeChanged(pscope.changed))

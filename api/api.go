@@ -32,6 +32,7 @@ type API struct {
 	logins           ClaudeLogins
 	loginMode        string
 	loginUnavailable string
+	loginAudit       *claudeLoginAuditor
 
 	toolList  []ToolInfo
 	gateTools map[string]bool
@@ -75,6 +76,15 @@ func WithClaudeLogins(l ClaudeLogins, mode string) Option {
 // the ClaudeLoginUnavailable reasons.
 func WithClaudeLoginUnavailable(reason string) Option {
 	return func(a *API) { a.loginUnavailable = reason }
+}
+
+// WithAudit sets the audit emitter for login and account events.
+func WithAudit(a tools.AuditEmitter) Option {
+	return func(api *API) {
+		if a != nil {
+			api.loginAudit = &claudeLoginAuditor{emit: a}
+		}
+	}
 }
 
 func WithRunner(r ChatRunner) Option {
@@ -128,6 +138,9 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
 	}
 	for _, opt := range opts {
 		opt(a)
+	}
+	if a.loginAudit != nil && a.loginMode != "" {
+		a.loginAudit.mode = a.loginMode
 	}
 	if a.files != nil {
 		a.chat = NewChatStore(a.files)

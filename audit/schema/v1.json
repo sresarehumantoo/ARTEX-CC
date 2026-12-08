@@ -38,7 +38,8 @@
         "artex.alert",
         "artex.heartbeat",
         "artex.audit_config",
-        "artex.audit_pruned"
+        "artex.audit_pruned",
+        "artex.claude_login"
       ]
     },
     "body": { "description": "Short human summary; for alerts, the reason.", "type": "string" },
@@ -173,7 +174,14 @@
     "artex.audit_pruned.oldest_kept": {
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{9}Z$"
-    }
+    },
+
+    "artex.claude_login.account_id": { "type": "string" },
+    "artex.claude_login.label": { "type": "string" },
+    "artex.claude_login.method": { "enum": ["claudeai", "console", "sso"] },
+    "artex.claude_login.mode": { "enum": ["local", "sidecar"] },
+    "artex.claude_login.outcome": { "enum": ["started", "success", "failure", "timeout", "canceled", "removed"] },
+    "artex.claude_login.kind": { "enum": ["login", "api_key"] }
   },
   "patternProperties": {
     "^artex\\.attribution\\.[a-z0-9_]+_source$": { "type": "string" },
@@ -249,6 +257,10 @@
     {
       "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.alert" } } },
       "then": { "required": ["security_rule.name", "security_rule.description", "security_rule.category", "artex.alert.severity"] }
+    },
+    {
+      "if": { "$ref": "#/$defs/untruncated", "properties": { "event_name": { "const": "artex.claude_login" } } },
+      "then": { "required": ["artex.claude_login.outcome", "artex.claude_login.label"] }
     },
     {
       "if": { "required": ["artex.alert.severity"], "properties": { "artex.alert.severity": { "enum": ["info", "notice"] } } },

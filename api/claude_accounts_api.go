@@ -89,7 +89,8 @@ func (a *API) handleCreateClaudeAccount(w http.ResponseWriter, r *http.Request) 
 
 func (a *API) handleDeleteClaudeAccount(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := a.accounts.Get(id); err != nil {
+	acct, err := a.accounts.Get(id)
+	if err != nil {
 		writeClaudeAccountError(w, err)
 		return
 	}
@@ -105,6 +106,7 @@ func (a *API) handleDeleteClaudeAccount(w http.ResponseWriter, r *http.Request) 
 		writeClaudeAccountError(w, err)
 		return
 	}
+	a.loginAudit.removed(acct)
 	w.WriteHeader(http.StatusNoContent)
 }
 
