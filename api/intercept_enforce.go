@@ -183,12 +183,24 @@ func pipTool(words []string) int {
 }
 
 // npmTool is the index of the first word that names npm, npx, yarn, pnpm
-// or pnpx or assigns one of npmConfigVars, -1 for none.
+// or pnpx in a form that runs no program of its own, or assigns one of
+// npmConfigVars, -1 for none. The package npx or exec runs takes its own
+// arguments, which routinely hold expansions.
 func npmTool(words []string) int {
-	return slices.IndexFunc(words, func(w string) bool {
-		k, _, ok := strings.Cut(w, "=")
-		return slices.Contains(npmTools, filepath.Base(w)) || ok && npmConfigVars.MatchString(k)
-	})
+	for i := 0; i < len(words); i++ {
+		k, _, ok := strings.Cut(words[i], "=")
+		if ok && npmConfigVars.MatchString(k) {
+			return i
+		}
+		if slices.Contains(npmTools, filepath.Base(words[i])) {
+			args, run := npmArgs(words, i)
+			if !run {
+				return i
+			}
+			i += max(len(args)-1, 0)
+		}
+	}
+	return -1
 }
 
 // cloneTool is the index of the first git in a command that also says
@@ -530,8 +542,8 @@ var (
 	npmConfigFlag   = regexp.MustCompile(`(?i)^--(user|global)c(o(n(f(i(g)?)?)?)?)?$`)
 	npmRegistryKey  = regexp.MustCompile(`(?i)^((@[^:=]*:)?registry|npmRegistryServer)$`)
 	npmConfigVars   = regexp.MustCompile(`(?i)^npm_config_((@[^:=]*:)?registry|userconfig|globalconfig)$`)
-	npmGitSpec      = regexp.MustCompile(`^(?:[^@/:]+@)+([^@/:]+):`)
-	npmrcWrite      = regexp.MustCompile(`(>>?\|?\s*|\btee\s+(-\S+\s+)*)['"]?[^\s;&|<>'"]*\.(npmrc|yarnrc(\.yml)?)\b|\b(cp|mv|ln|install)\s[^;&|\n]*\s['"]?[^\s;&|'"]*\.(npmrc|yarnrc(\.yml)?)['"]?\s*($|[;&|)\n])`)
+	npmGitSpec      = regexp.MustCompile(`^(?:@[^@/:]+/)?(?:[^@/:]+@)+([^@/:]+):`)
+	npmrcWrite      = regexp.MustCompile(`((>>?\|?\s*|\btee\s+(-\S+\s+)*)['"]?[^\s;&|<>'"]*|\b(cp|mv|ln|install)\s[^;&|\n]*)\.(npmrc|yarnrc(\.yml)?)(['"\s;&|)]|$)`)
 )
 
 var npmTools = []string{"npm", "npx", "yarn", "pnpm", "pnpx"}
@@ -550,7 +562,9 @@ var npmQueries = []string{"view", "v", "info", "show", "whoami", "ls", "list", "
 // no value counts. It counts for yarn, npx and pnpx, and for npm and pnpm
 // unless their first word that is not an option is one of npmQueries with
 // no option before it, which could take that word as its value. npm config
-// set counts when it sets a registry.
+// set counts when it sets a registry. npx, pnpx and exec or dlx are read
+// only up to the package they run, as npmArgs says, and the package is
+// read next as a command.
 func npmCustomRegistry(words []string) bool {
 	if slices.ContainsFunc(words, func(w string) bool {
 		k, v, ok := strings.Cut(w, "=")
@@ -558,11 +572,54 @@ func npmCustomRegistry(words []string) bool {
 	}) {
 		return true
 	}
-	i := slices.IndexFunc(words, func(w string) bool { return slices.Contains(npmTools, filepath.Base(w)) })
-	if i < 0 {
-		return false
+	for i := 0; i < len(words); i++ {
+		if !slices.Contains(npmTools, filepath.Base(words[i])) {
+			continue
+		}
+		args, run := npmArgs(words, i)
+		if !run {
+			return npmArgsCustom(filepath.Base(words[i]), args)
+		}
+		if slices.ContainsFunc(args, unknownWord) || npmArgsCustom(filepath.Base(words[i]), args) {
+			return true
+		}
+		i += max(len(args)-1, 0)
 	}
-	args := words[i+1:]
+	return false
+}
+
+// npmRunValues are the options of npx and exec or dlx before the package
+// they run that take the next word as their value.
+var npmRunValues = []string{"-p", "--package", "-c", "--call", "-w", "--workspace", "--prefix", "--cache", "--tag", "--filter", "-F", "--dir", "-C"}
+
+// npmArgs is the arguments of the npm, npx, yarn, pnpm or pnpx at
+// words[i]. For npx, pnpx, and exec, x or dlx as the first word that is
+// not an option, which report run, they stop at the package these run, or
+// the word after --, past which the words are its own.
+func npmArgs(words []string, i int) ([]string, bool) {
+	tool, args := filepath.Base(words[i]), words[i+1:]
+	start := 0
+	if tool != "npx" && tool != "pnpx" {
+		k := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
+		if k < 0 || !slices.Contains([]string{"exec", "x", "dlx"}, args[k]) {
+			return args, false
+		}
+		start = k + 1
+	}
+	for j := start; j < len(args); j++ {
+		switch a := args[j]; {
+		case a == "--":
+			return args[:min(j+2, len(args))], true
+		case slices.Contains(npmRunValues, a) || npmRegistryFlag.MatchString(a) || npmConfigFlag.MatchString(a):
+			j++
+		case !strings.HasPrefix(a, "-"):
+			return args[:j+1], true
+		}
+	}
+	return args, true
+}
+
+func npmArgsCustom(tool string, args []string) bool {
 	var sub []string
 	custom, optionFirst := false, false
 	for j := 0; j < len(args); j++ {
@@ -601,7 +658,7 @@ func npmCustomRegistry(words []string) bool {
 	if !custom {
 		return false
 	}
-	switch tool := filepath.Base(words[i]); {
+	switch {
 	case tool == "yarn" || tool == "npx" || tool == "pnpx" || optionFirst || len(sub) == 0:
 		return true
 	case sub[0] == "audit":
