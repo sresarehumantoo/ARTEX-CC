@@ -48,6 +48,7 @@ type Server struct {
 	auditKey      []byte
 	claudeSession string
 	toolCalls     *toolCallAudit
+	stdioOpts     []server.StdioOption
 }
 
 // Option is a functional option for configuring a Server.
