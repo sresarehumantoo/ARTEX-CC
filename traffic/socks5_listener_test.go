@@ -2,8 +2,10 @@ package traffic
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -334,6 +336,82 @@ func TestSOCKS5StreamsDeletedWithTraffic(t *testing.T) {
 	if err := tr.DB().QueryRow(`SELECT count(*) FROM blob_refs`).Scan(&refs); err != nil || refs != 0 {
 		t.Fatalf("blob refs left = %d, %v", refs, err)
 	}
+}
+
+// Connections that have not finished their handshake are capped: past the
+// cap a new one is closed at once, and a slot frees when a handshake ends.
+func TestSOCKS5CapsPendingHandshakes(t *testing.T) {
+	target := echoServer(t)
+	tr := openTestTraffic(t)
+	proxy := startSOCKS5(t, tr, SOCKS5Config{MaxConcurrent: 2, HandshakeTimeout: time.Minute})
+
+	var idle []net.Conn
+	for range 2 {
+		c, err := net.Dial("tcp", proxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle = append(idle, c)
+	}
+	// Each accepted connection takes its slot before the next is accepted;
+	// writing one byte makes sure both were.
+	for _, c := range idle {
+		_, _ = c.Write([]byte{socks5Version})
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	over, err := net.Dial("tcp", proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer over.Close()
+	_ = over.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := over.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("a connection past the cap was not closed: %v", err)
+	}
+
+	for _, c := range idle {
+		c.Close()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, rep := socksConnectNoFail(proxy, target)
+		if rep == socks5RepSuccess {
+			echo(t, c, "ok")
+			c.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no slot freed after the pending handshakes closed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// socksConnectNoFail is socksConnect without auth that reports a closed
+// connection as a failed reply instead of failing the test.
+func socksConnectNoFail(proxy, target string) (net.Conn, byte) {
+	c, err := net.Dial("tcp", proxy)
+	if err != nil {
+		return nil, socks5RepGeneralFailure
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	host, portStr, _ := net.SplitHostPort(target)
+	port, _ := strconv.Atoi(portStr)
+	req := []byte{socks5Version, 1, socks5AuthNone, socks5Version, socks5CmdConnect, 0x00, socks5AtypIPv4}
+	req = append(req, net.ParseIP(host).To4()...)
+	req = binary.BigEndian.AppendUint16(req, uint16(port))
+	var rep [12]byte
+	if _, err := c.Write(req); err != nil {
+		c.Close()
+		return nil, socks5RepGeneralFailure
+	}
+	if _, err := io.ReadFull(c, rep[:]); err != nil || rep[3] != socks5RepSuccess {
+		c.Close()
+		return nil, socks5RepGeneralFailure
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, socks5RepSuccess
 }
 
 // A stream stays open while either direction moves bytes, and closes once

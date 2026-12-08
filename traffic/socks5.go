@@ -110,13 +110,16 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 }
 
 type socks5Server struct {
-	t    *Traffic
-	cfg  SOCKS5Config
-	ln   net.Listener
-	sem  chan struct{}
-	stop chan struct{}
-	once sync.Once
-	wg   sync.WaitGroup
+	t   *Traffic
+	cfg SOCKS5Config
+	ln  net.Listener
+	// handshakes bounds connections that have not finished their handshake,
+	// sem the streams being relayed.
+	handshakes chan struct{}
+	sem        chan struct{}
+	stop       chan struct{}
+	once       sync.Once
+	wg         sync.WaitGroup
 
 	mu     sync.Mutex
 	active map[io.Closer]struct{}
@@ -140,12 +143,13 @@ func (t *Traffic) StartSOCKS5(cfg SOCKS5Config) (string, error) {
 		return "", fmt.Errorf("socks5 listen %s: %w", addr, err)
 	}
 	srv := &socks5Server{
-		t:      t,
-		cfg:    cfg,
-		ln:     ln,
-		sem:    make(chan struct{}, cfg.MaxConcurrent),
-		stop:   make(chan struct{}),
-		active: map[io.Closer]struct{}{},
+		t:          t,
+		cfg:        cfg,
+		ln:         ln,
+		handshakes: make(chan struct{}, cfg.MaxConcurrent),
+		sem:        make(chan struct{}, cfg.MaxConcurrent),
+		stop:       make(chan struct{}),
+		active:     map[io.Closer]struct{}{},
 	}
 	t.socksMu.Lock()
 	if t.socks != nil {
@@ -226,8 +230,15 @@ func (s *socks5Server) serve() {
 			slog.Error("socks5 accept error", "err", err)
 			return
 		}
+		select {
+		case s.handshakes <- struct{}{}:
+		default:
+			_ = conn.Close()
+			continue
+		}
 		if !s.trackConn(conn) {
 			_ = conn.Close()
+			<-s.handshakes
 			return
 		}
 		s.wg.Add(1)
@@ -241,6 +252,8 @@ func (s *socks5Server) serve() {
 }
 
 func (s *socks5Server) handleConn(client net.Conn) {
+	handshaken := sync.OnceFunc(func() { <-s.handshakes })
+	defer handshaken()
 	_ = client.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
 
 	attr, ok := s.negotiateAuth(client)
@@ -248,6 +261,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		return
 	}
 	host, port, rep := readSOCKS5Request(client)
+	handshaken()
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
 		return
