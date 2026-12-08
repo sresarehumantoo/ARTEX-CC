@@ -358,7 +358,7 @@ func rawTunnel(t *testing.T, tr *Traffic, connect, tlsName, req string, connecte
 	if connected != nil {
 		connected()
 	}
-	var conn net.Conn = c
+	conn := c
 	if tlsName != "" {
 		tc := tls.Client(c, &tls.Config{ServerName: tlsName, InsecureSkipVerify: true}) //nolint:gosec // proxy CA
 		if err := tc.Handshake(); err != nil {
