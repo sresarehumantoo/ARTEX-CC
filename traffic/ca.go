@@ -50,23 +50,9 @@ func loadCA(dir string) (cert.CA, error) {
 		return nil, err
 	}
 	defer ca.Close()
-	created, err := ensureCA(ca)
+	c, err := ensureCA(ca)
 	if err != nil {
 		return nil, err
-	}
-	data, err := readCAKey(ca)
-	if err != nil {
-		return nil, err
-	}
-	c, err := parseCA(data)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", caKeyName, err)
-	}
-	if !created {
-		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.RootCert.Raw})
-		if err := createFile(ca, caCertName, certPEM, 0o644, nil); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
 	}
 	return &mitmCA{ca: c, certs: make(map[string]*tls.Certificate)}, nil
 }
@@ -143,27 +129,64 @@ func openCheckedRoot(shown string, want os.FileInfo, open func() (*os.Root, erro
 	return root, nil
 }
 
-// ensureCA creates the key and certificate under ca unless the key exists, and
-// reports whether it created them. A certificate without its key is refused
-// rather than left beside a new key it does not match.
-func ensureCA(ca *os.Root) (bool, error) {
-	if _, err := ca.Lstat(caKeyName); !errors.Is(err, fs.ErrNotExist) {
-		return false, err
+// ensureCA creates the key under ca unless it exists, loads it, and writes its
+// certificate if missing. The key is written under a temporary name and linked
+// into place, so a crash never leaves a partial key and of two concurrent first
+// starts the one that links second uses the other's key. A certificate without
+// its key is refused rather than left beside a new key it does not match.
+func ensureCA(ca *os.Root) (*cert.SelfSignCA, error) {
+	_, certErr := ca.Lstat(caCertName)
+	if _, err := ca.Lstat(caKeyName); errors.Is(err, fs.ErrNotExist) {
+		if certErr == nil {
+			return nil, fmt.Errorf("%s exists without %s: remove it, or restore the key", caCertName, caKeyName)
+		}
+		if err := createKey(ca); err != nil {
+			return nil, fmt.Errorf("write CA key: %w", err)
+		}
+	} else if err != nil {
+		return nil, err
 	}
-	if _, err := ca.Lstat(caCertName); !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("%s exists without %s: remove it, or restore the key", caCertName, caKeyName)
+	data, err := readCAKey(ca)
+	if err != nil {
+		return nil, err
 	}
+	c, err := parseCA(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", caKeyName, err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.RootCert.Raw})
+	if err := createFile(ca, caCertName, certPEM, 0o644, nil); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("write CA cert: %w", err)
+	}
+	return c, nil
+}
+
+func createKey(ca *os.Root) error {
 	key, certPEM, err := newCA()
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := createFile(ca, caKeyName, append(key, certPEM...), 0o600, nil); err != nil {
-		return false, fmt.Errorf("write CA key: %w", err)
+	tmp, err := tempName()
+	if err != nil {
+		return err
 	}
-	if err := createFile(ca, caCertName, certPEM, 0o644, nil); err != nil {
-		return false, fmt.Errorf("write CA cert: %w", err)
+	if err := createFile(ca, tmp, append(key, certPEM...), 0o600, nil); err != nil {
+		return err
 	}
-	return true, nil
+	err = ca.Link(tmp, caKeyName)
+	ca.Remove(tmp)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	return err
+}
+
+func tempName() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "." + caKeyName + "." + hex.EncodeToString(b[:]) + ".tmp", nil
 }
 
 // createFile creates ca/name at perm, owned like owner when it is not nil, and
@@ -234,11 +257,10 @@ func readCAKey(ca *os.Root) ([]byte, error) {
 }
 
 func replaceKey(ca *os.Root, fi os.FileInfo, data []byte) error {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	tmp, err := tempName()
+	if err != nil {
 		return err
 	}
-	tmp := "." + caKeyName + "." + hex.EncodeToString(b[:]) + ".tmp"
 	if err := createFile(ca, tmp, data, 0o600, fi); err != nil {
 		return err
 	}

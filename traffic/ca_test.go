@@ -4,6 +4,7 @@ package traffic
 
 import (
 	"bytes"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +69,46 @@ func TestOpenKeepsExistingCA(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) || !bytes.Equal(certBefore, certAfter) {
 		t.Fatal("the existing CA was changed")
+	}
+}
+
+func TestCreateCAConcurrentFirstStarts(t *testing.T) {
+	dir := t.TempDir()
+	const n = 4
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			_, err := CreateCA(dir)
+			errs <- err
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "_ca"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("_ca holds %v, want the key and the certificate", entries)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "_ca", caKeyName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := parseCA(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, err := os.ReadFile(filepath.Join(dir, "_ca", caCertName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil || !bytes.Equal(block.Bytes, c.RootCert.Raw) {
+		t.Fatal("certificate does not match the key")
 	}
 }
 
