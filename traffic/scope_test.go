@@ -469,3 +469,58 @@ func TestEgressAlertPerPolicyAction(t *testing.T) {
 		t.Errorf("alert records = %q, want the flag and then the block", alerts)
 	}
 }
+
+// rawProxyRequest sends req as is to tr's proxy listener and returns the
+// response status and body.
+func rawProxyRequest(t *testing.T, tr *Traffic, req string) (int, string) {
+	t.Helper()
+	c, err := net.Dial("tcp", tr.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(c, req); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	return res.StatusCode, strings.TrimSpace(string(body))
+}
+
+// A destination with no host is blocked under block, never let through as
+// unchecked.
+func TestEgressBlocksEmptyHost(t *testing.T) {
+	target, hits := countingTarget(t, false)
+	port := strings.TrimPrefix(target.URL, "http://127.0.0.1:")
+	tr, fa := startTaggedProxy(t)
+	tr.SetScope(scopeOf("127.0.0.1"))
+	tr.SetEgressPolicy(EgressBlock, nil)
+
+	for _, req := range []string{
+		"GET http://:" + port + "/x HTTP/1.1\r\nHost: :" + port + "\r\nConnection: close\r\n\r\n",
+		"CONNECT :" + port + " HTTP/1.1\r\nHost: :" + port + "\r\n\r\n",
+	} {
+		if code, body := rawProxyRequest(t, tr, req); code != http.StatusForbidden || body != egressBlockedMessage {
+			t.Errorf("%q = %d %q, want 403 %q", strings.SplitN(req, "\r\n", 2)[0], code, body, egressBlockedMessage)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the target got %d requests", hits.Load())
+	}
+	alerts := scopeAlerts(fa)
+	if len(alerts) != 2 {
+		t.Fatalf("%d scope.out alerts, want 2", len(alerts))
+	}
+	for _, a := range alerts {
+		wantScopeAttrs(t, "alert", a.Attrs, false, destOther, actionBlock, "")
+	}
+	tr.SetEgressPolicy(EgressAlert, nil)
+	if v := tr.egressVerdict("", 80); v.checked {
+		t.Errorf("no host under alert = %+v, want unchecked", v)
+	}
+}

@@ -184,12 +184,15 @@ type egressVerdict struct {
 // egressVerdict is what the scope and the egress policy make of a request to
 // host:port; unchecked when no scope is set and the policy does not block.
 func (t *Traffic) egressVerdict(host string, port int) egressVerdict {
-	if host == "" {
-		return egressVerdict{}
-	}
 	cfg := t.egressPolicy.Load()
 	if cfg == nil {
 		cfg = &egressConfig{policy: EgressAlert}
+	}
+	if host == "" {
+		if cfg.policy == EgressBlock {
+			return egressVerdict{checked: true, class: destOther, action: actionBlock}
+		}
+		return egressVerdict{}
 	}
 	var in bool
 	var rule string
@@ -323,6 +326,9 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 	serverAttrs(attrs, host, port)
 	attributionAttrs(attrs, attr)
 	reason := host + " is outside the scope"
+	if host == "" {
+		reason = "a destination with no host is outside the scope"
+	}
 	if v.action == actionBlock {
 		reason += ", blocked"
 	}
