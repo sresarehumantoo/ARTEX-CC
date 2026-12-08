@@ -136,6 +136,7 @@ func TestTCPEventsMatchSchema(t *testing.T) {
 	tr.SetTagKey(testTagKey)
 	log, path := openFixtureLog(t)
 	tr.SetAudit(log)
+	tr.SetScope(scopeOf("127.0.0.1"))
 	proxy := startSOCKS5(t, tr, SOCKS5Config{MaxBytesPerDir: 4})
 
 	mac, _ := MintProxyTag(testTagKey, "chat/fixture")

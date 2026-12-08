@@ -253,16 +253,15 @@ func (v egressVerdict) addAttrs(attrs map[string]any) {
 	}
 }
 
-// checkEgress applies the egress policy to a CONNECT for host:port that attr
-// sent, raising scope.out for a destination the policy flags or blocks, and
-// reports whether it blocks it.
-func (t *Traffic) checkEgress(host string, port int, attr Attribution) bool {
+// checkEgress applies the egress policy to a CONNECT, HTTP or SOCKS5, for
+// host:port that attr sent, raising scope.out for a destination the policy
+// flags or blocks, and returns its verdict.
+func (t *Traffic) checkEgress(host string, port int, attr Attribution) egressVerdict {
 	v := t.egressVerdict(host, port)
-	if v.action != actionFlag && v.action != actionBlock {
-		return false
+	if v.action == actionFlag || v.action == actionBlock {
+		t.alertScope(host, port, v, attr)
 	}
-	t.alertScope(host, port, v, attr)
-	return v.action == actionBlock
+	return v
 }
 
 // egressKey carries a request's egressVerdict in its context to its record.

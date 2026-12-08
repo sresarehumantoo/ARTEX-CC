@@ -279,6 +279,16 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		_ = writeSOCKS5Reply(client, rep, nil)
 		return
 	}
+	// An Anthropic host's bytes never go to the target store, as with the
+	// HTTP proxy's Anthropic stream, and it is never checked against the scope.
+	anthropic := s.t.anthropicHost(net.JoinHostPort(host, strconv.Itoa(port)))
+	var scope egressVerdict
+	if !anthropic {
+		if scope = s.t.checkEgress(host, port, attr); scope.action == actionBlock {
+			_ = writeSOCKS5Reply(client, socks5RepNotAllowed, nil)
+			return
+		}
+	}
 
 	select {
 	case s.sem <- struct{}{}:
@@ -289,7 +299,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	}
 
 	startedAt := time.Now()
-	upstream, rep := s.dialTarget(host, port, attr, startedAt)
+	upstream, rep := s.dialTarget(host, port, attr, anthropic, scope, startedAt)
 	if rep != socks5RepSuccess {
 		_ = writeSOCKS5Reply(client, rep, nil)
 		return
@@ -308,10 +318,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	}
 	s.t.touchHost(host, attr)
 
-	// An Anthropic host's bytes never go to the target store, as with the
-	// HTTP proxy's Anthropic stream.
 	keep := s.cfg.MaxBytesPerDir
-	anthropic := s.t.anthropicHost(net.JoinHostPort(host, strconv.Itoa(port)))
 	if anthropic {
 		keep = 0
 	}
@@ -352,7 +359,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 			slog.Error("failed to record raw tcp stream", "host", host, "port", port, "err", err)
 		}
 	}
-	s.t.emitTCP(rec, id, anthropic, nil)
+	s.t.emitTCP(rec, id, anthropic, scope, nil)
 }
 
 // negotiateAuth runs the RFC 1928 method selection and, when the client
@@ -530,7 +537,7 @@ func writeSOCKS5Reply(conn net.Conn, rep byte, bindAddr net.Addr) error {
 // admitConnect does a CONNECT, after the host's pacing wait. The dial itself
 // goes through dialChecked, so a name that resolves to a refused address by
 // the time it is dialed is refused too.
-func (s *socks5Server) dialTarget(host string, port int, attr Attribution, startedAt time.Time) (net.Conn, byte) {
+func (s *socks5Server) dialTarget(host string, port int, attr Attribution, anthropic bool, scope egressVerdict, startedAt time.Time) (net.Conn, byte) {
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), attributionKey{}, attr))
 	defer cancel()
 	go func() {
@@ -543,7 +550,7 @@ func (s *socks5Server) dialTarget(host string, port int, attr Attribution, start
 
 	target := net.JoinHostPort(host, strconv.Itoa(port))
 	failed := func(err error) {
-		s.t.emitTCP(RawTCPCapture{Host: host, Port: port, StartedAt: startedAt, EndedAt: time.Now(), Attribution: attr}, "", s.t.anthropicHost(target), err)
+		s.t.emitTCP(RawTCPCapture{Host: host, Port: port, StartedAt: startedAt, EndedAt: time.Now(), Attribution: attr}, "", anthropic, scope, err)
 	}
 	why, addr, _, err := s.t.refusal(ctx, host, port)
 	if err != nil {

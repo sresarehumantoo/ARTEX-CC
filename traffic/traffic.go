@@ -650,7 +650,7 @@ func (t *Traffic) admitConnect(w http.ResponseWriter, req *http.Request) (bool, 
 	if !t.anthropicMatch(&url.URL{Host: req.Host}) {
 		attr := t.readTag(req.Header).attribution()
 		attr.ClientAddr = hostOnly(req.RemoteAddr)
-		if t.checkEgress(host, port, attr) {
+		if t.checkEgress(host, port, attr).action == actionBlock {
 			http.Error(w, egressBlockedMessage, http.StatusForbidden)
 			return false, errors.New(egressBlockedMessage)
 		}

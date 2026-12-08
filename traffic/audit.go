@@ -191,7 +191,7 @@ func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
 // emitTCP reports a TCP stream the SOCKS5 listener relayed and recorded
 // under id, or one whose dial failed with err. An Anthropic host's, which
 // is not recorded, goes to the anthropic stream.
-func (t *Traffic) emitTCP(rec RawTCPCapture, id string, anthropic bool, err error) {
+func (t *Traffic) emitTCP(rec RawTCPCapture, id string, anthropic bool, scope egressVerdict, err error) {
 	if t.auditor.Load() == nil {
 		return
 	}
@@ -216,6 +216,7 @@ func (t *Traffic) emitTCP(rec RawTCPCapture, id string, anthropic bool, err erro
 	if rec.Truncated {
 		attrs["artex.tcp.truncated"] = true
 	}
+	scope.addAttrs(attrs)
 	stream := audit.StreamTarget
 	if anthropic {
 		stream = audit.StreamAnthropic
