@@ -64,10 +64,14 @@ type Event struct {
 }
 
 // Resource holds the resource attributes repeated on every JSONL line.
+// Build it with BuildResource so every signal shares one definition.
 type Resource struct {
-	ServiceVersion string
-	InstanceID     string
-	EngagementID   int64
+	ServiceName           string
+	ServiceNamespace      string
+	ServiceVersion        string
+	InstanceID            string
+	DeploymentEnvironment string
+	EngagementID          int64
 }
 
 // Record is an event as written: the event (cut down if it was truncated),
@@ -86,7 +90,9 @@ var reservedKeys = map[string]bool{
 	"body": true, "trace_id": true, "span_id": true,
 	"log.record.uid": true, "artex.seq": true, "artex.schema_version": true,
 	"artex.stream": true, "artex.truncated": true,
-	"service.name": true, "service.version": true, "service.instance.id": true,
+	"service.name": true, "service.namespace": true,
+	"service.version": true, "service.instance.id": true,
+	"deployment.environment": true,
 	"artex.engagement_id": true,
 }
 
@@ -118,9 +124,19 @@ func encode(rec *Record, res *Resource) []byte {
 	if rec.Truncated {
 		field(&buf, "artex.truncated", true)
 	}
-	field(&buf, "service.name", ServiceName)
+	sn := res.ServiceName
+	if sn == "" {
+		sn = ServiceName
+	}
+	field(&buf, "service.name", sn)
+	if res.ServiceNamespace != "" {
+		field(&buf, "service.namespace", res.ServiceNamespace)
+	}
 	field(&buf, "service.version", res.ServiceVersion)
 	field(&buf, "service.instance.id", res.InstanceID)
+	if res.DeploymentEnvironment != "" {
+		field(&buf, "deployment.environment", res.DeploymentEnvironment)
+	}
 	if res.EngagementID != 0 {
 		field(&buf, "artex.engagement_id", res.EngagementID)
 	}

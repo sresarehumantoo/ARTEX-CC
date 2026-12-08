@@ -54,9 +54,11 @@
     "artex.stream": { "enum": ["target", "agent", "anthropic"] },
     "artex.truncated": { "const": true },
 
-    "service.name": { "const": "artex-cc" },
+    "service.name": { "description": "Defaults to artex-cc; overridable by OTEL_SERVICE_NAME.", "type": "string", "minLength": 1 },
     "service.version": { "type": "string" },
     "service.instance.id": { "type": "string", "minLength": 1 },
+    "service.namespace": { "description": "Defaults to artex; from OTEL_RESOURCE_ATTRIBUTES.", "type": "string", "minLength": 1 },
+    "deployment.environment": { "description": "From OTEL_RESOURCE_ATTRIBUTES; omitted when unset.", "type": "string", "minLength": 1 },
     "artex.engagement_id": { "type": "integer", "minimum": 1 },
 
     "session.id": { "type": "string" },

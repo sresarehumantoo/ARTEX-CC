@@ -1056,7 +1056,7 @@ func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
 	l, err := audit.Open(audit.Options{
 		Dir:       dir,
 		Heartbeat: heartbeat,
-		Resource:  audit.Resource{ServiceVersion: strings.TrimPrefix(version, "v"), EngagementID: engagementID},
+		Resource:  audit.BuildResource(strings.TrimPrefix(version, "v"), engagementID),
 	})
 	if err != nil {
 		return nil, err
