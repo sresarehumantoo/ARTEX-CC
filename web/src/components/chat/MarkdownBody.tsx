@@ -11,6 +11,31 @@ import {
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
 
+// Assistant text can be steered by a target and an image loads with no click,
+// so only same-origin images render. react-markdown already drops data: and
+// blob: URLs before they get here.
+function sameOriginImageSrc(src: string | undefined, origin: string): string | undefined {
+  if (!src) return undefined
+  let url: URL
+  try {
+    url = new URL(src, origin)
+  } catch {
+    return undefined
+  }
+  if (url.origin !== origin || url.username !== '' || url.password !== '') return undefined
+  return url.pathname + url.search + url.hash
+}
+
+function httpHref(src: string | undefined): string | undefined {
+  if (!src) return undefined
+  try {
+    const url = new URL(src)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function MarkdownBody({ text, className }: { text: string; className?: string }) {
   return (
     <div className={cn('min-w-0 space-y-2 text-sm leading-relaxed break-words', className)}>
@@ -20,6 +45,25 @@ export function MarkdownBody({ text, className }: { text: string; className?: st
           a: ({ node: _node, ...props }) => (
             <a {...props} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2" />
           ),
+          img: ({ node: _node, src, alt, ...props }) => {
+            const raw = typeof src === 'string' ? src : undefined
+            const safe = sameOriginImageSrc(raw, window.location.origin)
+            if (safe) return <img {...props} src={safe} alt={alt} className="max-w-full" />
+            const label = (
+              <>
+                {alt ? `${alt} ` : null}
+                {raw ? <span className="font-mono text-xs break-all">{raw}</span> : null}
+              </>
+            )
+            const href = httpHref(raw)
+            return href ? (
+              <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">
+                {label}
+              </a>
+            ) : (
+              <span className="text-muted-foreground">{label}</span>
+            )
+          },
           p: ({ node: _node, ...props }) => <p {...props} className="whitespace-pre-wrap" />,
           ul: ({ node: _node, ...props }) => <ul {...props} className="list-disc space-y-1 pl-5" />,
           ol: ({ node: _node, ...props }) => <ol {...props} className="list-decimal space-y-1 pl-5" />,
