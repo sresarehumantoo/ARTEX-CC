@@ -2,7 +2,7 @@ module github.com/SREsAreHumanToo/ARTEX-CC/eval/vulnapp
 
 go 1.26.11
 
-require modernc.org/sqlite v1.62.0
+require modernc.org/sqlite v1.64.0
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
