@@ -305,6 +305,10 @@ type Traffic struct {
 	refusals atomic.Pointer[Refusals]
 	// refusedAlerts limits the egress.proxy_refused alerts (refuse.go).
 	refusedAlerts refusalLimiter
+	// egressPolicy and scope decide what happens to requests outside the
+	// engagement scope (scope.go); a nil scope checks nothing.
+	egressPolicy atomic.Pointer[egressConfig]
+	scope        atomic.Pointer[ScopeFunc]
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map
@@ -634,13 +638,23 @@ func (t *Traffic) authorizeClient(w http.ResponseWriter, req *http.Request) (boo
 	return t.admitConnect(w, req)
 }
 
-// admitConnect answers a CONNECT to a refused destination with 403, and one
-// it cannot resolve with 502. A tunnel passed through without interception
-// is not checked after its dial, so it is dialed to an address checked here:
-// the first that accepts a connection, in the order the name resolved to.
+// admitConnect applies the egress policy to a CONNECT, answering one it
+// blocks with 403 before its name is resolved, then answers a CONNECT to a
+// refused destination with 403, and one it cannot resolve with 502. A tunnel
+// passed through without interception is not checked after its dial, so it
+// is dialed to an address checked here: the first that accepts a
+// connection, in the order the name resolved to.
 func (t *Traffic) admitConnect(w http.ResponseWriter, req *http.Request) (bool, error) {
 	host, portStr := req.URL.Hostname(), req.URL.Port()
 	port, _ := strconv.Atoi(portStr)
+	if !t.anthropicMatch(&url.URL{Host: req.Host}) {
+		attr := t.readTag(req.Header).attribution()
+		attr.ClientAddr = hostOnly(req.RemoteAddr)
+		if t.checkEgress(host, port, attr) {
+			http.Error(w, egressBlockedMessage, http.StatusForbidden)
+			return false, errors.New(egressBlockedMessage)
+		}
+	}
 	why, addr, addrs, err := t.refusal(req.Context(), host, port)
 	if err != nil {
 		slog.Warn("recording proxy could not resolve a destination", "host", host, "err", err)

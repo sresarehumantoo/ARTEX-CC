@@ -35,7 +35,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if f.Request.Method != http.MethodConnect && s.t != nil {
-		if s.t.refuseRequest(f) {
+		if s.t.blockEgress(f) || s.t.refuseRequest(f) {
 			return
 		}
 		s.t.carryAttribution(f)

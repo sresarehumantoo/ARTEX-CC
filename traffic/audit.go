@@ -84,6 +84,7 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 			attrs["url.full"] = full
 			attrs["url.scheme"] = u.Scheme
 			serverAttrs(attrs, u.Hostname(), portOf(u))
+			t.egressVerdict(u.Hostname(), portOf(u)).addAttrs(attrs)
 		}
 	}
 	body += " " + strconv.Itoa(x.status)
@@ -172,6 +173,8 @@ func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
 	stream := audit.StreamTarget
 	if tn.anthropic {
 		stream = audit.StreamAnthropic
+	} else {
+		t.egressVerdict(tn.host, tn.port).addAttrs(attrs)
 	}
 	t.emitAuditTo(stream, audit.Event{Severity: sev, Name: audit.EventTunnel, Body: body, Attrs: attrs})
 }
