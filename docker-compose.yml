@@ -60,6 +60,9 @@ services:
       # storage, and the engagement's scope approval setting.
       ARTEX_PROXY_AUTH: ${ARTEX_PROXY_AUTH:-}
       ARTEX_PROXY: ${ARTEX_PROXY:-}
+      # A SOCKS5 listener that records raw TCP streams, such as
+      # 127.0.0.1:1080 for chat agents' shell commands; empty keeps it off.
+      ARTEX_SOCKS5: ${ARTEX_SOCKS5:-}
       ARTEX_CREDENTIAL_KEY: ${ARTEX_CREDENTIAL_KEY:-}
       ARTEX_AGENT_SCOPE_AUTO_APPROVE: ${ARTEX_AGENT_SCOPE_AUTO_APPROVE:-}
       # Chat agents' shell (auto, on, off), how long an Intercept ask waits,

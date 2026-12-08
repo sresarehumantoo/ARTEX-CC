@@ -442,6 +442,7 @@ func cmdServe(args []string) {
 	auditDir := fs.String("audit-dir", "", "audit log directory (or ARTEX_AUDIT_DIR env, default <data>/audit)")
 	claudeBin := fs.String("claude-bin", "", "path to the claude CLI binary (or ARTEX_CLAUDE_BIN env, default claude)")
 	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
+	socksAddr := fs.String("socks5", "", "start a SOCKS5 listener on ADDR that records raw TCP streams (or ARTEX_SOCKS5 env; needs --proxy; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
 	noPlugins := fs.Bool("no-plugins", false, "disable plugin loading")
 	shutdownSecs := fs.Int("timeout", 30, "graceful shutdown timeout in seconds")
@@ -460,6 +461,13 @@ func cmdServe(args []string) {
 
 	if *claudeBin == "" {
 		*claudeBin = os.Getenv("ARTEX_CLAUDE_BIN")
+	}
+	if *socksAddr == "" {
+		*socksAddr = os.Getenv("ARTEX_SOCKS5")
+	}
+	if *socksAddr != "" && *proxyAddr == "" {
+		fmt.Fprintln(os.Stderr, "error: --socks5 (or ARTEX_SOCKS5) needs --proxy: the SOCKS5 listener records into the recording proxy's traffic store")
+		os.Exit(1)
 	}
 
 	if *listen == "" {
@@ -675,6 +683,13 @@ func cmdServe(args []string) {
 			}
 			slog.Warn("recording proxy listens beyond loopback; clients other than loopback must send proxy credentials", "addr", *proxyAddr)
 		}
+		if *socksAddr != "" && !traffic.LoopbackOnly(*socksAddr) {
+			if !proxyAuth {
+				slog.Error("--socks5 on a non-loopback address requires ARTEX_PROXY_AUTH=user:password", "addr", *socksAddr)
+				os.Exit(1)
+			}
+			slog.Warn("SOCKS5 listener listens beyond loopback; clients other than loopback must send proxy credentials", "addr", *socksAddr)
+		}
 		t, err = openTraffic(filepath.Join(*dataDir, "traffic"), *proxyAddr)
 		if err != nil {
 			slog.Error("failed to open traffic proxy", "err", err)
@@ -703,8 +718,16 @@ func cmdServe(args []string) {
 			slog.Error("failed to open the anthropic traffic store", "err", err)
 			os.Exit(1)
 		}
-		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr())...)
+		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr(), traffic.ListenAddr(*socksAddr))...)
 		t.SetRefusals(refusals)
+		if *socksAddr != "" {
+			addr, err := t.StartSOCKS5(traffic.SOCKS5Config{Addr: *socksAddr})
+			if err != nil {
+				slog.Error("failed to start the SOCKS5 listener", "err", err)
+				os.Exit(1)
+			}
+			slog.Info("SOCKS5 listener started", "addr", addr)
+		}
 		absData, err := filepath.Abs(*dataDir)
 		if err == nil {
 			execCfg.Env, err = tools.ProxyEnv(absData, t.InternalProxyAddr(traffic.TagExec), t.CACertPath())
@@ -837,9 +860,9 @@ func cmdServe(args []string) {
 			slog.Warn("executors' curl and wget will read rc files from the workspace", "path", tools.ExecConfigDir, "err", err)
 		}
 	}
-	proxyListen := ""
+	proxyListen, socksListen := "", ""
 	if t != nil {
-		proxyListen = t.Addr()
+		proxyListen, socksListen = t.Addr(), t.SOCKS5Addr()
 	}
 	var egressFailed atomic.Bool
 	serveListen := *listen
@@ -847,7 +870,7 @@ func cmdServe(args []string) {
 		serveListen = ""
 	}
 	dbEndpoints, _ := store.DSNEndpoints(dsn)
-	removeEgress, err := setupExecEgress(ctx, execCfg, chatShell, proxyListen, serveListen, dbEndpoints, func(ctx context.Context) ([]tools.ScopeRule, error) {
+	removeEgress, err := setupExecEgress(ctx, execCfg, chatShell, proxyListen, socksListen, serveListen, dbEndpoints, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
 	}, auditLog, func() {
 		egressFailed.Store(true)
@@ -1529,7 +1552,8 @@ var canLimitExecCaps = tools.CanLimitExecCaps
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
 // is none. proxyListen is where the recording proxy listens, empty when it
-// is off, serveListen where serve's own HTTP listener does, empty with
+// is off, socksListen where the SOCKS5 listener does, empty when it is off,
+// serveListen where serve's own HTTP listener does, empty with
 // --stdio, and db the database's host:port endpoints. A domain rule never
 // opens the database's hosts to executors, and the chain rejects their
 // connections to the database's port on the host's own addresses when it
@@ -1550,7 +1574,7 @@ var canLimitExecCaps = tools.CanLimitExecCaps
 // Reading the scope runs apart from the checks, so a stalled database or
 // resolver never delays them. With the mode off it warns that nothing
 // confines what executor commands connect to.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, proxyListen, serveListen string, db []string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter, failClosed func()) (func() bool, error) {
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, proxyListen, socksListen, serveListen string, db []string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter, failClosed func()) (func() bool, error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -1591,6 +1615,13 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, p
 	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
 	if err != nil {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
+	}
+	if socksListen != "" {
+		socks, err := api.ProxyEgress(ctx, socksListen, lookup)
+		if err != nil {
+			return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
+		}
+		proxies = append(proxies, socks...)
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
 	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)

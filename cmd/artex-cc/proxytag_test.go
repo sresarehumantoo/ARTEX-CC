@@ -41,6 +41,12 @@ func TestIdentityProxyTag(t *testing.T) {
 		t.Errorf("remote proxy: exit %d, URL %q (%s), want the password after the MAC", code, out, errOut)
 	}
 
+	out, _, code = runProxyTag(nil, "--data", dir, "--socks5", "--proxy", "127.0.0.1:1080", "ops/alice")
+	u, _ = url.Parse(strings.TrimSpace(out))
+	if pass, _ := u.User.Password(); code != 0 || u.Scheme != "socks5h" || u.Host != "127.0.0.1:1080" || pass != mac {
+		t.Errorf("SOCKS5: exit %d, URL %q", code, out)
+	}
+
 	for _, tc := range []struct {
 		env  map[string]string
 		args []string

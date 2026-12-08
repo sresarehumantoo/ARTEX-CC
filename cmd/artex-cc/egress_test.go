@@ -37,7 +37,7 @@ func TestSetupExecEgressRefusesWhatItCannotConfine(t *testing.T) {
 		t.Run(tc.mode+"/"+tc.pin, func(t *testing.T) {
 			t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
 			t.Setenv("ARTEX_EXEC_EGRESS_PIN", tc.pin)
-			remove, err := setupExecEgress(context.Background(), tc.ec, false, tc.proxy, "", nil, noScope, nil, nil)
+			remove, err := setupExecEgress(context.Background(), tc.ec, false, tc.proxy, "", "", nil, noScope, nil, nil)
 			if remove != nil {
 				t.Fatal("expected no firewall")
 			}
@@ -62,12 +62,12 @@ func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
 	t.Cleanup(func() { canLimitExecCaps = orig })
 
 	t.Setenv("ARTEX_EXEC_EGRESS", "off")
-	if remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", nil, noScope, nil, nil); remove != nil || err != nil {
+	if remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", "", nil, noScope, nil, nil); remove != nil || err != nil {
 		t.Fatalf("mode off without CAP_SETPCAP: %v", err)
 	}
 	for _, mode := range []string{"proxy", "scope"} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)
-		remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+		remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
 		if remove != nil || err == nil || !strings.Contains(err.Error(), "CAP_SETPCAP") {
 			t.Errorf("%s without CAP_SETPCAP: err = %v", mode, err)
 		}
@@ -315,7 +315,7 @@ func TestSetupExecEgressWarnsWhenShellIsUnconfined(t *testing.T) {
 	} {
 		logs.Reset()
 		t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
-		_, _ = setupExecEgress(context.Background(), tools.ExecConfig{}, tc.shell, "", "", nil, noScope, nil, nil)
+		_, _ = setupExecEgress(context.Background(), tools.ExecConfig{}, tc.shell, "", "", "", nil, noScope, nil, nil)
 		if got := strings.Contains(logs.String(), "ARTEX_EXEC_EGRESS is off"); got != tc.want {
 			t.Errorf("mode %q, shell %v: warned %v, want %v: %s", tc.mode, tc.shell, got, tc.want, logs.String())
 		}
@@ -346,7 +346,7 @@ func TestEgressOffWarningSaysWhatScopeNeeds(t *testing.T) {
 		{dropped, "127.0.0.1:8788", []string{"CAP_NET_ADMIN", "ip6tables where IPv6 is configured", "docker-compose.yml", "#executor-egress"}},
 	} {
 		logs.Reset()
-		_, _ = setupExecEgress(context.Background(), tc.ec, true, tc.proxy, "", nil, noScope, nil, nil)
+		_, _ = setupExecEgress(context.Background(), tc.ec, true, tc.proxy, "", "", nil, noScope, nil, nil)
 		for _, w := range tc.want {
 			if !strings.Contains(logs.String(), w) {
 				t.Errorf("drop %v, proxy %q: warning lacks %q: %s", tc.ec.Drop, tc.proxy, w, logs.String())
@@ -370,7 +370,7 @@ func TestEgressOffWarningMatchesTheSetup(t *testing.T) {
 	t.Setenv("ARTEX_EXEC_EGRESS", "off")
 	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
 
-	_, _ = setupExecEgress(context.Background(), dropped, false, "", "", nil, noScope, nil, nil)
+	_, _ = setupExecEgress(context.Background(), dropped, false, "", "", "", nil, noScope, nil, nil)
 	if strings.Contains(logs.String(), "recording proxy;") || strings.Contains(logs.String(), "around the recording proxy") {
 		t.Errorf("warning mentions getting around a proxy that is off: %s", logs.String())
 	}
@@ -379,7 +379,7 @@ func TestEgressOffWarningMatchesTheSetup(t *testing.T) {
 	}
 
 	logs.Reset()
-	_, _ = setupExecEgress(context.Background(), dropped, true, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+	_, _ = setupExecEgress(context.Background(), dropped, true, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
 	if !strings.Contains(logs.String(), "around the recording proxy") {
 		t.Errorf("warning omits the proxy bypass: %s", logs.String())
 	}
@@ -401,7 +401,7 @@ func TestEgressOffWarningReadsAsSentences(t *testing.T) {
 	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
 	for _, shell := range []bool{false, true} {
 		logs.Reset()
-		_, _ = setupExecEgress(context.Background(), dropped, shell, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+		_, _ = setupExecEgress(context.Background(), dropped, shell, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
 		out := logs.String()
 		for _, w := range []string{"ARTEX_EXEC_EGRESS is off, so nothing confines what ", ". The scope gate reads only", ". Set ARTEX_EXEC_EGRESS=scope", ". See https://"} {
 			if !strings.Contains(out, w) {

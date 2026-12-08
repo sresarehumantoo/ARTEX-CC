@@ -17,6 +17,7 @@ func identityProxyTag(args []string, getenv func(string) string, stdout, stderr 
 	fs := flag.NewFlagSet("identity proxy-tag", flag.ContinueOnError)
 	dataDir := fs.String("data", ".", "data directory holding proxy-tag.key")
 	proxy := fs.String("proxy", "127.0.0.1:8788", "host:port clients reach the recording proxy at")
+	socks := fs.Bool("socks5", false, "print a socks5h:// URL for the SOCKS5 listener, which --proxy then names")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: artex-cc identity proxy-tag [flags] LABEL")
 		fmt.Fprintln(stderr, "")
@@ -67,7 +68,11 @@ func identityProxyTag(args []string, getenv func(string) string, stdout, stderr 
 		}
 		mac += "." + pass
 	}
-	u := url.URL{Scheme: "http", User: url.UserPassword(label, mac), Host: net.JoinHostPort(host, port)}
+	scheme := "http"
+	if *socks {
+		scheme = "socks5h"
+	}
+	u := url.URL{Scheme: scheme, User: url.UserPassword(label, mac), Host: net.JoinHostPort(host, port)}
 	fmt.Fprintln(stdout, u.String())
 	return 0
 }
