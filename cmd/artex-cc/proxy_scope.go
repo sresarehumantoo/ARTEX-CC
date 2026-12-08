@@ -72,5 +72,5 @@ func (p *proxyScope) run(ctx context.Context, every time.Duration) {
 // scopeChange reports whether a successful call of tool may have changed
 // the scope of the active engagement.
 func scopeChange(tool string) bool {
-	return strings.Contains(tool, "scope") || tool == "switch_engagement" || tool == "import_engagement"
+	return strings.Contains(tool, "scope") || tool == "switch_engagement" || tool == "import_engagement" || tool == "delete_engagement"
 }

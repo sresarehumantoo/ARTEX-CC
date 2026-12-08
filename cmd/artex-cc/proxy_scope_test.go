@@ -20,6 +20,7 @@ func TestScopeChange(t *testing.T) {
 		"approve_scope":     true,
 		"switch_engagement": true,
 		"import_engagement": true,
+		"delete_engagement": true,
 		"insert_assets":     false,
 		"report_finding":    false,
 	} {
@@ -128,4 +129,23 @@ func TestProxyScopeFollowsChanges(t *testing.T) {
 		eventually(via, http.StatusOK, nudge)
 		stop()
 	}
+
+	taskID, _, err := s.CreateEngagement(ctx, "proxy-scope goal", "proxy-scope description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTaskScope(ctx, taskID, "ip", "127.0.0.1", "", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	p := newProxyScope(tr, s.LoadScope, func() int64 { return taskID })
+	if err := p.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go p.run(ctx, time.Hour)
+	eventually("before delete_engagement", http.StatusOK, func() {})
+	if err := s.DeleteEngagement(ctx, taskID); err != nil {
+		t.Fatal(err)
+	}
+	p.changed()
+	eventually("after delete_engagement", http.StatusForbidden, func() {})
 }
