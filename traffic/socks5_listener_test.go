@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -501,4 +502,50 @@ func TestSOCKS5FinishesWhenTheClientCloses(t *testing.T) {
 		t.Fatalf("the slot was not freed: reply = %#x", rep)
 	}
 	c.Close()
+}
+
+// A stream renews its host's claims while bytes move, not only when it opens.
+func TestSOCKS5RenewsClaimsWhileActive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for range 10 {
+			if _, err := c.Write([]byte("t")); err != nil {
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	tr := openTestTraffic(t)
+	var touches atomic.Int32
+	tr.OnExchange(func(string, string) { touches.Add(1) })
+	proxy := startSOCKS5(t, tr, SOCKS5Config{touchEvery: 50 * time.Millisecond})
+
+	c, rep := socksConnect(t, proxy, ln.Addr().String(), "", "")
+	if rep != socks5RepSuccess {
+		t.Fatalf("reply = %#x", rep)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c, make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if n := touches.Load(); n < 3 {
+		t.Fatalf("claims touched %d times over an active stream, want the open and periodic renewals", n)
+	}
+	time.Sleep(200 * time.Millisecond)
+	quiet := touches.Load()
+	time.Sleep(200 * time.Millisecond)
+	if n := touches.Load(); n != quiet {
+		t.Fatalf("an idle stream kept renewing claims (%d then %d)", quiet, n)
+	}
 }

@@ -74,6 +74,9 @@ type SOCKS5Config struct {
 	HalfClosedIdle   time.Duration
 	HandshakeTimeout time.Duration
 	DialTimeout      time.Duration
+
+	// touchEvery is how often an active stream renews its host's claims.
+	touchEvery time.Duration
 }
 
 // RawTCPCapture is one relayed TCP stream with the bytes kept of each
@@ -106,6 +109,9 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 	}
 	if c.HalfClosedIdle <= 0 {
 		c.HalfClosedIdle = DefaultSOCKS5HalfClosedIdle
+	}
+	if c.touchEvery <= 0 {
+		c.touchEvery = time.Minute
 	}
 	if c.HandshakeTimeout <= 0 {
 		c.HandshakeTimeout = DefaultSOCKS5HandshakeTimeout
@@ -313,7 +319,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	s2cCap := &limitedCapture{max: keep}
 
 	rl := newRelay(s.cfg)
-	go rl.watch(client, upstream)
+	go rl.watch(func() { s.t.touchHost(host, attr) }, client, upstream)
 	var relayWG sync.WaitGroup
 	relayWG.Add(2)
 	go func() {
@@ -650,6 +656,7 @@ func (c *limitedCapture) record(p []byte) {
 // one after either side has closed.
 type relay struct {
 	idle, halfIdle time.Duration
+	touchEvery     time.Duration
 	last           atomic.Int64 // unix nanos of the last byte either way
 	halves         atomic.Int32 // directions that have ended
 	kick           chan struct{}
@@ -657,7 +664,7 @@ type relay struct {
 }
 
 func newRelay(cfg SOCKS5Config) *relay {
-	r := &relay{idle: cfg.IdleTimeout, halfIdle: cfg.HalfClosedIdle, kick: make(chan struct{}, 1), done: make(chan struct{})}
+	r := &relay{idle: cfg.IdleTimeout, halfIdle: cfg.HalfClosedIdle, touchEvery: cfg.touchEvery, kick: make(chan struct{}, 1), done: make(chan struct{})}
 	r.last.Store(time.Now().UnixNano())
 	return r
 }
@@ -696,14 +703,24 @@ func (r *relay) half(dst, src net.Conn, cap *limitedCapture) {
 	}
 }
 
-// watch closes conns once the stream is idle past its limit.
-func (r *relay) watch(conns ...net.Conn) {
+// watch closes conns once the stream is idle past its limit, and calls touch
+// every touchEvery while bytes move.
+func (r *relay) watch(touch func(), conns ...net.Conn) {
 	idle := time.NewTimer(r.limit())
 	defer idle.Stop()
+	tick := time.NewTicker(r.touchEvery)
+	defer tick.Stop()
+	touched := time.Now().UnixNano()
 	for {
 		select {
 		case <-r.done:
 			return
+		case <-tick.C:
+			if last := r.last.Load(); last > touched {
+				touched = last
+				touch()
+			}
+			continue
 		case <-r.kick:
 		case <-idle.C:
 		}
