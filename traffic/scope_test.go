@@ -21,11 +21,11 @@ import (
 )
 
 func scopeOf(hosts ...string) ScopeFunc {
-	return func(host string) (bool, string) {
+	return func(host string) ScopeCheck {
 		if slices.Contains(hosts, host) {
-			return true, host
+			return ScopeCheck{InScope: true, Rule: host}
 		}
-		return false, ""
+		return ScopeCheck{}
 	}
 }
 
@@ -522,5 +522,35 @@ func TestEgressBlocksEmptyHost(t *testing.T) {
 	tr.SetEgressPolicy(EgressAlert, nil)
 	if v := tr.egressVerdict("", 80); v.checked {
 		t.Errorf("no host under alert = %+v, want unchecked", v)
+	}
+}
+
+// An engagement with no host scope allows every host except under block,
+// which then allows only the allow-list, as it does while the scope is not
+// the active engagement's.
+func TestEgressOpenAndStaleScope(t *testing.T) {
+	open := func(string) ScopeCheck { return ScopeCheck{InScope: true, Open: true} }
+	stale := func(string) ScopeCheck { return ScopeCheck{Stale: true} }
+	for _, tc := range []struct {
+		name   string
+		policy EgressPolicy
+		scope  ScopeFunc
+		host   string
+		want   egressVerdict
+	}{
+		{"alert, open", EgressAlert, open, "any.example", egressVerdict{checked: true, inScope: true, class: destTarget, action: actionObserve}},
+		{"observe, open", EgressObserve, open, "any.example", egressVerdict{checked: true, inScope: true, class: destTarget, action: actionObserve}},
+		{"block, open", EgressBlock, open, "any.example", egressVerdict{checked: true, class: destOther, action: actionBlock}},
+		{"block, open, allow-listed", EgressBlock, open, "proxy.golang.org", egressVerdict{checked: true, class: destInfra, action: actionObserve}},
+		{"alert, stale", EgressAlert, stale, "any.example", egressVerdict{}},
+		{"block, stale", EgressBlock, stale, "any.example", egressVerdict{checked: true, class: destOther, action: actionBlock}},
+		{"block, stale, allow-listed", EgressBlock, stale, "proxy.golang.org", egressVerdict{checked: true, class: destInfra, action: actionObserve}},
+	} {
+		tr := &Traffic{}
+		tr.SetEgressPolicy(tc.policy, []string{"proxy.golang.org"})
+		tr.SetScope(tc.scope)
+		if got := tr.egressVerdict(tc.host, 443); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
 	}
 }

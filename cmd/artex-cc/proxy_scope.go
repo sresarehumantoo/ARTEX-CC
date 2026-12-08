@@ -19,26 +19,32 @@ const proxyScopeRefresh = 30 * time.Second
 // engagement's scope current, so the proxy checks each request without a
 // query of its own.
 type proxyScope struct {
-	t    *traffic.Traffic
+	set  func(traffic.ScopeFunc)
 	load func(ctx context.Context, taskID int64) (*store.Scope, error)
 	task func() int64
 	kick chan struct{}
 }
 
-func newProxyScope(t *traffic.Traffic, load func(context.Context, int64) (*store.Scope, error), task func() int64) *proxyScope {
-	return &proxyScope{t: t, load: load, task: task, kick: make(chan struct{}, 1)}
+func newProxyScope(set func(traffic.ScopeFunc), load func(context.Context, int64) (*store.Scope, error), task func() int64) *proxyScope {
+	return &proxyScope{set: set, load: load, task: task, kick: make(chan struct{}, 1)}
 }
 
 func (p *proxyScope) refresh(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	sc, err := p.load(ctx, p.task())
+	task := p.task
+	id := task()
+	sc, err := p.load(ctx, id)
 	if err != nil {
 		return err
 	}
-	p.t.SetScope(func(host string) (bool, string) {
+	open := sc.Open()
+	p.set(func(host string) traffic.ScopeCheck {
+		if task() != id {
+			return traffic.ScopeCheck{Stale: true}
+		}
 		c := sc.Check(host)
-		return c.InScope, c.Rule
+		return traffic.ScopeCheck{InScope: c.InScope, Rule: c.Rule, Open: open}
 	})
 	return nil
 }

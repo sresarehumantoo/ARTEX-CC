@@ -732,7 +732,7 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 		t.SetEgressPolicy(policy, allow)
-		pscope = newProxyScope(t, s.LoadScope, func() int64 { return engCfg.TaskID })
+		pscope = newProxyScope(t.SetScope, s.LoadScope, func() int64 { return engCfg.TaskID })
 		if err := pscope.refresh(ctx); err != nil {
 			if policy == traffic.EgressBlock {
 				slog.Error("reading the scope for the recording proxy failed", "err", err)
@@ -948,6 +948,7 @@ func cmdServe(args []string) {
 			taskID, _ := srv.ActiveEngagement()
 			return taskID
 		}
+		pscope.changed()
 		activeExploration := func() int64 {
 			_, expID := srv.ActiveEngagement()
 			return expID

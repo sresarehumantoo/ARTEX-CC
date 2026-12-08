@@ -561,6 +561,12 @@ func (sc *Scope) Check(host string) tools.ScopeCheck {
 	return unmatchedScope(sc.rules, sc.unscoped)
 }
 
+// Open reports whether the scope has no host rules at all, which Check
+// treats as every host in scope.
+func (sc *Scope) Open() bool {
+	return sc.missing == 0 && len(sc.rules) == 0 && len(sc.unscoped) == 0
+}
+
 // asciiHost is host as scope rules are matched: lowercase, with no trailing
 // dot, and a Unicode name in its ASCII (punycode) form, which is what clients
 // send, while rules are stored as written.

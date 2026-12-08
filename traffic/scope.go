@@ -107,9 +107,23 @@ func allowEntry(e string) (string, bool) {
 	return name, true
 }
 
-// ScopeFunc reports whether host, a name or IP address without a port, is in
-// the engagement scope, and the scope rule that matched it, if any.
-type ScopeFunc func(host string) (inScope bool, rule string)
+// ScopeCheck is what the engagement scope makes of a host.
+type ScopeCheck struct {
+	InScope bool
+	// Rule is the scope rule that matched, if any.
+	Rule string
+	// Open is set when the engagement has no host scope at all, which puts
+	// every host in scope except under EgressBlock, where it puts none in.
+	Open bool
+	// Stale is set when the scope is not the active engagement's, as while a
+	// switch to another one is read: nothing is checked, except under
+	// EgressBlock, where nothing is in scope.
+	Stale bool
+}
+
+// ScopeFunc checks host, a name or IP address without a port, against the
+// engagement scope.
+type ScopeFunc func(host string) ScopeCheck
 
 type egressConfig struct {
 	policy EgressPolicy
@@ -147,7 +161,8 @@ func (t *Traffic) SetEgressPolicy(p EgressPolicy, allow []string) {
 
 // SetScope sets the scope the proxy checks each destination against,
 // replaced whole when the scope changes. Without one, nothing is checked,
-// except under EgressBlock, which then blocks every host it does not allow.
+// except under EgressBlock, which then blocks every host it does not allow,
+// as it does when the scope is Open or Stale.
 func (t *Traffic) SetScope(fn ScopeFunc) {
 	if fn == nil {
 		t.scope.Store(nil)
@@ -194,15 +209,18 @@ func (t *Traffic) egressVerdict(host string, port int) egressVerdict {
 		}
 		return egressVerdict{}
 	}
-	var in bool
-	var rule string
+	sc := ScopeCheck{Stale: true}
 	if fn := t.scope.Load(); fn != nil {
-		in, rule = (*fn)(host)
-	} else if cfg.policy != EgressBlock {
+		sc = (*fn)(host)
+	}
+	if sc.Stale && cfg.policy != EgressBlock {
 		return egressVerdict{}
 	}
-	v := egressVerdict{checked: true, inScope: in, rule: rule, class: destTarget, action: actionObserve}
-	if in {
+	if (sc.Stale || sc.Open) && cfg.policy == EgressBlock {
+		sc = ScopeCheck{}
+	}
+	v := egressVerdict{checked: true, inScope: sc.InScope, rule: sc.Rule, class: destTarget, action: actionObserve}
+	if sc.InScope {
 		return v
 	}
 	if cfg.allows(host, port) {

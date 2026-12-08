@@ -585,3 +585,20 @@ func matchScopeHost(t *testing.T, rule, target string) bool {
 	_, ok := matchScopeRules(extractScopeTarget("https://"+target+"/"), []scopeCheckRule{*parseScopeCheckRule("subdomain", rule, "")})
 	return ok
 }
+
+func TestScopeOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sc   Scope
+		want bool
+	}{
+		{"empty", Scope{}, true},
+		{"rule", Scope{rules: []scopeCheckRule{*parseScopeCheckRule("root_domain", "example.com", "")}}, false},
+		{"company without host scope", Scope{unscoped: []string{"Acme"}}, false},
+		{"missing task", Scope{missing: 7}, false},
+	} {
+		if got := tc.sc.Open(); got != tc.want {
+			t.Errorf("%s: Open() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
