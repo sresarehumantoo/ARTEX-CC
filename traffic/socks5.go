@@ -23,6 +23,7 @@ const (
 	DefaultSOCKS5MaxBytesPerDir   = 4 * 1024 * 1024
 	DefaultSOCKS5PreviewBytes     = blobPreview
 	DefaultSOCKS5IdleTimeout      = 10 * time.Minute
+	DefaultSOCKS5HalfClosedIdle   = 30 * time.Second
 	DefaultSOCKS5HandshakeTimeout = 10 * time.Second
 	DefaultSOCKS5DialTimeout      = 30 * time.Second
 )
@@ -67,7 +68,10 @@ type SOCKS5Config struct {
 	// the rest of what was kept goes to the blob store.
 	PreviewBytes int
 	// IdleTimeout closes a stream when no bytes move either way for this long.
-	IdleTimeout      time.Duration
+	IdleTimeout time.Duration
+	// HalfClosedIdle is IdleTimeout once one side has closed, so a stream
+	// whose client went away does not hold its slot until IdleTimeout.
+	HalfClosedIdle   time.Duration
 	HandshakeTimeout time.Duration
 	DialTimeout      time.Duration
 }
@@ -99,6 +103,9 @@ func (c SOCKS5Config) withDefaults() SOCKS5Config {
 	}
 	if c.IdleTimeout <= 0 {
 		c.IdleTimeout = DefaultSOCKS5IdleTimeout
+	}
+	if c.HalfClosedIdle <= 0 {
+		c.HalfClosedIdle = DefaultSOCKS5HalfClosedIdle
 	}
 	if c.HandshakeTimeout <= 0 {
 		c.HandshakeTimeout = DefaultSOCKS5HandshakeTimeout
@@ -305,21 +312,20 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	c2sCap := &limitedCapture{max: keep}
 	s2cCap := &limitedCapture{max: keep}
 
-	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
+	rl := newRelay(s.cfg)
+	go rl.watch(client, upstream)
 	var relayWG sync.WaitGroup
 	relayWG.Add(2)
 	go func() {
 		defer relayWG.Done()
-		relayHalf(upstream, client, c2sCap, s.cfg.IdleTimeout, &last)
-		closeWrite(upstream)
+		rl.half(upstream, client, c2sCap)
 	}()
 	go func() {
 		defer relayWG.Done()
-		relayHalf(client, upstream, s2cCap, s.cfg.IdleTimeout, &last)
-		closeWrite(client)
+		rl.half(client, upstream, s2cCap)
 	}()
 	relayWG.Wait()
+	rl.stop()
 
 	rec := RawTCPCapture{
 		Host:        host,
@@ -639,33 +645,81 @@ func (c *limitedCapture) record(p []byte) {
 	c.buf = append(c.buf, p...)
 }
 
-// relayHalf copies src to dst until either fails or neither direction has
-// moved a byte for idle; last is when either direction last did.
-func relayHalf(dst, src net.Conn, cap *limitedCapture, idle time.Duration, last *atomic.Int64) {
+// relay copies a stream both ways. A watchdog closes both connections once
+// no bytes have moved for the idle timeout, or for the shorter half-closed
+// one after either side has closed.
+type relay struct {
+	idle, halfIdle time.Duration
+	last           atomic.Int64 // unix nanos of the last byte either way
+	halves         atomic.Int32 // directions that have ended
+	kick           chan struct{}
+	done           chan struct{}
+}
+
+func newRelay(cfg SOCKS5Config) *relay {
+	r := &relay{idle: cfg.IdleTimeout, halfIdle: cfg.HalfClosedIdle, kick: make(chan struct{}, 1), done: make(chan struct{})}
+	r.last.Store(time.Now().UnixNano())
+	return r
+}
+
+func (r *relay) limit() time.Duration {
+	if r.halves.Load() > 0 {
+		return min(r.idle, r.halfIdle)
+	}
+	return r.idle
+}
+
+func (r *relay) stop() { close(r.done) }
+
+// half copies src to dst until src ends or either fails, then passes the
+// end on to dst.
+func (r *relay) half(dst, src net.Conn, cap *limitedCapture) {
 	buf := make([]byte, 32*1024)
 	for {
-		if idle > 0 {
-			_ = src.SetReadDeadline(time.Now().Add(idle))
-		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
-			last.Store(time.Now().UnixNano())
-			chunk := buf[:n]
-			cap.record(chunk)
-			if idle > 0 {
-				_ = dst.SetWriteDeadline(time.Now().Add(idle))
-			}
-			if _, werr := dst.Write(chunk); werr != nil {
-				return
+			r.last.Store(time.Now().UnixNano())
+			cap.record(buf[:n])
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				break
 			}
 		}
 		if rerr != nil {
-			var ne net.Error
-			if errors.As(rerr, &ne) && ne.Timeout() && time.Since(time.Unix(0, last.Load())) < idle {
-				continue
+			break
+		}
+	}
+	closeWrite(dst)
+	r.halves.Add(1)
+	select {
+	case r.kick <- struct{}{}:
+	default:
+	}
+}
+
+// watch closes conns once the stream is idle past its limit.
+func (r *relay) watch(conns ...net.Conn) {
+	idle := time.NewTimer(r.limit())
+	defer idle.Stop()
+	for {
+		select {
+		case <-r.done:
+			return
+		case <-r.kick:
+		case <-idle.C:
+		}
+		wait := r.limit() - time.Since(time.Unix(0, r.last.Load()))
+		if wait <= 0 {
+			for _, c := range conns {
+				_ = c.Close()
 			}
 			return
 		}
+		idle.Stop()
+		select {
+		case <-idle.C:
+		default:
+		}
+		idle.Reset(wait)
 	}
 }
 

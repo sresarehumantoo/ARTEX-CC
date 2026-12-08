@@ -457,3 +457,48 @@ func TestSOCKS5IdleTimeoutCountsBothDirections(t *testing.T) {
 		t.Fatalf("an idle stream stayed open %v", waited)
 	}
 }
+
+// silentServer accepts connections and holds them open without a byte.
+func silentServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// When the client goes away and the target stays silent, the stream ends
+// after the half-closed idle time, not the full idle timeout, is recorded
+// and frees its slot.
+func TestSOCKS5FinishesWhenTheClientCloses(t *testing.T) {
+	target := silentServer(t)
+	tr := openTestTraffic(t)
+	proxy := startSOCKS5(t, tr, SOCKS5Config{MaxConcurrent: 1, IdleTimeout: time.Hour, HalfClosedIdle: 200 * time.Millisecond})
+
+	c, rep := socksConnect(t, proxy, target, "", "")
+	if rep != socks5RepSuccess {
+		t.Fatalf("reply = %#x", rep)
+	}
+	_, _ = c.Write([]byte("bye"))
+	c.Close()
+
+	if s := waitStreams(t, tr, 1)[0]; s.C2SBytes != 3 {
+		t.Fatalf("recorded %d bytes sent, want 3", s.C2SBytes)
+	}
+	c, rep = socksConnect(t, proxy, target, "", "")
+	if rep != socks5RepSuccess {
+		t.Fatalf("the slot was not freed: reply = %#x", rep)
+	}
+	c.Close()
+}
