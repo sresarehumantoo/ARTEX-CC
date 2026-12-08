@@ -155,6 +155,7 @@
     "artex.traffic.host": { "type": "string" },
     "artex.traffic.deleted": { "type": "integer", "minimum": 0 },
     "artex.traffic.kept": { "type": "integer", "minimum": 0 },
+    "artex.traffic.deleted_tcp_streams": { "type": "integer", "minimum": 1 },
 
     "artex.heartbeat.interval_s": { "type": "integer", "minimum": 0 },
     "artex.heartbeat.uptime_s": { "type": "integer", "minimum": 0 },

@@ -1797,17 +1797,18 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	n, _, err := t.DeleteHostExcept(host, nil)
+	n, _, _, err := t.DeleteHostExcept(host, nil)
 	return n, err
 }
 
 // DeleteHostExcept is DeleteHost that leaves the exchanges in keep in place,
 // along with the on-disk tree of any host where a kept exchange is itself a
-// legacy one. kept counts the matching exchanges it left.
+// legacy one. kept counts the matching exchanges it left, and streams the
+// raw TCP streams it deleted.
 //
 // keep is read before the delete, and binding a finding doesn't take wmu, so a
 // bind that lands in between can still point at an exchange this removes.
-func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept int64, err error) {
+func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept, streams int64, err error) {
 	where, args := `host LIKE ?`, []any{"%" + host + "%"}
 	treeWhere, treeArgs := where, args
 	if len(keep) > 0 {
@@ -1815,7 +1816,7 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 		// doesn't run into SQLite's variable limit.
 		raw, err := json.Marshal(keep)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		ids := string(raw)
 		where += ` AND id NOT IN (SELECT value FROM json_each(?))`
@@ -1828,11 +1829,11 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 	if len(keep) > 0 {
 		var matched int64
 		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE host LIKE ?`, args[0]).Scan(&matched); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		var unkept int64
 		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE `+where, args...).Scan(&unkept); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		kept = matched - unkept
 	}
@@ -1840,39 +1841,39 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 	// only record of which host directories the filter actually hit.
 	legacy, err := t.hostTrees(treeWhere, treeArgs...)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	tx, err := t.db.Begin()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 	n, err := t.deleteWhere(tx, where, args...)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	streams, err := deleteRawTCPWhere(tx, `host LIKE ?`, args[0])
+	streams, err = deleteRawTCPWhere(tx, `host LIKE ?`, args[0])
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, and before gcBlobs so reference collection sees the correct live
 	// set — a staged tree is invisible to it.
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
 	if n > 0 || streams > 0 {
 		t.reclaim()
 		if err := t.gcBlobs(); err != nil {
-			return n, kept, err
+			return n, kept, streams, err
 		}
 	}
-	return n, kept, nil
+	return n, kept, streams, nil
 }
 
 // DeleteAll removes every recorded exchange — the page's clear-everything

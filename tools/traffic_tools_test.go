@@ -554,6 +554,33 @@ func TestTrafficClearKeepsEvidenceAndLogs(t *testing.T) {
 	}
 }
 
+func TestTrafficClearReportsTCPStreams(t *testing.T) {
+	t.Parallel()
+	tr := openClearTraffic(t)
+	if _, err := tr.RecordRawTCPStream(traffic.RawTCPCapture{Host: "ssh.example.com", Port: 22, C2SData: []byte("SSH-2.0")}, 0); err != nil {
+		t.Fatal(err)
+	}
+	store := &clearMockStore{}
+	reg := NewRegistry()
+	auditor := &recordingAuditor{}
+	RegisterTrafficTools(reg, tr, store, 1, 1, auditor)
+	tool, _ := reg.Lookup("traffic_clear")
+
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"host": "ssh.example.com"}`))
+	if err != nil || r.IsError {
+		t.Fatalf("traffic_clear = %v, %v", r.Content, err)
+	}
+	if !strings.Contains(r.Content, `"deleted":0`) || !strings.Contains(r.Content, `"deleted_tcp_streams":1`) {
+		t.Errorf("result = %s; want 0 exchanges and 1 TCP stream deleted", r.Content)
+	}
+	if len(store.logged) != 1 || !strings.Contains(store.logged[0].Summary, "1 TCP streams") {
+		t.Errorf("activity = %+v; want the TCP stream counted", store.logged)
+	}
+	if len(auditor.events) != 1 || auditor.events[0].Attrs["artex.traffic.deleted_tcp_streams"] != int64(1) || !strings.Contains(auditor.events[0].Body, "1 TCP streams") {
+		t.Errorf("audit events = %+v; want the TCP stream counted", auditor.events)
+	}
+}
+
 func TestTrafficClearLogsFailure(t *testing.T) {
 	t.Parallel()
 	tr := openClearTraffic(t)

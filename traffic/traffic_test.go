@@ -436,7 +436,7 @@ func TestDeleteHostExceptKeepsListedExchanges(t *testing.T) {
 		seedExchange(t, tr, e.id, e.host, "GET", "/", "https://"+e.host+"/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
 	}
 
-	deleted, kept, err := tr.DeleteHostExcept("example.com", []string{"keep-1", "other-1"})
+	deleted, kept, _, err := tr.DeleteHostExcept("example.com", []string{"keep-1", "other-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +466,7 @@ func TestDeleteHostExceptRemovesLegacyTreeBesideKeptDBExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deleted, kept, err := tr.DeleteHostExcept("example.com", []string{"bound"})
+	deleted, kept, _, err := tr.DeleteHostExcept("example.com", []string{"bound"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +497,7 @@ func TestDeleteHostExceptKeepsLegacyTreeOfKeptExchange(t *testing.T) {
 	}
 	seedExchange(t, tr, "drop", "api.example.com", "GET", "/x", "https://api.example.com/x", 200, "text/html", 0, 2, "GET /x", nil, "HTTP 200", []byte("ok"))
 
-	if _, _, err := tr.DeleteHostExcept("example.com", []string{"bound"}); err != nil {
+	if _, _, _, err := tr.DeleteHostExcept("example.com", []string{"bound"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(tr.dir, rel, "response.http")); err != nil {
@@ -516,7 +516,7 @@ func TestDeleteHostExceptManyKeptIDs(t *testing.T) {
 	}
 	keep = append(keep, "keep-1")
 
-	deleted, kept, err := tr.DeleteHostExcept("example.com", keep)
+	deleted, kept, _, err := tr.DeleteHostExcept("example.com", keep)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -318,7 +318,7 @@ func TestAnthropicExchangeSeparated(t *testing.T) {
 	if _, _, err := tr.DeleteAll(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := tr.DeleteHostExcept("127.0.0.1", nil); err != nil {
+	if _, _, _, err := tr.DeleteHostExcept("127.0.0.1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := storeLines(t, data); len(got) != 1 {

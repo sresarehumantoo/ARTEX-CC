@@ -67,7 +67,7 @@ The detectors today:
 
 | `security_rule.name` | Severity | Fields |
 |----------------------|----------|--------|
-| `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.identity`, `artex.attribution.identity_trust`, `error.type` and `error.message` on failure |
+| `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams` when streams were deleted, `artex.identity`, `artex.attribution.identity_trust`, `error.type` and `error.message` on failure |
 | `egress.scope_dns_moved` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
 | `egress.scope_internal_address` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.reason`, `artex.egress.action` (`dropped`) |
 | `egress.proxy_refused` | `high` | `server.address`, `server.port`, `artex.egress.address`, `artex.egress.reason`, `artex.egress.action` (`refused`), `artex.egress.occurrences`, `client.address`, `artex.identity` and its `artex.attribution.*` fields; at most one a minute per reason, address and attribution |
