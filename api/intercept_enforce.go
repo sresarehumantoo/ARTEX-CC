@@ -265,8 +265,8 @@ var shellRiskSignals = []riskSignal{
 		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\b(clone|submodule|remote)\b`)))},
 	{"git-ssh-command", "git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
 		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?\+?=`), nil, nil},
-	{"git-config", "git config that runs a command or redirects a fetch (alias.*, url.*.insteadOf, core.hooksPath, core.fsmonitor, --config-env, GIT_CONFIG_*, --attr-source, --exec-path)", 30,
-		regexp.MustCompile(`(?i)\bgit\b[^;&|\n]*\s(-c\s+|--config(=|\s+)|config\s+(-\S+\s+)*)['"]?(alias\.|url\.\S*\.(push)?insteadof\b|core\.(hookspath|fsmonitor)\b)|\bgit\b[^;&|\n]*\s--(config-env|attr-source|exec-path=)|\bGIT_(CONFIG\w*|ATTR_SOURCE|EXEC_PATH)\+?=`), nil, nil},
+	{name: "git-config", reason: "git config that runs a command, loads config or redirects a fetch (alias, url.*.insteadOf, core.hooksPath, include.path, init.templateDir, command settings, --config-env, GIT_CONFIG_*, --attr-source, --exec-path)", points: 30,
+		match: inWords(gitConfigRisk, func([]string) int { return -1 }, mentions(regexp.MustCompile(`\bgit|GIT_`), regexp.MustCompile(`(?i)config|alias|insteadof|hookspath|fsmonitor|attr-source|exec-path|template|include|pager|editor|external|helper|filter|textconv|driver|askpass|proxy|program`)))},
 	{"document-parser", "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
 	{name: "pip-index", reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
@@ -628,6 +628,170 @@ func customNpmRegistry(v string) bool {
 }
 
 var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
+
+// gitConfigRisk reports git config, given on the command line, written
+// with git config or set through git's environment, that runs a command,
+// loads more config or redirects a fetch: see gitRiskyKey. --config-env,
+// --attr-source and --exec-path= count whatever their value, as do the
+// GIT_CONFIG_* variables other than GIT_CONFIG_NOSYSTEM, and
+// GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM set to anything but /dev/null.
+// The first git whose arguments are read decides, as in untrustedClone.
+func gitConfigRisk(words []string) bool {
+	if slices.ContainsFunc(words, gitConfigVar) {
+		return true
+	}
+	for g := 0; g < len(words); g++ {
+		switch filepath.Base(words[g]) {
+		case "git":
+			j := g + 1
+			for ; j < len(words) && strings.HasPrefix(words[j], "-"); j++ {
+				name, _, _ := strings.Cut(words[j], "=")
+				switch {
+				case name == "--config-env" || name == "--attr-source" || strings.HasPrefix(words[j], "--exec-path="):
+					return true
+				case words[j] == "-c":
+					if j+1 < len(words) && gitRiskyPair(words[j+1]) {
+						return true
+					}
+					j++
+				case slices.Contains([]string{"-C", "--git-dir", "--work-tree", "--namespace"}, words[j]):
+					j++
+				}
+			}
+			if j >= len(words) {
+				return false
+			}
+			switch words[j] {
+			case "clone":
+				return gitCloneConfig(words[j+1:])
+			case "config":
+				return gitConfigWrite(words[j+1:])
+			}
+			g = j - 1
+		case "git-clone":
+			return gitCloneConfig(words[g+1:])
+		case "git-config":
+			return gitConfigWrite(words[g+1:])
+		}
+	}
+	return false
+}
+
+func gitConfigVar(w string) bool {
+	k, v, ok := strings.Cut(w, "=")
+	k = strings.TrimSuffix(k, "+")
+	switch {
+	case k == "GIT_CONFIG_NOSYSTEM":
+		return false
+	case ok && (k == "GIT_CONFIG_GLOBAL" || k == "GIT_CONFIG_SYSTEM"):
+		return v != "/dev/null"
+	case strings.HasPrefix(k, "GIT_CONFIG"):
+		return true
+	case ok && k == "GIT_TEMPLATE_DIR":
+		return v != ""
+	}
+	return ok && (k == "GIT_ATTR_SOURCE" || k == "GIT_EXEC_PATH")
+}
+
+// gitCloneConfig reports a risky -c or --config, or an abbreviation of it,
+// among git clone's args.
+func gitCloneConfig(args []string) bool {
+	for j := 0; j < len(args); j++ {
+		a := args[j]
+		name, v, eq := strings.Cut(a, "=")
+		switch {
+		case a == "-c" || strings.HasPrefix(name, "--") && len(name) > 3 && strings.HasPrefix("--config", name) && !eq:
+			if j+1 < len(args) && gitRiskyPair(args[j+1]) {
+				return true
+			}
+			j++
+		case strings.HasPrefix(name, "--") && len(name) > 3 && strings.HasPrefix("--config", name):
+			if gitRiskyPair(v) {
+				return true
+			}
+		case strings.HasPrefix(a, "-c") && !strings.HasPrefix(a, "--"):
+			if gitRiskyPair(a[2:]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// gitConfigWrite reports git config, or git config set, writing a risky
+// key. A read, list, unset, rename or edit counts as no write.
+func gitConfigWrite(args []string) bool {
+	var pos []string
+	for j := 0; j < len(args); j++ {
+		a := args[j]
+		switch {
+		case strings.HasPrefix(a, "--get") || slices.Contains([]string{"-l", "--list", "-e", "--edit", "--unset", "--unset-all", "--remove-section", "--rename-section"}, a):
+			return false
+		case slices.Contains([]string{"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"}, a):
+			j++
+		case !strings.HasPrefix(a, "-"):
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) > 0 {
+		switch pos[0] {
+		case "set":
+			pos = pos[1:]
+		case "get", "list", "unset", "remove-section", "rename-section", "edit":
+			return false
+		}
+	}
+	if len(pos) < 2 {
+		return false
+	}
+	return gitRiskyKey(pos[0], pos[1], true)
+}
+
+func gitRiskyPair(kv string) bool {
+	k, v, ok := strings.Cut(kv, "=")
+	return gitRiskyKey(k, v, ok)
+}
+
+var plainGitCommand = regexp.MustCompile(`^[\w.+-]*( -[\w=-]+)*$`)
+
+// gitRiskyKey reports a config key that, set to value, runs a command,
+// loads more config or redirects a fetch: an alias to a shell command
+// (!...), an option or a subcommand the git signals read (clone, config,
+// remote, submodule); url.*.insteadOf; include.path and includeIf.*.path;
+// core.hooksPath other than /dev/null; a non-empty init.templateDir; and
+// a command setting, such as core.pager, diff.external, credential.helper
+// or a filter driver, whose value is more than one plain program name with
+// options, so core.pager=cat or credential.helper=store do not count. A
+// key or value the shell would still expand counts.
+func gitRiskyKey(key, value string, known bool) bool {
+	known = known && !strings.ContainsAny(value, "$`")
+	k := strings.ToLower(key)
+	section, _, _ := strings.Cut(k, ".")
+	name := k[strings.LastIndexByte(k, '.')+1:]
+	command := !known || !plainGitCommand.MatchString(value)
+	switch {
+	case strings.ContainsAny(k, "$`"):
+		return true
+	case section == "alias":
+		f := strings.Fields(value)
+		return !known || strings.HasPrefix(strings.TrimSpace(value), "!") || len(f) > 0 && (strings.HasPrefix(f[0], "-") || slices.Contains([]string{"clone", "config", "remote", "submodule"}, f[0]))
+	case section == "url":
+		return name == "insteadof" || name == "pushinsteadof"
+	case section == "include" || section == "includeif":
+		return name == "path"
+	case k == "core.hookspath":
+		return !known || value != "/dev/null"
+	case k == "init.templatedir":
+		return !known || value != ""
+	case slices.Contains([]string{"core.fsmonitor", "core.pager", "core.editor", "core.gitproxy", "core.askpass", "sequence.editor", "diff.external", "credential.helper", "gpg.program"}, k),
+		section == "pager",
+		section == "filter" && (name == "clean" || name == "smudge" || name == "process"),
+		section == "diff" && (name == "textconv" || name == "command"),
+		section == "merge" && name == "driver":
+		return command
+	}
+	return false
+}
 
 // untrustedClone reports a git clone, submodule add, remote add or remote
 // set-url of anything but a GitHub, GitLab or Bitbucket URL, also through
