@@ -553,11 +553,13 @@ type toolCall struct {
 	decoded *decodedInput
 }
 
-// decodedInput holds a call's decoded JSON strings, so the rules of one
-// call decode its input, up to 1 MiB, once.
+// decodedInput holds a call's decoded JSON strings and unquoted shell
+// command, so the rules of one call decode its input, up to 1 MiB, once.
 type decodedInput struct {
-	done bool
-	strs []string
+	done        bool
+	strs        []string
+	unquoteDone bool
+	unquoted    string
 }
 
 func (c toolCall) inputStrings() []string {
@@ -568,6 +570,16 @@ func (c toolCall) inputStrings() []string {
 		c.decoded.strs, c.decoded.done = decodeInputStrings(c.ToolInput), true
 	}
 	return c.decoded.strs
+}
+
+func (c toolCall) unquotedCommand(cmd string) string {
+	if c.decoded == nil {
+		return unquotedCommand(cmd)
+	}
+	if !c.decoded.unquoteDone {
+		c.decoded.unquoted, c.decoded.unquoteDone = unquotedCommand(cmd), true
+	}
+	return c.decoded.unquoted
 }
 
 // command is the shell command of a Bash or capture_command_output call:
@@ -608,10 +620,9 @@ func (c toolCall) ambiguousCommand() bool {
 // the decoded strings in it, since JSON escapes a quote, backslash or
 // newline the pattern holds as written. A deny or ask input rule also
 // matches the shell command with its words unquoted, so r\m -rf meets
-// rm -rf; an allow rule does not, so a quoted spelling cannot widen it. A
-// risk pattern is the lowest shell risk level it covers; a signal pattern is
-// a comma-separated list of risk signal names, any of which the command
-// matches.
+// rm -rf; an allow rule matches the raw text only. A risk pattern is the
+// lowest shell risk level it covers; a signal pattern is a comma-separated
+// list of risk signal names, any of which the command matches.
 func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 	if !rule.Enabled {
 		return false
@@ -622,7 +633,7 @@ func ruleMatches(rule InterceptRule, call toolCall, risk *RiskReport) bool {
 		return err == nil && ok
 	case "input":
 		if cmd := call.command(); cmd != "" {
-			return strings.Contains(cmd, rule.Pattern) || rule.Action != "allow" && strings.Contains(unquotedCommand(cmd), rule.Pattern)
+			return strings.Contains(cmd, rule.Pattern) || rule.Action != "allow" && strings.Contains(call.unquotedCommand(cmd), rule.Pattern)
 		}
 		return strings.Contains(string(call.ToolInput), rule.Pattern) || slices.ContainsFunc(call.inputStrings(), func(s string) bool {
 			return strings.Contains(s, rule.Pattern)

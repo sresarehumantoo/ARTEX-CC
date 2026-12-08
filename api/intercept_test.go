@@ -697,10 +697,6 @@ func TestInputRuleMatchesDecodedStrings(t *testing.T) {
 }
 
 func TestInputRuleMatchesUnquotedCommand(t *testing.T) {
-	bash := func(cmd string) toolCall {
-		in, _ := json.Marshal(map[string]string{"command": cmd})
-		return toolCall{ToolName: "Bash", ToolInput: in}
-	}
 	for _, c := range []struct {
 		action string
 		cmd    string
@@ -725,9 +721,20 @@ func TestInputRuleMatchesUnquotedCommand(t *testing.T) {
 		{"allow", "$'rm' -rf ./x", false},
 	} {
 		rule := InterceptRule{Pattern: "rm -rf", Scope: "input", Action: c.action, Enabled: true}
-		if got := ruleMatches(rule, bash(c.cmd), nil); got != c.want {
-			t.Errorf("%s %q: %v, want %v", c.action, c.cmd, got, c.want)
+		in, _ := json.Marshal(map[string]string{"command": c.cmd})
+		for _, tool := range []string{"Bash", captureTool} {
+			if got := ruleMatches(rule, toolCall{ToolName: tool, ToolInput: in}, nil); got != c.want {
+				t.Errorf("%s %s %q: %v, want %v", tool, c.action, c.cmd, got, c.want)
+			}
 		}
+	}
+	rules := []InterceptRule{
+		{ID: "allow", Pattern: "rm -rf", Scope: "input", Action: "allow", Enabled: true},
+		{ID: "ask", Pattern: "rm -rf", Scope: "input", Action: "ask", Enabled: true},
+	}
+	in, _ := json.Marshal(map[string]string{"command": "r''m -rf ./x"})
+	if action, rule := evaluateRules(rules, toolCall{ToolName: "Bash", ToolInput: in}, nil); action != "ask" || rule == nil || rule.ID != "ask" {
+		t.Errorf("quoted spelling = %s %+v, want ask", action, rule)
 	}
 }
 
