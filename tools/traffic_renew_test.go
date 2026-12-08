@@ -104,7 +104,9 @@ func TestHostClaimRenewerPassesTagHolder(t *testing.T) {
 	r.wg.Wait()
 	r.Touch("a.test", "chat/7")
 	r.wg.Wait()
-	if !slices.Equal(calls.holders, []string{"", "id:chat/7"}) {
-		t.Errorf("renewed for holders %q, want untagged then the tag's identity holder once", calls.holders)
+	r.Touch("b.test", "artex/exec")
+	r.wg.Wait()
+	if !slices.Equal(calls.holders, []string{"", "id:chat/7", ""}) {
+		t.Errorf("renewed for holders %q, want untagged, the tag's identity holder once, then an artex/ tag as untagged", calls.holders)
 	}
 }

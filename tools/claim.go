@@ -273,9 +273,12 @@ func NewHostClaimRenewer(renew func(ctx context.Context, host, holder string, le
 // Touch records traffic to host, tagged with identity when its proxy tag was
 // valid, and, at most once per interval for that host and identity, renews
 // in the background: the claims of the identity's holder when there is one.
+// ARTEX's own artex/ tags, which capture_command_output, plugins and replays
+// of every agent carry, count as untagged, since an identity may be issued
+// under that name.
 func (r *HostClaimRenewer) Touch(host, identity string) {
 	src := trafficSource{host: strings.TrimSuffix(strings.ToLower(host), ".")}
-	if identity != "" {
+	if identity != "" && !strings.HasPrefix(identity, "artex/") {
 		src.holder = IdentityHolder(identity)
 	}
 	now := r.now()
