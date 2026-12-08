@@ -352,10 +352,6 @@ type Traffic struct {
 	// socks holds the opt-in SOCKS5 CONNECT listener when started via StartSOCKS5.
 	socksMu sync.Mutex
 	socks   *socks5Server
-	// transparent holds the opt-in Linux transparent TCP listener when started
-	// via StartTransparentTCP (P4.1b).
-	transparentMu sync.Mutex
-	transparent   *transparentServer
 }
 
 // ListenAddr is the address the proxy binds for addr: a bare :port binds
@@ -863,13 +859,6 @@ func (t *Traffic) Close() error {
 	t.socksMu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
-	}
-	t.transparentMu.Lock()
-	tsrv := t.transparent
-	t.transparent = nil
-	t.transparentMu.Unlock()
-	if tsrv != nil {
-		_ = tsrv.Close()
 	}
 	if t.ln != nil {
 		_ = t.ln.Close()
