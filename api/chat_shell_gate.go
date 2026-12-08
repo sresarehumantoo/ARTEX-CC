@@ -702,7 +702,7 @@ func simpleCommand(words []string) (string, []string) {
 			return prog, ws[1:]
 		}
 		name := names[0]
-		if name == "runuser" && !slices.ContainsFunc(ws[1:], userOption) {
+		if name == "runuser" && !runuserUser(ws[1:]) {
 			return prog, ws[1:]
 		}
 		ws = ws[1:]
@@ -734,14 +734,34 @@ func simpleCommand(words []string) (string, []string) {
 	return "", nil
 }
 
-// userOption reports whether w is runuser's -u or --user, which makes it
-// run the command after its options instead of reading -c as su does.
-func userOption(w string) bool {
-	if strings.HasPrefix(w, "--") {
-		return w == "--user" || strings.HasPrefix(w, "--user=")
+// runuserUser reports whether runuser's args give -u or --user, which makes
+// it run the command after its options instead of reading -c as su does.
+func runuserUser(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return false
+		case a == "--user" || strings.HasPrefix(a, "--user="):
+			return true
+		case slices.Contains(suValues, a):
+			i++
+		case strings.HasPrefix(a, "--"):
+		case len(a) > 1 && a[0] == '-':
+			for j := 1; j < len(a); j++ {
+				if a[j] == 'u' {
+					return true
+				}
+				if slices.Contains(suValues, "-"+a[j:j+1]) {
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+			}
+		}
 	}
-	f, _, _ := shortFlag(w, []string{"-u"})
-	return f == "-u"
+	return false
 }
 
 // shells take a command line as the argument to -c.
@@ -750,21 +770,29 @@ var shells = []string{"bash", "sh", "dash", "zsh", "ash", "ksh"}
 // inlineCommand is the command line prog, run with args, takes as an
 // argument and runs: a shell's -c string, or the words eval joins.
 func inlineCommand(prog string, args []string) (string, bool) {
-	switch {
-	case hasName(prog, "eval"):
-		return strings.Join(args, " "), len(args) > 0
-	case hasName(prog, "su", "runuser"):
-		return suCommand(args)
-	case hasName(prog, "watch"):
-		return watchCommand(args)
-	case hasName(prog, "find"):
-		return findCommand(args)
-	case hasName(prog, "parallel"):
-		return parallelCommand(args)
+	var lines []string
+	for _, r := range []struct {
+		names []string
+		read  func([]string) (string, bool)
+	}{
+		{[]string{"eval"}, func(a []string) (string, bool) { return strings.Join(a, " "), len(a) > 0 }},
+		{[]string{"su", "runuser"}, suCommand},
+		{[]string{"watch"}, watchCommand},
+		{[]string{"find"}, findCommand},
+		{[]string{"parallel"}, parallelCommand},
+		{shells, shellCommandLine},
+	} {
+		if hasName(prog, r.names...) {
+			if l, ok := r.read(args); ok {
+				lines = append(lines, l)
+			}
+		}
 	}
-	if !hasName(prog, shells...) {
-		return "", false
-	}
+	return strings.Join(lines, " ; "), len(lines) > 0
+}
+
+// shellCommandLine is the -c string a shell run with args takes.
+func shellCommandLine(args []string) (string, bool) {
 	inline := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -793,19 +821,22 @@ func inlineCommand(prog string, args []string) (string, bool) {
 var (
 	suValues       = []string{"-c", "-s", "-g", "-G", "-w", "--command", "--session-command", "--shell", "--group", "--supp-group", "--whitelist-environment"}
 	watchValues    = []string{"-n", "-q", "--interval", "--equexit"}
-	parallelValues = []string{"-a", "-d", "-E", "-I", "-j", "-P", "-n", "-N", "-L", "-l", "-s", "-S", "-C", "--arg-file", "--delimiter", "--jobs", "--max-procs", "--max-args", "--max-lines", "--max-chars", "--sshlogin", "--sshloginfile", "--slf", "--colsep", "--joblog", "--results", "--res", "--tmpdir", "--timeout", "--delay", "--retries", "--env", "--workdir", "--wd", "--basefile", "--bf", "--transferfile", "--tf", "--return", "--tagstring", "--memfree", "--load", "--nice", "--halt", "--block", "--recstart", "--recend", "--shebang-wrap"}
+	parallelValues = []string{"-a", "-d", "-E", "-I", "-j", "-P", "-n", "-N", "-L", "-l", "-s", "-S", "-C", "--arg-file", "--delimiter", "--jobs", "--max-procs", "--max-args", "--max-lines", "--max-chars", "--sshlogin", "--sshloginfile", "--slf", "--colsep", "--joblog", "--results", "--res", "--tmpdir", "--timeout", "--delay", "--retries", "--env", "--workdir", "--wd", "--basefile", "--bf", "--transferfile", "--tf", "--return", "--tagstring", "--memfree", "--load", "--nice", "--halt", "--block", "--recstart", "--recend", "--shebang-wrap", "-J", "--profile", "--header", "--ssh", "--limit", "--rpl", "--termseq", "--filter", "--sshdelay", "--group-by", "--trim", "--arg-sep", "--arg-file-sep", "--ctagstring", "--block-size", "--sshlogin-file"}
 )
 
 // suCommand is the -c or --command string su, or runuser without -u, runs
-// through the target user's shell.
+// through the target user's shell: the last one given, as su keeps.
 func suCommand(args []string) (string, bool) {
+	line, found := "", false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if v, ok := strings.CutPrefix(a, "--command="); ok {
-			return v, true
+			line, found = v, true
+			continue
 		}
 		if v, ok := strings.CutPrefix(a, "--session-command="); ok {
-			return v, true
+			line, found = v, true
+			continue
 		}
 		flag, val, attached := a, "", false
 		if !strings.HasPrefix(a, "--") {
@@ -816,15 +847,15 @@ func suCommand(args []string) (string, bool) {
 		}
 		if !attached {
 			if i++; i == len(args) {
-				return "", false
+				break
 			}
 			val = args[i]
 		}
 		if flag == "-c" || flag == "--command" || flag == "--session-command" {
-			return val, true
+			line, found = val, true
 		}
 	}
-	return "", false
+	return line, found
 }
 
 // watchCommand is the command line watch runs through sh -c, its words
@@ -833,18 +864,26 @@ func watchCommand(args []string) (string, bool) {
 	direct := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		flag, _, attached := a, "", false
-		if !strings.HasPrefix(a, "--") {
-			flag, _, attached = shortFlag(a, watchValues, []string{"-x"})
-		}
 		switch {
 		case a == "--":
 			return joinCommand(args[i+1:], direct)
-		case flag == "-x" || a == "--exec":
+		case a == "--exec":
 			direct = true
-		case slices.Contains(watchValues, flag) && !attached:
+		case slices.Contains(watchValues, a):
 			i++
-		case strings.HasPrefix(a, "-"):
+		case strings.HasPrefix(a, "--"):
+		case len(a) > 1 && a[0] == '-':
+			for j := 1; j < len(a); j++ {
+				if a[j] == 'x' {
+					direct = true
+				}
+				if slices.Contains(watchValues, "-"+a[j:j+1]) {
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
+			}
 		default:
 			return joinCommand(args[i:], direct)
 		}
@@ -861,7 +900,7 @@ func findCommand(args []string) (string, bool) {
 			continue
 		}
 		j := i + 1
-		for j < len(args) && args[j] != ";" && args[j] != "+" {
+		for j < len(args) && args[j] != ";" && (args[j] != "+" || args[j-1] != "{}") {
 			j++
 		}
 		if line, ok := joinCommand(args[i+1:j], true); ok {
@@ -876,9 +915,13 @@ func findCommand(args []string) (string, bool) {
 // with the arguments after its ::: separators appended, or those arguments
 // as commands when it is given none.
 func parallelCommand(args []string) (string, bool) {
+	sep := ":::"
 	i := 0
 	for ; i < len(args); i++ {
 		a := args[i]
+		if v, ok := strings.CutPrefix(a, "--arg-sep="); ok {
+			sep = v
+		}
 		flag, attached := a, false
 		if !strings.HasPrefix(a, "--") {
 			flag, _, attached = shortFlag(a, parallelValues)
@@ -891,13 +934,16 @@ func parallelCommand(args []string) (string, bool) {
 			break
 		}
 		if slices.Contains(parallelValues, flag) && !attached {
+			if flag == "--arg-sep" && i+1 < len(args) {
+				sep = args[i+1]
+			}
 			i++
 		}
 	}
 	var cmd, inputs []string
 	for _, a := range args[min(i, len(args)):] {
 		switch {
-		case strings.HasPrefix(a, ":::"):
+		case strings.HasPrefix(a, sep) || strings.HasPrefix(a, ":::"):
 			inputs = append(inputs, "")
 		case inputs == nil:
 			cmd = append(cmd, a)

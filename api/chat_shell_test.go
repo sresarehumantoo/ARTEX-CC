@@ -368,6 +368,18 @@ func TestCommandTargetsBehindWrappers(t *testing.T) {
 		"find . -name x -execdir sh -c 'nmap evil.com' {} +",
 		"parallel -j 4 nmap ::: evil.com",
 		"parallel ::: 'nmap evil.com'",
+		"/bin/s? -sc 'nmap evil.com'",
+		"/bin/s? -s -c 'nmap evil.com'",
+		"watch -xn 5 nmap evil.com",
+		"runuser -gusers kali -c 'nmap evil.com'",
+		"runuser -s/usr/bin/bash kali -c 'nmap evil.com'",
+		"su -c true -c 'nmap evil.com'",
+		"su -c true --session-command='nmap evil.com'",
+		`find . -maxdepth 0 -exec nmap + evil.com \;`,
+		"parallel -J prof nmap ::: evil.com",
+		"parallel --header : nmap ::: evil.com",
+		"parallel --ssh 'ssh -p 22' nmap ::: evil.com",
+		"parallel --arg-sep ,,, nmap ,,, evil.com",
 	} {
 		if got := newShellCommand(cmd, Workspace{}).targets(); !slices.Equal(got, []string{"evil.com"}) {
 			t.Errorf("%s: got %v", cmd, got)
