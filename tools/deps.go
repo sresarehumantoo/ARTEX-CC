@@ -313,6 +313,10 @@ type Overview struct {
 	Wrapup     *WrapupView `json:"wrapup,omitempty"`
 	LastWrapup *LastWrapup `json:"last_wrapup,omitempty"`
 
+	EndTime      *time.Time `json:"end_time,omitempty"`
+	TimeRemaining string    `json:"time_remaining,omitempty"`
+	SOWWarning    string    `json:"sow_warning,omitempty"`
+
 	UnrestoredTargetChanges []map[string]any `json:"unrestored_target_changes,omitempty"`
 	UnownedTargetChanges    *UnownedWarning  `json:"unowned_target_changes,omitempty"`
 

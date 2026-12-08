@@ -20,6 +20,9 @@ type Input struct {
 	// UnownedThreshold flags changes that went longer than this without a
 	// live owner; zero flags none.
 	UnownedThreshold time.Duration
+
+	// EndTime is the SOW window end time, if set.
+	EndTime *time.Time
 }
 
 const reportMaxGaps = 200
@@ -67,6 +70,15 @@ func Markdown(in Input) string {
 			fmt.Fprintf(&b, ", unowned past %s: **%d**", shortDuration(in.UnownedThreshold), overdue)
 		}
 		b.WriteString("\n")
+	}
+	if in.EndTime != nil {
+		fmt.Fprintf(&b, "- SOW window end: %s\n", in.EndTime.UTC().Format("2006-01-02 15:04:05"))
+		if in.GeneratedAt.After(*in.EndTime) {
+			b.WriteString("- **SOW window has ended**\n")
+		}
+	}
+	if unrestored > 0 {
+		b.WriteString("\n**Sign-off is blocked by unrestored target changes.**\n")
 	}
 	b.WriteString("\n")
 

@@ -514,5 +514,63 @@ func TestEvidenceWithFenceStaysInBlock(t *testing.T) {
 		if !strings.HasSuffix(md[:i], "\n````\n") || !strings.HasPrefix(md[i+len(ev):], "\n````\n") {
 			t.Errorf("%s: evidence is not wrapped in a four-backtick fence:\n%s", name, md)
 		}
+func TestMarkdownSOWWindow(t *testing.T) {
+	t.Parallel()
+	et := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Date(2027, 5, 15, 0, 0, 0, 0, time.UTC),
+		EndTime:     &et,
+	}
+	out := Markdown(in)
+	if !strings.Contains(out, "SOW window end: 2027-06-01 00:00:00") {
+		t.Errorf("markdown missing SOW window end: %s", out)
+	}
+	if strings.Contains(out, "SOW window has ended") {
+		t.Error("should not say ended when generated before end time")
+	}
+}
+
+func TestMarkdownSOWWindowExpired(t *testing.T) {
+	t.Parallel()
+	et := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC),
+		EndTime:     &et,
+	}
+	out := Markdown(in)
+	if !strings.Contains(out, "**SOW window has ended**") {
+		t.Errorf("markdown missing SOW expired warning: %s", out)
+	}
+}
+
+func TestMarkdownUnrestoredBlocksSignoff(t *testing.T) {
+	t.Parallel()
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Now(),
+		TargetChanges: []TargetChange{
+			{ID: 1, Target: "srv", Resource: "/etc/passwd", Kind: "file_modify", Baseline: "hash1", RecordedBy: "agent"},
+		},
+	}
+	out := Markdown(in)
+	if !strings.Contains(out, "Sign-off is blocked by unrestored target changes") {
+		t.Errorf("markdown missing sign-off blocking notice: %s", out)
+	}
+}
+
+func TestMarkdownNoBlockingWhenAllRestored(t *testing.T) {
+	t.Parallel()
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Now(),
+		TargetChanges: []TargetChange{
+			{ID: 1, Target: "srv", Resource: "/etc/passwd", Kind: "file_modify", Baseline: "hash1", RecordedBy: "agent", Restored: true, RestoredBy: "agent", RestoredAt: time.Now()},
+		},
+	}
+	out := Markdown(in)
+	if strings.Contains(out, "Sign-off is blocked") {
+		t.Errorf("should not block sign-off when all changes restored: %s", out)
 	}
 }

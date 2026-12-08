@@ -628,6 +628,10 @@ func cmdServe(args []string) {
 	if autonomous {
 		slog.Info("graph_overview tells agents to work autonomously")
 	}
+	if engCfg.EndTime != nil {
+		tools.EndTime = engCfg.EndTime
+		slog.Info("engagement SOW window end time set", "end_time", engCfg.EndTime.Format(time.RFC3339))
+	}
 	wrapupDefaults, err := api.ParseWrapupEnv(os.Getenv)
 	if err != nil {
 		slog.Error("invalid wrap-up setting", "err", err)
@@ -1144,6 +1148,7 @@ func cmdInit(args []string) {
 	desc := fs.String("description", "", "target description")
 	dataDir := fs.String("data", ".", "data directory for config file")
 	autoScope := fs.Bool("agent-scope-auto-approve", false, "enforce agents' scope widening at once instead of holding it for operator approval (unsafe against prompt injection; for unattended runs)")
+	endTimeStr := fs.String("end-time", "", "optional SOW window end time (RFC 3339, e.g. 2026-12-31T23:59:59Z)")
 	fs.Parse(args)
 
 	if *showVersion {
@@ -1194,6 +1199,16 @@ func cmdInit(args []string) {
 		}
 	}
 
+	var endTime *time.Time
+	if *endTimeStr != "" {
+		t, err := time.Parse(time.RFC3339, *endTimeStr)
+		if err != nil {
+			slog.Error("invalid --end-time: must be RFC 3339", "value", *endTimeStr, "err", err)
+			os.Exit(1)
+		}
+		endTime = &t
+	}
+
 	taskID, explorationID, err := s.CreateEngagement(ctx, *goal, *desc)
 	if err != nil {
 		slog.Error("failed to create engagement", "err", err)
@@ -1205,6 +1220,7 @@ func cmdInit(args []string) {
 		ExplorationID: explorationID,
 		Goal:          *goal,
 		Description:   *desc,
+		EndTime:       endTime,
 
 		AgentScopeAutoApprove: *autoScope,
 	}
@@ -1223,6 +1239,9 @@ func cmdInit(args []string) {
 			"config_path":    filepath.Join(*dataDir, ".artex.json"),
 			"goal":           *goal,
 			"description":    *desc,
+		}
+		if endTime != nil {
+			info["end_time"] = endTime.Format(time.RFC3339)
 		}
 		if *autoScope {
 			info["agent_scope_auto_approve"] = true

@@ -438,6 +438,58 @@ func TestGraphOverviewOperatingModeAutonomous(t *testing.T) {
 	}
 }
 
+func TestGraphOverviewSOWWarningApproaching(t *testing.T) {
+	future := time.Now().Add(2 * time.Hour)
+	EndTime = &future
+	t.Cleanup(func() { EndTime = nil })
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
+	if !strings.Contains(result.Content, `"time_remaining":"`) {
+		t.Errorf("expected time_remaining in result: %s", result.Content)
+	}
+	if !strings.Contains(result.Content, `"end_time":"`) {
+		t.Errorf("expected end_time in result: %s", result.Content)
+	}
+}
+
+func TestGraphOverviewSOWWarningExpired(t *testing.T) {
+	past := time.Now().Add(-1 * time.Hour)
+	EndTime = &past
+	t.Cleanup(func() { EndTime = nil })
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
+	if !strings.Contains(result.Content, "SOW window has ended") {
+		t.Errorf("expected SOW expired warning: %s", result.Content)
+	}
+}
+
+func TestGraphOverviewNoSOWWarningWhenNotSet(t *testing.T) {
+	EndTime = nil
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
+	if strings.Contains(result.Content, "end_time") {
+		t.Errorf("unexpected end_time in result without EndTime set: %s", result.Content)
+	}
+	if strings.Contains(result.Content, "sow_warning") {
+		t.Errorf("unexpected sow_warning in result without EndTime set: %s", result.Content)
+	}
+}
+
 func (m *mockStore) GetWrapup(_ context.Context, _ int64) (*WrapupRows, error) {
 	return &WrapupRows{Now: time.Now()}, nil
 }

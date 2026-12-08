@@ -88,6 +88,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				Findings:         reportFindings,
 				TargetChanges:    reportChanges,
 				UnownedThreshold: UnownedChangeThreshold,
+				EndTime:          EndTime,
 			}
 
 			return textResult(report.Markdown(in)), nil

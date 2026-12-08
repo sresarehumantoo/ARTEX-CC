@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 func RegisterEngagementTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -100,7 +101,7 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 		Category: CategoryEngagement,
 		Description: "Mark the entire engagement as complete. Call this when all goals have been proved and the engagement is finished. " +
 			"Sets the engagement status to achieved. Provide an optional summary of what was accomplished. " +
-			"Restore every recorded target change first; the result warns about any still unrestored.",
+			"Restore every recorded target change first; unrestored changes block sign-off.",
 		Schema: obj(map[string]any{
 			"summary": str("optional summary of what was accomplished"),
 		}),
@@ -126,8 +127,17 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 				for i, c := range live {
 					ids[i] = c.ID
 				}
-				msg += fmt.Sprintf("\nWARNING: %d target change(s) are still unrestored (%s), so the hosts are not back in their original state. "+
-					"Restore them and call record_target_restore; generate_report lists them as not restored.", len(live), changeIDList(ids))
+				msg += fmt.Sprintf("\nBLOCKING: %d unrestored target change(s) (%s) block sign-off. "+
+					"The hosts are not back in their original state. "+
+					"Restore them and call record_target_restore before the engagement can be signed off.", len(live), changeIDList(ids))
+			}
+			if EndTime != nil {
+				remaining := time.Until(*EndTime)
+				if remaining <= 0 {
+					msg += "\nWARNING: the SOW window has ended"
+				} else {
+					msg += fmt.Sprintf("\nSOW window ends in %s", shortEngagementDuration(remaining))
+				}
 			}
 			return textResult(msg), nil
 		},
@@ -339,4 +349,18 @@ func makeListCoverageGaps(store Store, taskID, explorationID int64) Tool {
 			return jsonResult(gaps)
 		},
 	}
+}
+
+func shortEngagementDuration(d time.Duration) string {
+	s := d.Truncate(time.Minute).String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	if s == "0s" {
+		return "0s"
+	}
+	return s
 }

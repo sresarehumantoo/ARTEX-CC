@@ -50,11 +50,30 @@ func TestGoalMetWarnsAboutUnrestoredChanges(t *testing.T) {
 	t.Parallel()
 	ms := &goalMetChangesStore{live: []TargetChange{unownedChange(3, "no_intent", time.Minute)}}
 	r, _ := makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
-	if r.IsError || !strings.Contains(r.Content, "WARNING: 1 target change(s) are still unrestored (#3)") {
-		t.Errorf("goal_met = %q, want a warning naming #3", r.Content)
+	if r.IsError || !strings.Contains(r.Content, "BLOCKING: 1 unrestored target change(s) (#3) block sign-off") {
+		t.Errorf("goal_met = %q, want a blocking warning naming #3", r.Content)
 	}
 	ms.live = nil
-	if r, _ := makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`)); strings.Contains(r.Content, "WARNING") {
-		t.Errorf("goal_met warned with nothing unrestored: %q", r.Content)
+	if r, _ := makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`)); strings.Contains(r.Content, "BLOCKING") {
+		t.Errorf("goal_met blocked with nothing unrestored: %q", r.Content)
+	}
+}
+
+func TestGoalMetIncludesSOWWindow(t *testing.T) {
+	t.Parallel()
+	past := time.Now().Add(-1 * time.Hour)
+	EndTime = &past
+	t.Cleanup(func() { EndTime = nil })
+	ms := &goalMetChangesStore{}
+	r, _ := makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
+	if !strings.Contains(r.Content, "SOW window has ended") {
+		t.Errorf("goal_met = %q, want SOW warning", r.Content)
+	}
+
+	future := time.Now().Add(2 * time.Hour)
+	EndTime = &future
+	r, _ = makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
+	if !strings.Contains(r.Content, "SOW window ends in") {
+		t.Errorf("goal_met = %q, want SOW remaining", r.Content)
 	}
 }

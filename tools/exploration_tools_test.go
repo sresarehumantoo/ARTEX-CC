@@ -1120,3 +1120,36 @@ func TestIntentKey(t *testing.T) {
 		t.Error("asset ids ignored")
 	}
 }
+
+type proveGoalChangesStore struct {
+	explorationMockStore
+	changes []TargetChange
+}
+
+func (m *proveGoalChangesStore) ListTargetChanges(_ context.Context, _ int64, _ bool) ([]TargetChange, error) {
+	return m.changes, nil
+}
+
+func TestProveGoalWarnsUnrestoredChanges(t *testing.T) {
+	t.Parallel()
+	ms := &proveGoalChangesStore{
+		explorationMockStore: *newExplorationMockStore(),
+		changes: []TargetChange{{ID: 7, Target: "srv", Resource: "/etc/shadow"}},
+	}
+	goalNode := &Node{ID: 1, Kind: KindGoal, State: "open", Payload: map[string]any{"text": "pwn"}}
+	findingNode := &Node{ID: 2, Kind: KindFinding, State: "done", Payload: map[string]any{}}
+	ms.nodeMap = map[int64]*Node{1: goalNode, 2: findingNode}
+	ms.listNodes = []Node{*goalNode}
+
+	tool := makeProveGoal(ms, 1)
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"goal_id": 1, "evidence_id": 2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.IsError {
+		t.Fatalf("prove_goal failed: %s", r.Content)
+	}
+	if !strings.Contains(r.Content, "BLOCKING: 1 unrestored target change(s) block sign-off") {
+		t.Errorf("prove_goal result = %q, want unrestored warning", r.Content)
+	}
+}
