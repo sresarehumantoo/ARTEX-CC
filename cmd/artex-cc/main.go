@@ -718,14 +718,16 @@ func cmdServe(args []string) {
 			slog.Error("failed to open the anthropic traffic store", "err", err)
 			os.Exit(1)
 		}
-		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr(), traffic.ListenAddr(*socksAddr))...)
+		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr())...)
 		t.SetRefusals(refusals)
 		if *socksAddr != "" {
-			addr, err := t.StartSOCKS5(traffic.SOCKS5Config{Addr: *socksAddr})
+			var addr string
+			refusals, addr, err = startSOCKS5(t, *socksAddr, refusals)
 			if err != nil {
 				slog.Error("failed to start the SOCKS5 listener", "err", err)
 				os.Exit(1)
 			}
+			enrich.DialControl = refusals.Control
 			slog.Info("SOCKS5 listener started", "addr", addr)
 		}
 		absData, err := filepath.Abs(*dataDir)
@@ -1459,6 +1461,21 @@ func closablePorts(ports []uint16, proxyListen string, listen ...string) []uint1
 	}
 	proxy := listenPorts(proxyListen)
 	return slices.DeleteFunc(slices.Clone(ports), func(p uint16) bool { return slices.Contains(proxy, int(p)) })
+}
+
+// startSOCKS5 starts t's SOCKS5 listener on addr and refuses its bound port,
+// known only once bound when addr asks for any port, as one of the server's
+// own. It returns the refusals now in force, a copy, since the proxy may be
+// reading the ones it was given.
+func startSOCKS5(t *traffic.Traffic, addr string, r *traffic.Refusals) (*traffic.Refusals, string, error) {
+	bound, err := t.StartSOCKS5(traffic.SOCKS5Config{Addr: addr})
+	if err != nil {
+		return r, "", err
+	}
+	withSOCKS := *r
+	withSOCKS.OwnPorts = append(slices.Clip(r.OwnPorts), listenPorts(bound)...)
+	t.SetRefusals(&withSOCKS)
+	return &withSOCKS, bound, nil
 }
 
 func listenPorts(addrs ...string) []int {

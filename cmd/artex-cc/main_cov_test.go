@@ -13,12 +13,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 	_ "modernc.org/sqlite"
 )
 
@@ -386,6 +388,29 @@ func TestOpenTraffic_FreeAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.Close()
+}
+
+func TestStartSOCKS5RefusesTheBoundPort(t *testing.T) {
+	tr, err := openTraffic(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	given := &traffic.Refusals{OwnPorts: []int{9400}}
+	tr.SetRefusals(given)
+
+	r, addr, err := startSOCKS5(tr, "127.0.0.1:0", given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, p, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(p)
+	if port == 0 || !slices.Equal(r.OwnPorts, []int{9400, port}) {
+		t.Errorf("own ports = %v, want 9400 and the bound port %d", r.OwnPorts, port)
+	}
+	if !slices.Equal(given.OwnPorts, []int{9400}) {
+		t.Errorf("the refusals in force were changed in place: %v", given.OwnPorts)
+	}
 }
 
 func TestRunProxy_ShutdownIsNotAFailure(t *testing.T) {
