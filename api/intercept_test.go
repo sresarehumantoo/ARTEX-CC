@@ -696,6 +696,41 @@ func TestInputRuleMatchesDecodedStrings(t *testing.T) {
 	}
 }
 
+func TestInputRuleMatchesUnquotedCommand(t *testing.T) {
+	bash := func(cmd string) toolCall {
+		in, _ := json.Marshal(map[string]string{"command": cmd})
+		return toolCall{ToolName: "Bash", ToolInput: in}
+	}
+	for _, c := range []struct {
+		action string
+		cmd    string
+		want   bool
+	}{
+		{"deny", "rm -rf ./x", true},
+		{"deny", "r''m -rf ./x", true},
+		{"deny", "rm -r''f ./x", true},
+		{"deny", `r\m -rf ./x`, true},
+		{"deny", "$'rm' -rf ./x", true},
+		{"deny", `"rm" "-rf" ./x`, true},
+		{"deny", "rm -r ./x", false},
+		{"ask", "rm -rf ./x", true},
+		{"ask", "r''m -rf ./x", true},
+		{"ask", "rm -r''f ./x", true},
+		{"ask", `r\m -rf ./x`, true},
+		{"ask", "$'rm' -rf ./x", true},
+		{"allow", "rm -rf ./x", true},
+		{"allow", "r''m -rf ./x", false},
+		{"allow", "rm -r''f ./x", false},
+		{"allow", `r\m -rf ./x`, false},
+		{"allow", "$'rm' -rf ./x", false},
+	} {
+		rule := InterceptRule{Pattern: "rm -rf", Scope: "input", Action: c.action, Enabled: true}
+		if got := ruleMatches(rule, bash(c.cmd), nil); got != c.want {
+			t.Errorf("%s %q: %v, want %v", c.action, c.cmd, got, c.want)
+		}
+	}
+}
+
 func TestOldBashSeedMigrates(t *testing.T) {
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
 	old := []InterceptRule{
