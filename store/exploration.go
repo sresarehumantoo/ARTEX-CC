@@ -251,15 +251,19 @@ func assetHostMatches(param string) string {
 }
 
 // RenewIntentClaimsForHost extends live claims on running intents anchored
-// to an asset at host, when exactly one holder has such claims, because
-// recorded proxy traffic to host is then attributable to it. It never
-// revives a lapsed claim, skips claims with no claim_renewed_at, and never
-// extends one past two leases after the holder's own last claim or renewal,
-// which is one lease past when the claim would otherwise have expired, so a
-// dead holder's claim still lapses. lease is the renewing server's, so
-// servers with different leases on one database bound it by their own.
-// It returns the intents it renewed.
-func (s *Store) RenewIntentClaimsForHost(ctx context.Context, explorationID int64, host string, lease time.Duration) ([]int64, error) {
+// to an asset at host, because recorded proxy traffic to host is
+// attributable to their holder. holder is the holder the traffic's proxy tag
+// names, or "": a tagged request renews only that holder's claims and those
+// of owners subdividing it, also on a host other holders work on, while an
+// untagged one, or one whose holder has no live claims, renews only when
+// exactly one holder has claims on host. It never revives a lapsed claim,
+// skips claims with no claim_renewed_at, and never extends one past two
+// leases after the holder's own last claim or renewal, which is one lease
+// past when the claim would otherwise have expired, so a dead holder's claim
+// still lapses. lease is the renewing server's, so servers with different
+// leases on one database bound it by their own. It returns the intents it
+// renewed.
+func (s *Store) RenewIntentClaimsForHost(ctx context.Context, explorationID int64, host, holder string, lease time.Duration) ([]int64, error) {
 	host = normalizeHost(host)
 	if host == "" {
 		return nil, nil
@@ -268,7 +272,13 @@ func (s *Store) RenewIntentClaimsForHost(ctx context.Context, explorationID int6
 	// The outer WHERE repeats the liveness and owner checks, so a claim
 	// released or taken over after matched was read is left alone.
 	rows, err := s.QueryContext(ctx,
-		`WITH matched AS (
+		`WITH tagged AS (
+			SELECT EXISTS (
+				SELECT 1 FROM exploration_nodes
+				WHERE exploration_id = $1 AND kind = 'intent' AND state = 'running' AND claim_expires_at > now()
+				  AND $4 <> '' AND (owner = $4 OR starts_with(owner, $4 || '/owner:'))
+			) AS held
+		), matched AS (
 			SELECT DISTINCT n.id, n.owner
 			FROM exploration_nodes n
 			JOIN exploration_anchors an ON an.node_id = n.id
@@ -276,18 +286,19 @@ func (s *Store) RenewIntentClaimsForHost(ctx context.Context, explorationID int6
 			WHERE n.exploration_id = $1 AND n.kind = 'intent' AND n.state = 'running'
 			  AND n.claim_expires_at > now() AND COALESCE(n.owner, '') <> ''
 			  AND `+assetHostMatches("$2")+`
+			  AND (NOT (SELECT held FROM tagged) OR n.owner = $4 OR starts_with(n.owner, $4 || '/owner:'))
 		)
 		UPDATE exploration_nodes n
 		SET claim_expires_at = `+capped+`
 		FROM matched
 		WHERE n.id = matched.id
-		  AND (SELECT count(DISTINCT owner) FROM matched) = 1
+		  AND ((SELECT held FROM tagged) OR (SELECT count(DISTINCT owner) FROM matched) = 1)
 		  AND n.state = 'running' AND n.claim_expires_at > now() AND n.owner = matched.owner
 		  AND n.claim_renewed_at IS NOT NULL
 		  AND n.claim_expires_at < now() + make_interval(secs => $3 / 2)
 		  AND `+capped+` > n.claim_expires_at
 		RETURNING n.id`,
-		explorationID, host, lease.Seconds())
+		explorationID, host, lease.Seconds(), holder)
 	if err != nil {
 		return nil, err
 	}

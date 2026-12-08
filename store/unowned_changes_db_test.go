@@ -358,22 +358,22 @@ func TestRenewIntentClaimsForHost(t *testing.T) {
 		lapseClaim(t, s, id, -5*time.Minute)
 	}
 
-	ids, err := s.RenewIntentClaimsForHost(ctx, expID, webHost, lease)
+	ids, err := s.RenewIntentClaimsForHost(ctx, expID, webHost, "", lease)
 	if err != nil {
 		t.Fatalf("RenewIntentClaimsForHost: %v", err)
 	}
 	if !slices.Equal(ids, []int64{solo}) || time.Until(claimUntil(t, s, solo)) < 25*time.Minute {
 		t.Errorf("renewed %v until %v, want intent %d about a lease out", ids, claimUntil(t, s, solo), solo)
 	}
-	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, ipHost, lease); !slices.Equal(ids, []int64{viaIP}) {
+	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, ipHost, "", lease); !slices.Equal(ids, []int64{viaIP}) {
 		t.Errorf("ip host renewed %v, want %d", ids, viaIP)
 	}
-	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, sharedHost, lease); len(ids) != 0 {
+	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, sharedHost, "", lease); len(ids) != 0 {
 		t.Errorf("a host two holders work on renewed %v", ids)
 	}
 
 	lapseClaim(t, s, solo, time.Minute)
-	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, webHost, lease); len(ids) != 0 {
+	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, webHost, "", lease); len(ids) != 0 {
 		t.Errorf("traffic revived a lapsed claim: %v", ids)
 	}
 
@@ -382,7 +382,7 @@ func TestRenewIntentClaimsForHost(t *testing.T) {
 		 WHERE id = $1`, solo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RenewIntentClaimsForHost(ctx, expID, webHost, lease); err != nil {
+	if _, err := s.RenewIntentClaimsForHost(ctx, expID, webHost, "", lease); err != nil {
 		t.Fatal(err)
 	}
 	if until := time.Until(claimUntil(t, s, solo)); until > 6*time.Minute {
@@ -395,7 +395,7 @@ func TestRenewIntentClaimsForHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if ids, err := s.RenewIntentClaimsForHost(ctx, expID, webHost+".", lease); err != nil || len(ids) != 0 {
+		if ids, err := s.RenewIntentClaimsForHost(ctx, expID, webHost+".", "", lease); err != nil || len(ids) != 0 {
 			t.Fatalf("a claim without claim_renewed_at was renewed: %v, %v", ids, err)
 		}
 	}
@@ -407,8 +407,47 @@ func TestRenewIntentClaimsForHost(t *testing.T) {
 		`UPDATE exploration_nodes SET claim_renewed_at = now(), claim_expires_at = now() + interval '2 minutes' WHERE id = $1`, solo); err != nil {
 		t.Fatal(err)
 	}
-	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, strings.ToUpper(webHost)+".", lease); !slices.Equal(ids, []int64{solo}) {
+	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, strings.ToUpper(webHost)+".", "", lease); !slices.Equal(ids, []int64{solo}) {
 		t.Errorf("host with a trailing dot renewed %v, want %d", ids, solo)
+	}
+}
+
+func TestRenewIntentClaimsForHostTagged(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	_, expID := testEngagement(t, s, "traffic-renew-tagged")
+	const lease = 30 * time.Minute
+	run := time.Now().UnixNano()
+	host := fmt.Sprintf("shared.t%d.example.test", run)
+	holder := fmt.Sprintf("id:chat/t%d", run)
+	asset := insertAsset(t, s, "domain", host)
+	mine := addIntent(t, s, expID, "mine", asset)
+	sub := addIntent(t, s, expID, "mine, subagent", asset)
+	theirs := addIntent(t, s, expID, "theirs", asset)
+	for id, owner := range map[int64]string{mine: holder, sub: holder + "/owner:x", theirs: holder + "0"} {
+		if _, err := s.ClaimIntent(ctx, id, owner, lease); err != nil {
+			t.Fatalf("ClaimIntent: %v", err)
+		}
+		lapseClaim(t, s, id, -5*time.Minute)
+	}
+
+	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, host, "", lease); len(ids) != 0 {
+		t.Errorf("untagged traffic to a host two holders work on renewed %v", ids)
+	}
+	ids, err := s.RenewIntentClaimsForHost(ctx, expID, host, holder, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(ids)
+	if want := []int64{min(mine, sub), max(mine, sub)}; !slices.Equal(ids, want) {
+		t.Errorf("tagged traffic renewed %v, want the tag holder's %v", ids, want)
+	}
+	if time.Until(claimUntil(t, s, theirs)) > 26*time.Minute {
+		t.Error("tagged traffic renewed another holder's claim")
+	}
+	if ids, _ := s.RenewIntentClaimsForHost(ctx, expID, host, holder+"-other", lease); len(ids) != 0 {
+		t.Errorf("a tag whose holder has no claims renewed %v on a shared host", ids)
 	}
 }
 

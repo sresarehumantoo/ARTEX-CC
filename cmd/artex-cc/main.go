@@ -884,12 +884,12 @@ func cmdServe(args []string) {
 	}
 	srv = mcpserver.New(reg, srvOpts...)
 	if t != nil {
-		renewer := tools.NewHostClaimRenewer(func(ctx context.Context, host string, lease time.Duration) ([]int64, error) {
+		renewer := tools.NewHostClaimRenewer(func(ctx context.Context, host, holder string, lease time.Duration) ([]int64, error) {
 			_, expID := srv.ActiveEngagement()
 			if expID <= 0 {
 				return nil, nil
 			}
-			return s.RenewIntentClaimsForHost(ctx, expID, host, lease)
+			return s.RenewIntentClaimsForHost(ctx, expID, host, holder, lease)
 		})
 		t.OnExchange(renewer.Touch)
 	}

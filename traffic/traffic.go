@@ -321,7 +321,7 @@ type Traffic struct {
 	tamperHooks atomic.Pointer[HookSet]
 	// onExchange, when set, is called with the host of every exchange
 	// recorded. It runs under the write lock, so it must not block.
-	onExchange atomic.Pointer[func(host string)]
+	onExchange atomic.Pointer[func(host, identity string)]
 	// auditor receives the target stream's events (audit.go); nil sends none.
 	auditor atomic.Pointer[auditRef]
 	// anthropic is the Anthropic API stream (anthropic.go); nil keeps the
@@ -562,8 +562,9 @@ func (t *Traffic) SetTamperHooks(hs *HookSet) {
 }
 
 // OnExchange sets the function called with the host of each recorded
-// exchange, or clears it when fn is nil. fn must return quickly.
-func (t *Traffic) OnExchange(fn func(host string)) {
+// exchange and the label of its proxy tag when the tag is valid, or clears
+// it when fn is nil. fn must return quickly.
+func (t *Traffic) OnExchange(fn func(host, identity string)) {
 	if fn == nil {
 		t.onExchange.Store(nil)
 		return
@@ -1153,7 +1154,11 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
 	if fn := t.onExchange.Load(); fn != nil && host != "" {
-		(*fn)(host)
+		identity := ""
+		if rq.attr.TagValid != nil && *rq.attr.TagValid {
+			identity = rq.attr.Identity
+		}
+		(*fn)(host, identity)
 	}
 	return id, job
 }
