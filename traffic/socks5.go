@@ -515,9 +515,14 @@ func (s *socks5Server) dialTarget(host string, port int, attr Attribution, start
 		}
 	}()
 
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	failed := func(err error) {
+		s.t.emitTCP(RawTCPCapture{Host: host, Port: port, StartedAt: startedAt, EndedAt: time.Now(), Attribution: attr}, "", s.t.anthropicHost(target), err)
+	}
 	why, addr, _, err := s.t.refusal(ctx, host, port)
 	if err != nil {
 		slog.Warn("socks5 could not resolve a destination", "host", host, "err", err)
+		failed(err)
 		return nil, socks5RepHostUnreachable
 	}
 	if why != "" {
@@ -525,7 +530,6 @@ func (s *socks5Server) dialTarget(host string, port int, attr Attribution, start
 		return nil, socks5RepNotAllowed
 	}
 
-	target := net.JoinHostPort(host, strconv.Itoa(port))
 	key := connectPaceKey(target)
 	waitCtx, waitCancel := context.WithTimeout(ctx, paceWaitMax)
 	if err := egress.Wait(waitCtx, key); err != nil && ctx.Err() == nil {
@@ -539,7 +543,7 @@ func (s *socks5Server) dialTarget(host string, port int, attr Attribution, start
 	if err != nil {
 		var refused *RefusedError
 		if !errors.As(err, &refused) {
-			s.t.emitTCP(RawTCPCapture{Host: host, Port: port, StartedAt: startedAt, EndedAt: time.Now(), Attribution: attr}, "", s.t.anthropicHost(target), err)
+			failed(err)
 		}
 		return nil, mapDialErrorToSOCKS5Reply(err)
 	}

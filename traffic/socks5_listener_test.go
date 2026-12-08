@@ -276,8 +276,9 @@ func TestSOCKS5Refusals(t *testing.T) {
 	if alerts[0].Attrs["artex.egress.reason"] != RefusedDatabase || alerts[1].Attrs["artex.egress.reason"] != RefusedLinkLocal {
 		t.Errorf("alerts = %v, %v", alerts[0].Attrs, alerts[1].Attrs)
 	}
-	if n := rec.named(audit.StreamTarget, audit.EventTCP); n != 0 {
-		t.Errorf("refused connections wrote %d artex.tcp events", n)
+	tcp := rec.wait(t, audit.StreamTarget, audit.EventTCP, 1)
+	if len(tcp) != 1 || tcp[0].Attrs["server.address"] != "unknown.invalid" || tcp[0].Attrs["error.type"] != "dns_error" || tcp[0].Severity != audit.SeverityWarn {
+		t.Errorf("artex.tcp events = %+v; want one for the unresolvable name only", tcp)
 	}
 	if rows, _, _ := tr.ListRawTCPStreams(RawTCPFilter{}); len(rows) != 0 {
 		t.Errorf("refused connections recorded %d streams", len(rows))
