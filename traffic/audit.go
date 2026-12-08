@@ -61,6 +61,7 @@ type exchangeEvent struct {
 	respSize int
 	start    time.Time
 	attr     Attribution
+	egress   egressVerdict
 }
 
 // emitHTTP reports a recorded exchange. url.full is the logged form of the
@@ -84,7 +85,6 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 			attrs["url.full"] = full
 			attrs["url.scheme"] = u.Scheme
 			serverAttrs(attrs, u.Hostname(), portOf(u))
-			t.egressVerdict(u.Hostname(), portOf(u)).addAttrs(attrs)
 		}
 	}
 	body += " " + strconv.Itoa(x.status)
@@ -104,6 +104,7 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 		attrs["artex.duration_ns"] = time.Since(x.start).Nanoseconds()
 	}
 	attributionAttrs(attrs, x.attr)
+	x.egress.addAttrs(attrs)
 	t.emitAudit(audit.Event{Severity: audit.SeverityInfo, Name: audit.EventHTTP, Body: body, Attrs: attrs})
 }
 
@@ -114,7 +115,7 @@ func (t *Traffic) emitStreamStart(id string, rq requestView, rs responseView, ki
 	if t.auditor.Load() == nil {
 		return
 	}
-	x := exchangeEvent{id: id, method: rq.method, header: rq.header, reqSize: len(rq.body), status: http.StatusSwitchingProtocols, respSize: -1, start: start, attr: rq.attr}
+	x := exchangeEvent{id: id, method: rq.method, header: rq.header, reqSize: len(rq.body), status: http.StatusSwitchingProtocols, respSize: -1, start: start, attr: rq.attr, egress: rq.egress}
 	if kind == "sse" {
 		x.status = rs.status
 	}
@@ -136,6 +137,7 @@ type tunnel struct {
 	start     time.Time
 	attr      Attribution
 	anthropic bool
+	egress    egressVerdict
 }
 
 // openTunnel notes a passthrough CONNECT; its event is written when the
@@ -148,7 +150,11 @@ func (t *Traffic) openTunnel(f *mproxy.Flow) {
 	if raw := f.Request.Raw(); raw != nil {
 		host = hostOnly(raw.Host)
 	}
-	t.tunnels.Store(f.ConnContext.ClientConn, &tunnel{host: host, port: portOf(f.Request.URL), start: f.StartTime, attr: t.attributionOf(f), anthropic: t.anthropicOwns(f)})
+	tn := &tunnel{host: host, port: portOf(f.Request.URL), start: f.StartTime, attr: t.attributionOf(f), anthropic: t.anthropicOwns(f)}
+	if !tn.anthropic {
+		tn.egress = t.egressVerdict(tn.host, tn.port)
+	}
+	t.tunnels.Store(f.ConnContext.ClientConn, tn)
 }
 
 func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
@@ -173,9 +179,8 @@ func (t *Traffic) closeTunnel(cc *mproxy.ClientConn, err error) {
 	stream := audit.StreamTarget
 	if tn.anthropic {
 		stream = audit.StreamAnthropic
-	} else {
-		t.egressVerdict(tn.host, tn.port).addAttrs(attrs)
 	}
+	tn.egress.addAttrs(attrs)
 	t.emitAuditTo(stream, audit.Event{Severity: sev, Name: audit.EventTunnel, Body: body, Attrs: attrs})
 }
 

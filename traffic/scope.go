@@ -1,16 +1,20 @@
 package traffic
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/net/idna"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -40,28 +44,67 @@ func ParseEgressPolicy(s string) (EgressPolicy, error) {
 	return "", fmt.Errorf("ARTEX_EGRESS_POLICY must be alert, block or observe, not %q", s)
 }
 
-// EgressAllowList reads ARTEX_EGRESS_ALLOW: host, host:port or *.domain
-// entries separated by commas or white space, or, when the value is a path,
-// the entries in that file, where # starts a comment.
+// EgressAllowList reads ARTEX_EGRESS_ALLOW: host, host:port, *.domain, IP
+// address or CIDR entries separated by commas or white space, where #
+// starts a comment, or, when the value is a single path, the entries in
+// that file. Unicode names come back in their ASCII form.
 func EgressAllowList(v string) ([]string, error) {
-	if strings.ContainsAny(v, `/\`) {
-		b, err := os.ReadFile(strings.TrimSpace(v))
-		if err != nil {
-			return nil, fmt.Errorf("ARTEX_EGRESS_ALLOW: %w", err)
+	v = strings.TrimSpace(v)
+	if strings.ContainsAny(v, `/\`) && !strings.ContainsAny(v, ", \t\n#") {
+		if _, err := netip.ParsePrefix(v); err != nil {
+			b, err := os.ReadFile(v)
+			if err != nil {
+				return nil, fmt.Errorf("ARTEX_EGRESS_ALLOW: %q is neither a host, host:port, *.domain, IP address or CIDR nor a readable file: %w", v, err)
+			}
+			v = string(b)
 		}
-		lines := strings.Split(string(b), "\n")
-		for i, line := range lines {
-			lines[i], _, _ = strings.Cut(line, "#")
-		}
-		v = strings.Join(lines, "\n")
 	}
-	entries := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
-	for _, e := range entries {
-		if strings.Contains(e, "/") || strings.Contains(strings.TrimPrefix(e, "*."), "*") {
-			return nil, fmt.Errorf("ARTEX_EGRESS_ALLOW: %q is not a host, host:port or *.domain", e)
+	var entries []string
+	for _, line := range strings.Split(v, "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		for _, e := range strings.FieldsFunc(line, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+			n, ok := allowEntry(e)
+			if !ok {
+				return nil, fmt.Errorf("ARTEX_EGRESS_ALLOW: %q is not a host, host:port, *.domain, IP address or CIDR", e)
+			}
+			entries = append(entries, n)
 		}
 	}
 	return entries, nil
+}
+
+// allowEntry is e checked and normalized as an allow-list entry.
+func allowEntry(e string) (string, bool) {
+	if p, err := netip.ParsePrefix(e); err == nil {
+		return p.Masked().String(), true
+	}
+	if a, err := netip.ParseAddr(strings.Trim(e, "[]")); err == nil {
+		return a.String(), true
+	}
+	host, port, err := net.SplitHostPort(e)
+	if err != nil {
+		host, port = e, ""
+	} else if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strings.HasPrefix(host, "*.") {
+		return "", false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return net.JoinHostPort(host, port), true
+	}
+	wild := strings.HasPrefix(host, "*.")
+	name := strings.TrimSuffix(strings.TrimPrefix(host, "*."), ".")
+	if name == "" || strings.ContainsAny(name, "*/:[]") {
+		return "", false
+	}
+	if a, err := idna.Lookup.ToASCII(name); err == nil {
+		name = a
+	}
+	if wild {
+		return "*." + name, true
+	}
+	if port != "" {
+		return net.JoinHostPort(name, port), true
+	}
+	return name, true
 }
 
 // ScopeFunc reports whether host, a name or IP address without a port, is in
@@ -71,18 +114,40 @@ type ScopeFunc func(host string) (inScope bool, rule string)
 type egressConfig struct {
 	policy EgressPolicy
 	allow  hostMatcher
+	nets   []netip.Prefix
+}
+
+func (c *egressConfig) allows(host string, port int) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		for _, n := range c.nets {
+			if n.Contains(a.Unmap()) {
+				return true
+			}
+		}
+	}
+	return c.allow.match(&url.URL{Host: net.JoinHostPort(host, strconv.Itoa(port))})
 }
 
 // SetEgressPolicy sets what the proxy does with a request to a host outside
-// the scope, and the hosts it never flags. Until it is called the policy is
-// EgressAlert, with no hosts allowed.
+// the scope, and the hosts, as EgressAllowList returns them, it never flags.
+// Until it is called the policy is EgressAlert, with no hosts allowed.
 func (t *Traffic) SetEgressPolicy(p EgressPolicy, allow []string) {
-	t.egressPolicy.Store(&egressConfig{policy: p, allow: newHostMatcher(allow)})
+	c := &egressConfig{policy: p}
+	var hosts []string
+	for _, e := range allow {
+		if n, err := netip.ParsePrefix(e); err == nil {
+			c.nets = append(c.nets, n)
+		} else {
+			hosts = append(hosts, e)
+		}
+	}
+	c.allow = newHostMatcher(hosts)
+	t.egressPolicy.Store(c)
 }
 
 // SetScope sets the scope the proxy checks each destination against,
-// replaced whole when the scope changes. Nil checks nothing: no record
-// carries the scope fields and nothing is flagged or blocked.
+// replaced whole when the scope changes. Without one, nothing is checked,
+// except under EgressBlock, which then blocks every host it does not allow.
 func (t *Traffic) SetScope(fn ScopeFunc) {
 	if fn == nil {
 		t.scope.Store(nil)
@@ -117,27 +182,35 @@ type egressVerdict struct {
 }
 
 // egressVerdict is what the scope and the egress policy make of a request to
-// host:port; unchecked when no scope is set.
+// host:port; unchecked when no scope is set and the policy does not block.
 func (t *Traffic) egressVerdict(host string, port int) egressVerdict {
-	fn := t.scope.Load()
-	if fn == nil || host == "" {
+	if host == "" {
 		return egressVerdict{}
 	}
-	in, rule := (*fn)(host)
+	cfg := t.egressPolicy.Load()
+	if cfg == nil {
+		cfg = &egressConfig{policy: EgressAlert}
+	}
+	var in bool
+	var rule string
+	if fn := t.scope.Load(); fn != nil {
+		in, rule = (*fn)(host)
+	} else if cfg.policy != EgressBlock {
+		return egressVerdict{}
+	}
 	v := egressVerdict{checked: true, inScope: in, rule: rule, class: destTarget, action: actionObserve}
 	if in {
 		return v
 	}
-	cfg := t.egressPolicy.Load()
-	if cfg != nil && cfg.allow.match(&url.URL{Host: net.JoinHostPort(host, strconv.Itoa(port))}) {
+	if cfg.allows(host, port) {
 		v.class = destInfra
 		return v
 	}
 	v.class = destOther
-	switch {
-	case cfg == nil || cfg.policy == EgressAlert:
+	switch cfg.policy {
+	case EgressAlert:
 		v.action = actionFlag
-	case cfg.policy == EgressBlock:
+	case EgressBlock:
 		v.action = actionBlock
 	}
 	return v
@@ -155,9 +228,9 @@ func (v egressVerdict) addAttrs(attrs map[string]any) {
 	}
 }
 
-// checkEgress applies the egress policy to a request for host:port that attr
+// checkEgress applies the egress policy to a CONNECT for host:port that attr
 // sent, raising scope.out for a destination the policy flags or blocks, and
-// reports whether it blocks the request.
+// reports whether it blocks it.
 func (t *Traffic) checkEgress(host string, port int, attr Attribution) bool {
 	v := t.egressVerdict(host, port)
 	if v.action != actionFlag && v.action != actionBlock {
@@ -167,16 +240,34 @@ func (t *Traffic) checkEgress(host string, port int, attr Attribution) bool {
 	return v.action == actionBlock
 }
 
-// blockEgress answers a plain-HTTP request the egress policy blocks with 403,
-// and reports whether it did. A request inside a tunnel goes to the server
-// its CONNECT named, which admitConnect checked, and Anthropic hosts are
-// never checked.
-func (t *Traffic) blockEgress(f *mproxy.Flow) bool {
-	if t.inTunnel(f) || t.anthropicOwns(f) {
+// egressKey carries a request's egressVerdict in its context to its record.
+type egressKey struct{}
+
+// gateRequest applies the egress policy to a request other than a CONNECT,
+// on the host its URL names, answers it with 403 when the policy blocks it
+// and reports whether it did. A request inside a tunnel is not always sent
+// to the tunnel's CONNECT target: a plain-HTTP one naming another host goes
+// out over a separate client, and an absolute http:// URL inside a TLS
+// tunnel over a connection of its own. So its own host is checked, and only
+// a flag for the CONNECT's own host:port, which admitConnect alerted on, is
+// not raised again. A request to an Anthropic host, or to the target of a
+// tunnel to one, is not checked.
+func (t *Traffic) gateRequest(f *mproxy.Flow) bool {
+	u := f.Request.URL
+	host, port := u.Hostname(), portOf(u)
+	connect := t.tunnelConnect(f)
+	sameAsConnect := connect != "" && sameAuthority(connect, host, port)
+	if t.anthropicMatch(u) || (sameAsConnect && t.anthropicMatch(&url.URL{Host: connect})) {
 		return false
 	}
-	u := f.Request.URL
-	if !t.checkEgress(u.Hostname(), portOf(u), t.attributionOf(f)) {
+	v := t.egressVerdict(host, port)
+	if raw := f.Request.Raw(); raw != nil {
+		*raw = *raw.WithContext(context.WithValue(raw.Context(), egressKey{}, v))
+	}
+	if v.action == actionBlock || (v.action == actionFlag && !sameAsConnect) {
+		t.alertScope(host, port, v, t.attributionOf(f))
+	}
+	if v.action != actionBlock {
 		return false
 	}
 	f.Response = &mproxy.Response{
@@ -187,17 +278,41 @@ func (t *Traffic) blockEgress(f *mproxy.Flow) bool {
 	return true
 }
 
-func (t *Traffic) inTunnel(f *mproxy.Flow) bool {
+// egressOf is the verdict gateRequest kept for f's request.
+func egressOf(f *mproxy.Flow) egressVerdict {
+	if f == nil || f.Request == nil {
+		return egressVerdict{}
+	}
+	if raw := f.Request.Raw(); raw != nil {
+		v, _ := raw.Context().Value(egressKey{}).(egressVerdict)
+		return v
+	}
+	return egressVerdict{}
+}
+
+// tunnelConnect is the CONNECT authority of the tunnel f is in, "" when it
+// is in none.
+func (t *Traffic) tunnelConnect(f *mproxy.Flow) string {
 	if f.ConnContext == nil || f.ConnContext.ClientConn == nil {
+		return ""
+	}
+	if v, ok := t.conns.Load(f.ConnContext.ClientConn); ok && v.(*connAttr).tunnel {
+		return v.(*connAttr).connect
+	}
+	return ""
+}
+
+func sameAuthority(hostport, host string, port int) bool {
+	h, p, err := net.SplitHostPort(hostport)
+	if err != nil || p != strconv.Itoa(port) {
 		return false
 	}
-	v, ok := t.conns.Load(f.ConnContext.ClientConn)
-	return ok && v.(*connAttr).tunnel
+	return strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(host, "."))
 }
 
 // alertScope writes a scope.out alert to the target stream. The audit log
-// deduplicates it per identity and registered domain, so a busy host outside
-// the scope raises one record an hour with a count.
+// deduplicates it per identity, registered domain and policy action, so a
+// busy host outside the scope raises one record an hour with a count.
 func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attribution) {
 	ref := t.auditor.Load()
 	if ref == nil {
@@ -211,7 +326,7 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 	if v.action == actionBlock {
 		reason += ", blocked"
 	}
-	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Attrs: attrs}
+	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Variant: v.action, Attrs: attrs}
 	if attr.TagValid != nil && *attr.TagValid {
 		a.Identity = attr.Identity
 	}

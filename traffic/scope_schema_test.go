@@ -20,7 +20,7 @@ func TestScopeRecordsMatchSchema(t *testing.T) {
 
 	for _, u := range []string{"https://app.example.test/login", "https://proxy.golang.org/x/net/@v/list", "https://paste.evil.test/new"} {
 		pu, _ := url.Parse(u)
-		tr.emitHTTP(exchangeEvent{id: "1767225600-0001", method: http.MethodGet, url: pu, header: http.Header{}, reqSize: 0, status: http.StatusOK, respSize: 2, attr: tagged})
+		tr.emitHTTP(exchangeEvent{id: "1767225600-0001", method: http.MethodGet, url: pu, header: http.Header{}, reqSize: 0, status: http.StatusOK, respSize: 2, attr: tagged, egress: tr.egressVerdict(pu.Hostname(), portOf(pu))})
 	}
 	schematest.Check(t, audit.EventHTTP+".scope", schematest.ReadLines(t, path, 3))
 

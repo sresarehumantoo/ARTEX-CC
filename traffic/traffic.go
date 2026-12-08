@@ -922,6 +922,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	rq := flowRequestView(f.Request)
 	rq.start = f.StartTime
 	rq.attr = t.attributionOf(f)
+	rq.egress = egressOf(f)
 	t.recordViews(rq, flowResponseView(f.Response), nil)
 }
 
@@ -939,8 +940,9 @@ type requestView struct {
 	// kept: only its method, URL and Host are known.
 	unavailable bool
 	// start is when the proxy received the request, zero when unknown.
-	start time.Time
-	attr  Attribution
+	start  time.Time
+	attr   Attribution
+	egress egressVerdict
 }
 
 // responseView is the response an exchange records: what the target answered.
@@ -984,7 +986,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 		reqSize = -1
 	}
 	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
-		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr})
+		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr, egress: rq.egress})
 }
 
 // writeViews returns the id of the exchange written, "" when it failed.
