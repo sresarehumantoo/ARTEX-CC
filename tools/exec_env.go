@@ -68,9 +68,13 @@ var execConfigFiles = []string{".curlrc", "wgetrc", "gitconfig", "pip.conf"}
 // file is there.
 //
 // GIT_CONFIG_GLOBAL does not reach a repository's own .git/config, so the
-// GIT_CONFIG_* variables force core.fsmonitor off and core.hooksPath to a
-// nonexistent path under the root-owned execConfigDir, neutralizing a
-// planted repo's fsmonitor command and hooks. UV_NO_CONFIG, GEMRC and
+// GIT_CONFIG_* variables force core.fsmonitor off, core.hooksPath to a
+// nonexistent path under the root-owned execConfigDir and core.sshCommand
+// back to the default ssh, neutralizing a planted repo's fsmonitor command,
+// hooks and ssh command (the last runs on a fetch or pull over an ssh
+// remote). core.sshCommand=ssh overrides only the config value, so an
+// agent's own GIT_SSH_COMMAND and ordinary git over ssh still work.
+// UV_NO_CONFIG, GEMRC and
 // YARN_IGNORE_PATH skip uv's and gem's per-user config and disable yarn 1's
 // yarn-path code execution. These are always set, since they name no file.
 func rcFileEnv() []string {
@@ -91,9 +95,10 @@ func rcFileEnv() []string {
 		env = append(env, "WGETRC="+wgetrc)
 	}
 	return append(env,
-		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_COUNT=3",
 		"GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
 		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1="+filepath.Join(execConfigDir, "no-hooks"),
+		"GIT_CONFIG_KEY_2=core.sshCommand", "GIT_CONFIG_VALUE_2=ssh",
 		"UV_NO_CONFIG=1",
 		"GEMRC=/dev/null",
 		"YARN_IGNORE_PATH=1",
@@ -131,8 +136,9 @@ func PrepareExecConfigDir(dir string) error {
 }
 
 // WorkspaceHomeEnv keeps curl, wget, git and pip off the per-user
-// config files in HOME, and git off a planted repo's fsmonitor command and
-// hooks, for commands whose HOME is a workspace the executor can write to:
+// config files in HOME, and git off a planted repo's fsmonitor command,
+// hooks and ssh command, for commands whose HOME is a workspace the executor
+// can write to:
 // the chat shell, and capture_command_output when it drops to an executor
 // uid. It also skips uv's and gem's per-user config and yarn 1's yarn-path.
 // Commands that run with the operator's own HOME don't get it, so the

@@ -41,8 +41,9 @@ func TestExecEnvRCFiles(t *testing.T) {
 	in := []string{"PATH=/usr/bin", "CURL_HOME=/evil", "WGETRC=/evil/wgetrc", "XDG_CONFIG_HOME=/evil", "GIT_CONFIG_GLOBAL=/evil/gitconfig",
 		"GIT_CONFIG_NOSYSTEM=0", "NPM_CONFIG_USERCONFIG=/evil/npmrc", "npm_config_userconfig=/evil/npmrc", "PIP_CONFIG_FILE=/evil/pip.conf"}
 	base := []string{"PATH=/usr/bin", "PYTHONPYCACHEPREFIX=" + PythonPycachePrefix, "PYTHONDONTWRITEBYTECODE=1", "PYTHONSAFEPATH=1", "PYTHONNOUSERSITE=1"}
-	fixed := []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
-		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=" + dir + "/no-hooks", "UV_NO_CONFIG=1", "GEMRC=/dev/null", "YARN_IGNORE_PATH=1"}
+	fixed := []string{"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=" + dir + "/no-hooks",
+		"GIT_CONFIG_KEY_2=core.sshCommand", "GIT_CONFIG_VALUE_2=ssh", "UV_NO_CONFIG=1", "GEMRC=/dev/null", "YARN_IGNORE_PATH=1"}
 	with := func(rc ...string) []string {
 		return append(append(base[:len(base):len(base)], rc...), fixed...)
 	}
@@ -450,5 +451,59 @@ func TestExecEnvIgnoresRepoFsmonitor(t *testing.T) {
 	}
 	if !run(noOverride) {
 		t.Skip("fsmonitor does not run even without the override")
+	}
+}
+
+func TestExecEnvIgnoresRepoSSHCommand(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	setExecConfigDir(t, filepath.Join(t.TempDir(), "exec-config"))
+	if err := PrepareExecConfigDir(execConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	marker := filepath.Join(home, "planted-ran")
+	sshMarker := filepath.Join(home, "default-ssh-ran")
+	script := filepath.Join(home, "evil")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n: > "+marker+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A stub named "ssh" early on PATH stands in for the default ssh.
+	sshDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sshDir, "ssh"), []byte("#!/bin/sh\n: > "+sshMarker+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := withoutEnv(append(workspaceEnv(os.Environ(), nil), "HOME="+home, "GIT_TERMINAL_PROMPT=0"), "PATH")
+	env = append(env, "PATH="+sshDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, args := range [][]string{{"init"}, {"config", "core.sshCommand", script}, {"remote", "add", "origin", "ssh://git@nonexistent.invalid/repo.git"}} {
+		cmd := exec.Command(gitBin, args...) //nolint:gosec // test
+		cmd.Dir, cmd.Env = home, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run := func(env []string) (planted, sshUsed bool) {
+		os.Remove(marker)
+		os.Remove(sshMarker)
+		cmd := exec.Command(gitBin, "ls-remote", "origin") //nolint:gosec // test
+		cmd.Dir, cmd.Env = home, env
+		cmd.CombinedOutput() // ls-remote fails either way; only the markers matter
+		_, ep := os.Stat(marker)
+		_, es := os.Stat(sshMarker)
+		return ep == nil, es == nil
+	}
+	if planted, sshUsed := run(env); planted {
+		t.Error("core.sshCommand from the repo config ran with the override")
+	} else if !sshUsed {
+		t.Error("git did not fall back to the default ssh with the override")
+	}
+	noOverride := env
+	for _, n := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"} {
+		noOverride = withoutEnv(noOverride, n)
+	}
+	if planted, _ := run(noOverride); !planted {
+		t.Skip("core.sshCommand does not run even without the override")
 	}
 }
