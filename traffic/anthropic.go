@@ -61,7 +61,8 @@ func newHostMatcher(entries []string) hostMatcher {
 			m.suffixes = append(m.suffixes, e[1:])
 		default:
 			if h, p, err := net.SplitHostPort(e); err == nil {
-				e = net.JoinHostPort(strings.TrimSuffix(h, "."), p)
+				m.hosts[net.JoinHostPort(strings.TrimSuffix(h, "."), p)] = true
+				continue
 			}
 			m.hosts[strings.Trim(e, "[]")] = true
 		}
