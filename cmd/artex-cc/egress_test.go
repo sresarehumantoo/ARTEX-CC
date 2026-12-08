@@ -220,6 +220,29 @@ func TestRunEgressLoopsChecksWhileRefreshBlocks(t *testing.T) {
 	}
 }
 
+func TestBannerEgress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		drop bool
+		mode string
+		want string
+	}{
+		{"drop off, mode scope", false, "scope", ""},
+		{"drop off, mode off", false, "off", ""},
+		{"drop on, mode scope", true, "scope", api.EgressScope},
+		{"drop on, mode proxy", true, "proxy", api.EgressProxy},
+		{"drop on, mode off", true, "off", api.EgressOff},
+		{"drop on, mode empty", true, "", api.EgressOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(string) string { return tc.mode }
+			if got := bannerEgress(tc.drop, getenv); got != tc.want {
+				t.Errorf("bannerEgress(%v, %q) = %q, want %q", tc.drop, tc.mode, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExecEgressOn(t *testing.T) {
 	for mode, want := range map[string]bool{"": false, "off": false, " OFF ": false, "proxy": true, "scope": true, "bogus": true} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)

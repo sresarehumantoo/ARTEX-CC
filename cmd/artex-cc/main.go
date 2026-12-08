@@ -921,10 +921,7 @@ func cmdServe(args []string) {
 			proxyShown = publicProxy(t.Addr())
 		}
 		passwordSet, _ := api.LoginState(*dataDir)
-		egress := ""
-		if execCfg.Drop {
-			egress, _ = api.ResolveEgress(os.Getenv)
-		}
+		egress := bannerEgress(execCfg.Drop, os.Getenv)
 		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
 		printWebInfo(os.Stderr, webInfo{
 			URL:          publicURL(*listen),
@@ -1478,6 +1475,17 @@ func setupRunnerShell(runner *api.Runner, listen string) (bool, error) {
 	cfg.NoNewPrivs = cfg.Drop && execEgressOn()
 	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "no_new_privs", cfg.NoNewPrivs, "uids_from", cfg.UID, "gids_from", cfg.GID)
 	return true, runner.SetShell(cfg)
+}
+
+// bannerEgress returns the egress mode the serve banner should show. The
+// banner shows it whenever the privilege drop is on, inside the image or not,
+// since executors are confined by their uid regardless of container runtime.
+func bannerEgress(drop bool, getenv func(string) string) string {
+	if !drop {
+		return ""
+	}
+	mode, _ := api.ResolveEgress(getenv)
+	return mode
 }
 
 // execEgressOn reports whether ARTEX_EXEC_EGRESS confines executors, or is

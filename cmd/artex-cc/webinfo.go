@@ -73,6 +73,17 @@ func runtimeFromMarkers(inImage bool, dockerMarker, podmanMarker string) string 
 	return ""
 }
 
+// webInfoEgress returns the egress mode the web-info command should show.
+// web-info runs in its own process that shares serve's environment only inside
+// the container image, so it reports egress only when inImage is true.
+func webInfoEgress(inImage bool, getenv func(string) string) string {
+	if !inImage {
+		return ""
+	}
+	mode, _ := api.ResolveEgress(getenv)
+	return mode
+}
+
 func printWebInfo(w io.Writer, i webInfo) {
 	const rule = "------------------------------------------------------------------------"
 	data := i.DataDir
@@ -158,11 +169,7 @@ func cmdWebInfo(args []string) {
 		os.Exit(1)
 	}
 	passwordSet, token := api.LoginState(*dataDir)
-	// Only inside the container does this process share serve's environment.
-	egress := ""
-	if inImage() {
-		egress, _ = api.ResolveEgress(os.Getenv)
-	}
+	egress := webInfoEgress(inImage(), os.Getenv)
 	printWebInfo(os.Stdout, webInfo{
 		URL:          publicURL(listen),
 		AuthRequired: true,
