@@ -175,13 +175,21 @@ func npmTool(words []string) int {
 }
 
 // cloneTool is the index of the first git in a command that also says
-// clone, -1 for none.
+// clone, submodule add, remote add or set-url, or of a git-core program
+// for one of them, -1 for none.
 func cloneTool(words []string) int {
-	g := named("git")(words)
-	if g < 0 || !slices.Contains(words[g+1:], "clone") {
-		return -1
+	for g, w := range words {
+		switch filepath.Base(w) {
+		case "git":
+			rest := words[g+1:]
+			if slices.Contains(rest, "clone") || slices.Contains(rest, "set-url") || slices.Contains(rest, "add") && (slices.Contains(rest, "submodule") || slices.Contains(rest, "remote")) {
+				return g
+			}
+		case "git-clone", "git-submodule", "git-remote":
+			return g
+		}
 	}
-	return g
+	return -1
 }
 
 // shellRiskBase is the score of a command that matches no signal. A
@@ -237,9 +245,11 @@ var shellRiskSignals = []riskSignal{
 	{"db-client", "rogue database server (mysql LOAD DATA LOCAL, redis module load)", 20,
 		regexp.MustCompile(`\b(mysql|redis-cli)\b`), nil, nil},
 	{name: "git-clone", reason: "git clone from URL (cloned hooks execute on checkout)", points: 20, match: inWords(untrustedClone, cloneTool,
-		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\bclone\b`)))},
+		mentions(regexp.MustCompile(`\bgit\b`), regexp.MustCompile(`\b(clone|submodule|remote)\b`)))},
 	{"git-ssh-command", "git runs a command from its ssh settings (core.sshCommand, GIT_SSH_COMMAND, GIT_SSH)", 30,
 		regexp.MustCompile(`(?i)\bcore\.sshcommand\b|\bGIT_SSH(_COMMAND)?\+?=`), nil, nil},
+	{"git-config", "git config that runs a command or redirects a fetch (alias.*, url.*.insteadOf, core.hooksPath, core.fsmonitor, --config-env, GIT_CONFIG_*, --attr-source, --exec-path)", 30,
+		regexp.MustCompile(`(?i)\bgit\b[^;&|\n]*\s(-c\s+|--config(=|\s+)|config\s+(-\S+\s+)*)['"]?(alias\.|url\.\S*\.(push)?insteadof\b|core\.(hookspath|fsmonitor)\b)|\bgit\b[^;&|\n]*\s--(config-env|attr-source|exec-path=)|\bGIT_(CONFIG\w*|ATTR_SOURCE|EXEC_PATH)\+?=`), nil, nil},
 	{"document-parser", "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
 	{name: "pip-index", reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
@@ -515,12 +525,20 @@ func customNpmRegistry(v string) bool {
 
 var scpRepo = regexp.MustCompile(`^(?:[^@/:]+@)?([^@/:]+):`)
 
-// untrustedClone reports a git clone of anything but a GitHub, GitLab or
-// Bitbucket URL, each repository-like argument judged on its own host.
+// untrustedClone reports a git clone, submodule add, remote add or remote
+// set-url of anything but a GitHub, GitLab or Bitbucket URL, also through
+// a git-core program such as /usr/lib/git-core/git-clone.
 func untrustedClone(words []string) bool {
 	for g, w := range words {
-		if filepath.Base(w) == "git" && untrustedCloneAt(words, g) {
-			return true
+		switch b := filepath.Base(w); b {
+		case "git":
+			if untrustedCloneAt(words, g) {
+				return true
+			}
+		case "git-clone", "git-submodule", "git-remote":
+			if untrustedRepos(strings.TrimPrefix(b, "git-"), words[g+1:]) {
+				return true
+			}
 		}
 	}
 	return false
@@ -532,16 +550,38 @@ func untrustedCloneAt(words []string, g int) bool {
 	j := g + 1
 	for j < len(words) && strings.HasPrefix(words[j], "-") {
 		switch words[j] {
-		case "-c", "-C", "--git-dir", "--work-tree", "--namespace":
+		case "-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source":
 			j++
 		}
 		j++
 	}
-	if j >= len(words) || words[j] != "clone" {
+	return j < len(words) && untrustedRepos(words[j], words[j+1:])
+}
+
+// untrustedRepos reports git subcommand sub, given args, taking a
+// repository from anything but a GitHub, GitLab or Bitbucket URL, each
+// repository-like argument judged on its own host, or a clone given a
+// template directory, whose hooks run on checkout from any host.
+func untrustedRepos(sub string, args []string) bool {
+	switch sub {
+	case "clone":
+		if slices.ContainsFunc(args, func(a string) bool {
+			name, _, _ := strings.Cut(a, "=")
+			return len(name) > 3 && strings.HasPrefix("--template", name)
+		}) {
+			return true
+		}
+	case "submodule", "remote":
+		k := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
+		if k < 0 || args[k] != "add" && (sub != "remote" || args[k] != "set-url") {
+			return false
+		}
+		args = args[k+1:]
+	default:
 		return false
 	}
 	urls := 0
-	for _, a := range words[j+1:] {
+	for _, a := range args {
 		var host string
 		switch {
 		case strings.HasPrefix(a, "-"):
