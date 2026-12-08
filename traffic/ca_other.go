@@ -21,4 +21,6 @@ func checkKeyFile(fi os.FileInfo) error {
 	return nil
 }
 
+func linkCount(os.FileInfo) uint64 { return 1 }
+
 func keepOwner(*os.File, os.FileInfo) error { return nil }

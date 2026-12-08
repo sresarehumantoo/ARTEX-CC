@@ -30,6 +30,13 @@ func checkKeyFile(fi os.FileInfo) error {
 	return nil
 }
 
+func linkCount(fi os.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return uint64(st.Nlink)
+	}
+	return 0
+}
+
 // keepOwner gives f the owner of fi, when it is not this process's.
 func keepOwner(f *os.File, fi os.FileInfo) error {
 	st := fi.Sys().(*syscall.Stat_t)

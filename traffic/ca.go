@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,17 +29,22 @@ const (
 )
 
 // CreateCA creates the MITM CA under dir/_ca unless its key already exists, and
-// returns the path of the certificate clients trust.
+// returns the path of the certificate clients trust. An existing key is not read
+// here: serve's loadCA checks and restricts it.
 func CreateCA(dir string) (string, error) {
 	ca, err := openCADir(dir)
 	if err != nil {
 		return "", err
 	}
 	defer ca.Close()
+	certPath := filepath.Join(dir, "_ca", caCertName)
+	if _, err := ca.Lstat(caKeyName); err == nil {
+		return certPath, nil
+	}
 	if _, err := ensureCA(ca); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "_ca", caCertName), nil
+	return certPath, nil
 }
 
 // loadCA creates the CA if needed and loads it for go-mitmproxy, which never gets
@@ -146,6 +152,9 @@ func ensureCA(ca *os.Root) (*cert.SelfSignCA, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	if err := cleanKeyTemps(ca); err != nil {
+		return nil, err
+	}
 	data, err := readCAKey(ca)
 	if err != nil {
 		return nil, err
@@ -179,6 +188,40 @@ func createKey(ca *os.Root) error {
 		return nil
 	}
 	return err
+}
+
+// staleTempAge is how old a single-link key temp must be before it counts as a
+// crash leftover rather than another start's key still being written.
+const staleTempAge = time.Minute
+
+// cleanKeyTemps removes key temps a crash left behind: one still hard-linked to
+// the key, which the key's single-link check would refuse forever, and one never
+// linked. Any other hard link to the key is left for readCAKey to refuse.
+func cleanKeyTemps(ca *os.Root) error {
+	entries, err := fs.ReadDir(ca.FS(), ".")
+	if err != nil {
+		return err
+	}
+	key, err := ca.Lstat(caKeyName)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "."+caKeyName+".") || !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		fi, err := ca.Lstat(name)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if os.SameFile(key, fi) || (linkCount(fi) == 1 && time.Since(fi.ModTime()) > staleTempAge) {
+			if err := ca.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func tempName() (string, error) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestOpenCreatesCAOwnerOnly(t *testing.T) {
@@ -109,6 +110,96 @@ func TestCreateCAConcurrentFirstStarts(t *testing.T) {
 	block, _ := pem.Decode(certPEM)
 	if block == nil || !bytes.Equal(block.Bytes, c.RootCert.Raw) {
 		t.Fatal("certificate does not match the key")
+	}
+}
+
+func TestOpenCleansKeyTempLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := CreateCA(dir); err != nil {
+		t.Fatal(err)
+	}
+	caDir := filepath.Join(dir, "_ca")
+	key := filepath.Join(caDir, caKeyName)
+	linked := filepath.Join(caDir, "."+caKeyName+".0123456789abcdef.tmp")
+	if err := os.Link(key, linked); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(caDir, "."+caKeyName+".fedcba9876543210.tmp")
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * staleTempAge)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(caDir, "."+caKeyName+".aaaaaaaaaaaaaaaa.tmp")
+	if err := os.WriteFile(fresh, []byte("in progress"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+	for _, p := range []string{linked, stale} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s left behind: %v", filepath.Base(p), err)
+		}
+	}
+	if _, err := os.Lstat(fresh); err != nil {
+		t.Fatalf("a recent temp was removed: %v", err)
+	}
+}
+
+func TestOpenRefusesOtherKeyHardLink(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := CreateCA(dir); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "_ca", "backup.pem")
+	if err := os.Link(filepath.Join(dir, "_ca", caKeyName), other); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err == nil {
+		tr.Close()
+		t.Fatal("Open accepted a key with another hard link")
+	}
+	if !strings.Contains(err.Error(), "2 links") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Lstat(other); err != nil {
+		t.Fatalf("the other link was removed: %v", err)
+	}
+}
+
+func TestCreateCALeavesExistingKeyAlone(t *testing.T) {
+	dir := t.TempDir()
+	caDir := filepath.Join(dir, "_ca")
+	if err := os.MkdirAll(caDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(caDir, caKeyName)
+	if err := os.WriteFile(key, []byte("unreadable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(key, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(key, 0o600) })
+	certPath, err := CreateCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if certPath != filepath.Join(caDir, caCertName) {
+		t.Fatalf("cert path = %q", certPath)
+	}
+	assertMode(t, key, 0)
+	if err := os.Chmod(key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(key); err != nil || string(data) != "unreadable" {
+		t.Fatalf("key changed: %q, %v", data, err)
 	}
 }
 
