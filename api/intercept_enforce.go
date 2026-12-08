@@ -156,13 +156,23 @@ func named(tools ...string) func([]string) int {
 	}
 }
 
-// pipTool is the index of the first word that names pip or assigns one of
-// its index variables, -1 for none.
+// pipTool is the index of the first word that names pip, or uv or pipx in
+// a form that runs no program of its own, or assigns one of pipIndexVars or
+// pipSourceVars, -1 for none. The program uvx or a run form runs takes its
+// own arguments, which routinely hold expansions.
 func pipTool(words []string) int {
-	return slices.IndexFunc(words, func(w string) bool {
+	for i, w := range words {
 		k, _, ok := strings.Cut(w, "=")
-		return pipName.MatchString(filepath.Base(w)) || ok && (k == "PIP_INDEX_URL" || k == "PIP_EXTRA_INDEX_URL" || k == "PIP_FIND_LINKS")
-	})
+		if ok && (slices.Contains(pipIndexVars, strings.ToUpper(k)) || slices.Contains(pipSourceVars, strings.ToUpper(k))) {
+			return i
+		}
+		if pipWord(w) {
+			if _, run := pipArgs(words, i); !run {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // npmTool is the index of the first word that names npm, npx, yarn, pnpm
@@ -253,7 +263,7 @@ var shellRiskSignals = []riskSignal{
 	{"document-parser", "document parsing tool with known RCE history (exiftool, poppler, ImageMagick)", 20,
 		regexp.MustCompile(`\b(exiftool|pdftotext|pdftoppm|pdftohtml|pdftocairo|pdftops|pdfimages|pdfseparate|pdfunite|pdfdetach|convert)\b`), nil, nil},
 	{name: "pip-index", reason: "pip install from a custom package index (native extensions execute on import)", points: 30, match: inWords(pipCustomIndex, pipTool,
-		mentions(regexp.MustCompile(`\bpip`), regexp.MustCompile(`(?i)index|find|PIP_|git\+|://|\s-[a-zA-Z]*[if]`)))},
+		mentions(regexp.MustCompile(`\bpip|\buvx?\b`), regexp.MustCompile(`(?i)index|find|PIP_|UV_|git\+|://|\s-[a-zA-Z]*[if]`)))},
 	{"nuclei-code", "nuclei with code templates enabled (-code runs template-defined commands)", 30,
 		regexp.MustCompile(`\bnuclei\b[^;&|]*\s-{1,2}code(=true)?(\s|$)`), nil, nil},
 	{"nuclei-remote-templates", "nuclei loading templates from a remote URL (templates can run code)", 30,
@@ -350,41 +360,110 @@ func pickleAliasLoads(cmd string) bool {
 	return false
 }
 
-var pipName = regexp.MustCompile(`^pip[0-9.]*$`)
+var (
+	pipName   = regexp.MustCompile(`^pip[0-9.]*$`)
+	pythonPip = regexp.MustCompile(`^-[A-Za-z]*mpip[0-9.]*$`)
+)
 
-// pipCustomIndex reports a pip command, or PIP_* variable, that takes
-// packages from somewhere other than PyPI over https: an index or extra
-// index on another host, find-links, a git+ requirement or any other URL
-// it is given. Every word after the first that names pip is read, so pip's
-// own options, a subcommand other than install, or a wrapper such as
-// sudo -u pip before it does not hide one.
+// pipIndexVars name package indexes, pipSourceVars other places pip or uv
+// take packages or settings from. pip reads its variables in any case.
+var (
+	pipIndexVars  = []string{"PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_DEFAULT_INDEX"}
+	pipSourceVars = []string{"PIP_FIND_LINKS", "UV_FIND_LINKS", "PIP_CONFIG_FILE", "UV_CONFIG_FILE"}
+)
+
+// pipRunValues are the options of uvx, uv run and pipx run before the
+// program they run that take the next word as their value.
+var pipRunValues = []string{"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p", "--index", "--default-index", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--spec", "--pip-args", "--directory", "--project", "--env-file"}
+
+// pipWord reports a word that runs pip, python -mpip, uv, uvx or pipx.
+func pipWord(w string) bool {
+	switch b := filepath.Base(w); b {
+	case "uv", "uvx", "pipx":
+		return true
+	default:
+		return pipName.MatchString(b) || pythonPip.MatchString(w)
+	}
+}
+
+// pipArgs is the arguments of the pip, uv, uvx or pipx at words[i]. For
+// uvx, uv run, uv tool run and pipx run, which report run, they stop at the
+// program these run, past which the words are its own.
+func pipArgs(words []string, i int) ([]string, bool) {
+	name, args := filepath.Base(words[i]), words[i+1:]
+	start, run := 0, name == "uvx"
+	if name == "uv" || name == "pipx" {
+		k := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
+		if k >= 0 && name == "uv" && args[k] == "tool" {
+			if n := slices.IndexFunc(args[k+1:], func(a string) bool { return !strings.HasPrefix(a, "-") }); n >= 0 {
+				k += 1 + n
+			}
+		}
+		run = k >= 0 && args[k] == "run"
+		start = k + 1
+	}
+	if !run {
+		return args, false
+	}
+	for j := start; j < len(args); j++ {
+		switch a := args[j]; {
+		case a == "--":
+			return args[:j], true
+		case slices.Contains(pipRunValues, a):
+			j++
+		case !strings.HasPrefix(a, "-"):
+			return args[:j+1], true
+		}
+	}
+	return args, true
+}
+
+// pipCustomIndex reports a pip, uv or pipx command, or one of pipIndexVars
+// or pipSourceVars, that takes packages from somewhere other than PyPI over
+// https: an index or extra index on another host, find-links, a config
+// file other than /dev/null, a git+ requirement or any other URL it is
+// given. Every word after each that names one of them is read, so pip's own
+// options, a subcommand other than install, or a wrapper such as sudo -u
+// pip before it does not hide one.
 func pipCustomIndex(words []string) bool {
 	for _, w := range words {
 		k, v, _ := strings.Cut(w, "=")
-		switch k {
-		case "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL":
-			if slices.ContainsFunc(strings.Fields(v), customPipIndex) {
+		k = strings.ToUpper(k)
+		switch {
+		case slices.Contains(pipIndexVars, k):
+			if slices.ContainsFunc(strings.Fields(v), func(f string) bool { return customPipIndex(indexURL(k, f)) }) {
 				return true
 			}
-		case "PIP_FIND_LINKS":
+		case slices.Contains(pipSourceVars, k) && v != "/dev/null":
 			return true
 		}
 	}
-	i := slices.IndexFunc(words, func(w string) bool { return pipName.MatchString(filepath.Base(w)) })
-	if i < 0 {
-		return false
+	for i, w := range words {
+		if !pipWord(w) {
+			continue
+		}
+		args, run := pipArgs(words, i)
+		if run && slices.ContainsFunc(args, unknownWord) || pipIndexArgs(args) {
+			return true
+		}
 	}
-	args := words[i+1:]
+	return false
+}
+
+func pipIndexArgs(args []string) bool {
 	for j := 0; j < len(args); j++ {
 		w := args[j]
+		name, v, eq := strings.Cut(w, "=")
 		switch {
-		case w == "--index-url" || w == "--extra-index-url" || w == "-i":
-			if j+1 >= len(args) || customPipIndex(args[j+1]) {
-				return true
+		case slices.Contains([]string{"--index-url", "--extra-index-url", "--index", "--default-index"}, name) || w == "-i":
+			if !eq {
+				if j+1 >= len(args) {
+					return true
+				}
+				j++
+				v = args[j]
 			}
-			j++
-		case strings.HasPrefix(w, "--index-url=") || strings.HasPrefix(w, "--extra-index-url="):
-			if _, v, _ := strings.Cut(w, "="); customPipIndex(v) {
+			if customPipIndex(indexURL(name, v)) {
 				return true
 			}
 		case strings.HasPrefix(w, "-i") && !strings.HasPrefix(w, "--"):
@@ -402,6 +481,19 @@ func pipCustomIndex(words []string) bool {
 		}
 	}
 	return false
+}
+
+// indexURL is the URL in value v of option or variable opt: uv's --index,
+// --default-index, UV_INDEX and UV_DEFAULT_INDEX may name the index, as
+// name=url.
+func indexURL(opt, v string) string {
+	switch opt {
+	case "--index", "--default-index", "UV_INDEX", "UV_DEFAULT_INDEX":
+		if name, u, ok := strings.Cut(v, "="); ok && !strings.ContainsAny(name, ":/") {
+			return u
+		}
+	}
+	return v
 }
 
 func customPipIndex(v string) bool {
