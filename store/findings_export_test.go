@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -131,6 +132,39 @@ func TestImportFindingsWithoutMergedInto(t *testing.T) {
 	}
 	if got["B"].Status != "duplicate" {
 		t.Errorf("B status = %q, want duplicate", got["B"].Status)
+	}
+}
+
+func TestImportNormalizesFindingSeverity(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	taskID, _, err := s.ImportEngagementData(ctx, &tools.EngagementExport{
+		Version: 1,
+		Goal:    "mixed case severities",
+		Findings: []map[string]any{
+			{"id": float64(1), "vulnclass": "xss", "name": "A", "severity": " High ", "summary": "a", "status": "pending"},
+			{"id": float64(2), "vulnclass": "sqli", "name": "B", "severity": "CRITICAL", "summary": "b", "status": "pending"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := importedFindings(t, s, taskID)
+	if got["A"].Severity != SeverityHigh || got["B"].Severity != SeverityCritical {
+		t.Errorf("severities = %q, %q, want high, critical", got["A"].Severity, got["B"].Severity)
+	}
+
+	for _, sev := range []string{"info", ""} {
+		_, _, err := s.ImportEngagementData(ctx, &tools.EngagementExport{
+			Version:  1,
+			Goal:     "unknown severity",
+			Findings: []map[string]any{{"id": float64(1), "vulnclass": "xss", "name": "A", "severity": sev, "summary": "a"}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "severity") {
+			t.Errorf("import with severity %q: err = %v, want a severity error", sev, err)
+		}
 	}
 }
 

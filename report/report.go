@@ -32,7 +32,14 @@ type findingView struct {
 	Q Quality
 }
 
-var sevRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "": 4}
+var sevRanks = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+func sevRank(s string) int {
+	if r, ok := sevRanks[strings.ToLower(strings.TrimSpace(s))]; ok {
+		return r
+	}
+	return len(sevRanks)
+}
 
 func Markdown(in Input) string {
 	var b strings.Builder
@@ -94,7 +101,7 @@ func Markdown(in Input) string {
 			}
 			fs = append(fs, v)
 		}
-		sort.SliceStable(fs, func(i, j int) bool { return sevRank[fs[i].Severity] < sevRank[fs[j].Severity] })
+		sort.SliceStable(fs, func(i, j int) bool { return sevRank(fs[i].Severity) < sevRank(fs[j].Severity) })
 		for i, f := range fs {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
 			if f.SupersededByReopen != 0 {

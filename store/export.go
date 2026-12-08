@@ -782,13 +782,18 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			dismissed, _ = v.(bool)
 		}
 
+		severity, ok := tools.NormalizeSeverity(exportMapString(f, "severity"))
+		if !ok {
+			return 0, 0, fmt.Errorf("import finding (old id %d): severity %q is not valid (use critical/high/medium/low)", exportMapInt64(f, "id"), exportMapString(f, "severity"))
+		}
+
 		var newID int64
 		if err := tx.QueryRowContext(ctx,
 			`INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, dismissed, dismiss_reason)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '', $11, $12) RETURNING id`,
 			taskID, nullID(newNodeID),
 			exportMapString(f, "vulnclass"), exportMapString(f, "name"),
-			exportMapString(f, "severity"), exportMapString(f, "summary"),
+			severity, exportMapString(f, "summary"),
 			exportMapString(f, "evidence"), exportMapString(f, "worker"),
 			assetIDsJSON, exportMapString(f, "status"),
 			dismissed, exportMapString(f, "dismiss_reason"),

@@ -275,6 +275,44 @@ func TestSortExportFindings(t *testing.T) {
 	}
 }
 
+func TestSortExportFindingsUnknownSeverityLast(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	fs := []*ExportFinding{
+		{ID: 1, Severity: "info", CreatedAt: now},
+		{ID: 2, Severity: "", CreatedAt: now},
+		{ID: 3, Severity: "low", CreatedAt: now},
+		{ID: 4, Severity: " High ", CreatedAt: now},
+		{ID: 5, Severity: "CRITICAL", CreatedAt: now},
+	}
+	sortExportFindings(fs)
+	got := []int64{fs[0].ID, fs[1].ID, fs[2].ID, fs[3].ID, fs[4].ID}
+	if got[0] != 5 || got[1] != 4 || got[2] != 3 {
+		t.Errorf("sort order = %v, want 5, 4, 3 then the unknown severities", got)
+	}
+}
+
+func TestMarkdownUnknownSeveritySortsLast(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{Findings: []ReportFinding{
+		{ID: 1, Name: "Odd", Severity: "info"},
+		{ID: 2, Name: "Minor", Severity: "low"},
+		{ID: 3, Name: "Major", Severity: "High"},
+	}})
+	major, minor, odd := strings.Index(out, "Major"), strings.Index(out, "Minor"), strings.Index(out, "Odd")
+	if major < 0 || minor < 0 || odd < 0 || major > minor || minor > odd {
+		t.Errorf("want Major, Minor, Odd in order, got:\n%s", out)
+	}
+}
+
+func TestFindingsMarkdownCountsMixedCaseSeverity(t *testing.T) {
+	t.Parallel()
+	out := FindingsMarkdown([]*ExportFinding{{ID: 1, Severity: "High"}, {ID: 2, Severity: "high"}}, time.Now())
+	if !strings.Contains(out, "| High | 2 |") {
+		t.Errorf("want High counted twice, got:\n%s", out)
+	}
+}
+
 func TestFindingsMarkdownEmpty(t *testing.T) {
 	t.Parallel()
 	out := FindingsMarkdown(nil, time.Now())

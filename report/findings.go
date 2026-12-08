@@ -13,7 +13,7 @@ import (
 
 func sortExportFindings(fs []*ExportFinding) {
 	sort.SliceStable(fs, func(i, j int) bool {
-		ri, rj := sevRank[fs[i].Severity], sevRank[fs[j].Severity]
+		ri, rj := sevRank(fs[i].Severity), sevRank(fs[j].Severity)
 		if ri != rj {
 			return ri < rj
 		}
@@ -36,7 +36,7 @@ func FindingsMarkdown(fs []*ExportFinding, generatedAt time.Time) string {
 
 	counts := map[string]int{}
 	for _, f := range items {
-		counts[f.Severity]++
+		counts[strings.ToLower(strings.TrimSpace(f.Severity))]++
 	}
 	b.WriteString("## Summary\n\n")
 	b.WriteString("| Severity | Count |\n| --- | --- |\n")

@@ -55,8 +55,8 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			if err := validateTextLen("vulnclass", a.VulnClass); err != nil {
 				return errResult(err.Error()), nil
 			}
-			sev := strings.ToLower(strings.TrimSpace(a.Severity))
-			if !validSeverities[sev] {
+			sev, ok := NormalizeSeverity(a.Severity)
+			if !ok {
 				return errResult(fmt.Sprintf("severity %q is not valid (use critical/high/medium/low)", a.Severity)), nil
 			}
 			a.Severity = sev
