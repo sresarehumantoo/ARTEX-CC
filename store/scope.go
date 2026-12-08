@@ -506,6 +506,48 @@ func (s *Store) CheckScope(ctx context.Context, taskID int64, targets []string) 
 	return out, nil
 }
 
+// Scope is a task's enforced scope as IsInScope applies it, loaded once for a
+// caller that checks too many hosts to query the database for each.
+type Scope struct {
+	rules    []scopeCheckRule
+	unscoped []string
+}
+
+// LoadScope reads the task's scope: its own entries and those of the
+// companies it covers, pending entries left out. Without a task the scope is
+// empty, which allows everything.
+func (s *Store) LoadScope(ctx context.Context, taskID int64) (*Scope, error) {
+	sc := &Scope{}
+	if taskID <= 0 {
+		return sc, nil
+	}
+	taskRules, err := s.loadTaskScopeRules(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	companyRules, err := s.loadCompanyScopeRules(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	sc.rules = append(taskRules, companyRules...)
+	if sc.unscoped, err = s.companiesWithoutHostScope(ctx, taskID); err != nil {
+		return nil, err
+	}
+	return sc, nil
+}
+
+// Check answers IsInScope for host, a host name or IP address without a port.
+func (sc *Scope) Check(host string) tools.ScopeCheck {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return tools.ScopeCheck{Reason: "could not parse target"}
+	}
+	if c, ok := matchScopeRules(host, sc.rules); ok {
+		return c
+	}
+	return unmatchedScope(sc.rules, sc.unscoped)
+}
+
 func matchScopeRules(host string, rules []scopeCheckRule) (tools.ScopeCheck, bool) {
 	ip := net.ParseIP(host)
 	for _, r := range rules {
