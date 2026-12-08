@@ -1565,6 +1565,17 @@ const (
 
 var canLimitExecCaps = tools.CanLimitExecCaps
 
+// execProxies is where executors reach the recording proxy and the SOCKS5
+// listener, socksListen empty when there is none, beyond loopback.
+func execProxies(ctx context.Context, lookup func(context.Context, string) ([]netip.Addr, error), proxyListen, socksListen string) ([]netip.AddrPort, error) {
+	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
+	if err != nil || socksListen == "" {
+		return proxies, err
+	}
+	socks, err := api.ProxyEgress(ctx, socksListen, lookup)
+	return append(proxies, socks...), err
+}
+
 // setupExecEgress restricts the outbound traffic of the executor uids,
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
@@ -1629,16 +1640,9 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, p
 	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}
-	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
+	proxies, err := execProxies(ctx, lookup, proxyListen, socksListen)
 	if err != nil {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
-	}
-	if socksListen != "" {
-		socks, err := api.ProxyEgress(ctx, socksListen, lookup)
-		if err != nil {
-			return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
-		}
-		proxies = append(proxies, socks...)
 	}
 	resolv, _ := os.ReadFile("/etc/resolv.conf")
 	fw := api.NewExecFirewall(ec.UID, api.Nameservers(resolv), proxies)

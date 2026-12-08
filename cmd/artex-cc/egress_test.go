@@ -74,6 +74,36 @@ func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
 	}
 }
 
+func TestExecProxiesAddsTheSOCKS5Listener(t *testing.T) {
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, errors.New("no lookup expected")
+	}
+	for _, tc := range []struct {
+		name, proxy, socks string
+		want               []string
+	}{
+		{"none", "127.0.0.1:8788", "", nil},
+		{"ipv4", "127.0.0.1:8788", "10.0.0.5:1080", []string{"10.0.0.5:1080"}},
+		{"ipv6", "[fd00::5]:8788", "[fd00::5]:1080", []string{"[fd00::5]:8788", "[fd00::5]:1080"}},
+		{"loopback", "127.0.0.1:8788", "127.0.0.1:1080", nil},
+		{"loopback6", "127.0.0.1:8788", "[::1]:1080", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := execProxies(context.Background(), lookup, tc.proxy, tc.socks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotS []string
+			for _, a := range got {
+				gotS = append(gotS, a.String())
+			}
+			if !slices.Equal(gotS, tc.want) {
+				t.Errorf("proxies = %v, want %v", gotS, tc.want)
+			}
+		})
+	}
+}
+
 type fakeClock struct{ t time.Time }
 
 func (c *fakeClock) now() time.Time { return c.t }
