@@ -669,6 +669,7 @@ func cmdServe(args []string) {
 
 	var t *traffic.Traffic
 	var proxyFailed atomic.Bool
+	var pscope *proxyScope
 	if *proxyAddr != "" {
 		proxyUser, proxyPass, proxyAuth := strings.Cut(os.Getenv("ARTEX_PROXY_AUTH"), ":")
 		proxyAuth = proxyAuth && proxyUser != "" && proxyPass != ""
@@ -720,6 +721,26 @@ func cmdServe(args []string) {
 		}
 		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr())...)
 		t.SetRefusals(refusals)
+		policy, err := traffic.ParseEgressPolicy(os.Getenv("ARTEX_EGRESS_POLICY"))
+		if err != nil {
+			slog.Error("invalid ARTEX_EGRESS_POLICY", "err", err)
+			os.Exit(1)
+		}
+		allow, err := traffic.EgressAllowList(os.Getenv("ARTEX_EGRESS_ALLOW"))
+		if err != nil {
+			slog.Error("invalid ARTEX_EGRESS_ALLOW", "err", err)
+			os.Exit(1)
+		}
+		t.SetEgressPolicy(policy, allow)
+		pscope = newProxyScope(t, s.LoadScope, func() int64 { return engCfg.TaskID })
+		if err := pscope.refresh(ctx); err != nil {
+			if policy == traffic.EgressBlock {
+				slog.Error("reading the scope for the recording proxy failed", "err", err)
+				os.Exit(1)
+			}
+			slog.Warn("reading the scope for the recording proxy failed; destinations go unchecked until it is read", "err", err)
+		}
+		slog.Info("recording proxy checks destinations against the scope", "policy", policy, "allowed_hosts", allow)
 		if *socksAddr != "" {
 			var addr string
 			refusals, addr, err = startSOCKS5(t, *socksAddr, refusals)
@@ -851,6 +872,9 @@ func cmdServe(args []string) {
 		stopLogin = stop
 		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(accounts), loginOpt)
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
+		if pscope != nil {
+			apiOpts = append(apiOpts, api.WithScopeChanged(pscope.changed))
+		}
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 		if setupToken, err = restAPI.IssueSetupToken(); err != nil {
 			slog.Error("generating setup token failed", "err", err)
@@ -891,6 +915,9 @@ func cmdServe(args []string) {
 		if restAPI != nil {
 			restAPI.NotifyChange(name)
 		}
+		if pscope != nil && scopeChange(name) {
+			pscope.changed()
+		}
 		taskID, expID := srv.ActiveEngagement()
 		pubCtx, pubCancel := context.WithTimeout(ctx, 2*time.Second)
 		defer pubCancel()
@@ -917,6 +944,20 @@ func cmdServe(args []string) {
 			return s.RenewIntentClaimsForHost(ctx, expID, host, holder, lease)
 		})
 		t.OnExchange(renewer.Touch)
+		pscope.task = func() int64 {
+			taskID, _ := srv.ActiveEngagement()
+			return taskID
+		}
+		activeExploration := func() int64 {
+			_, expID := srv.ActiveEngagement()
+			return expID
+		}
+		go store.ListenChanges(ctx, dsn, changeOrigin, activeExploration, func(c store.Change) {
+			if scopeChange(c.Tool) {
+				pscope.changed()
+			}
+		})
+		go pscope.run(ctx, proxyScopeRefresh)
 	}
 	if restAPI != nil {
 		webExploration := func() int64 { return engCfg.ExplorationID }
