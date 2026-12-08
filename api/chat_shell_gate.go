@@ -492,7 +492,7 @@ func isAlpha(c byte) bool {
 // globNames are the programs whose arguments the gate reads, which a
 // program word that is a glob pattern, such as /usr/bin/nm?p, may run.
 var globNames = func() []string {
-	names := []string{"eval", "echo", "printf", "cat", "python", "python2", "python3", "pypy", "pypy3"}
+	names := []string{"eval", "echo", "printf", "cat", "su", "watch", "find", "parallel", "python", "python2", "python3", "pypy", "pypy3"}
 	for _, w := range commandWrappers {
 		if isAlpha(w[0]) && !slices.Contains([]string{"if", "elif", "then", "else", "while", "until", "do"}, w) {
 			names = append(names, w)
@@ -650,14 +650,24 @@ var (
 )
 
 // commandWrappers run the command after their own options, as do the shell
-// reserved words that can start a segment; wrapperValues are those options
-// that take a value, and xargsValues and envValues xargs's and env's, which
-// combine getopt style.
+// reserved words that can start a segment; wrapperValues are each wrapper's
+// options that take a value, which combine getopt style.
 var (
-	commandWrappers = []string{"sudo", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "proxychains", "proxychains4", "xargs", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
-	wrapperValues   = []string{"-u", "-g", "-n", "-f", "-s", "-k", "-C", "-h", "-p", "-U", "-D"}
-	envValues       = []string{"-u", "-C", "--unset", "--chdir"}
-	xargsValues     = []string{"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}
+	commandWrappers = []string{"sudo", "doas", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "setsid", "busybox", "runuser", "proxychains", "proxychains4", "xargs", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
+	wrapperValues   = map[string][]string{
+		"sudo":         {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t", "-T", "-R", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--other-user", "--role", "--type", "--command-timeout", "--chroot"},
+		"doas":         {"-u", "-C"},
+		"runuser":      {"-u", "-g", "-G", "-w", "--user", "--group", "--supp-group", "--whitelist-environment"},
+		"env":          {"-u", "-C", "--unset", "--chdir"},
+		"exec":         {"-a"},
+		"time":         {"-f", "-o", "--format", "--output"},
+		"nice":         {"-n", "--adjustment"},
+		"timeout":      {"-s", "-k", "--signal", "--kill-after"},
+		"stdbuf":       {"-i", "-o", "-e", "--input", "--output", "--error"},
+		"proxychains":  {"-f"},
+		"proxychains4": {"-f"},
+		"xargs":        {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"},
+	}
 )
 
 // simpleCommand is the program a segment runs, as written, and its
@@ -692,23 +702,23 @@ func simpleCommand(words []string) (string, []string) {
 			return prog, ws[1:]
 		}
 		name := names[0]
-		ws = ws[1:]
-		values := wrapperValues
-		switch name {
-		case "xargs":
-			values = xargsValues
-		case "env":
-			values = envValues
+		if name == "runuser" && !slices.ContainsFunc(ws[1:], userOption) {
+			return prog, ws[1:]
 		}
+		ws = ws[1:]
+		values := wrapperValues[name]
 	opts:
 		for len(ws) > 0 {
 			flag := ws[0]
-			if (name == "xargs" || name == "env") && !strings.HasPrefix(flag, "--") {
+			if !strings.HasPrefix(flag, "--") {
 				if f, _, attached := shortFlag(flag, values); !attached {
 					flag = f
 				}
 			}
 			switch {
+			case flag == "--":
+				ws = ws[1:]
+				break opts
 			case slices.Contains(values, flag) && len(ws) > 1:
 				ws = ws[2:]
 			case strings.HasPrefix(ws[0], "-") || assignWord.MatchString(ws[0]):
@@ -724,14 +734,33 @@ func simpleCommand(words []string) (string, []string) {
 	return "", nil
 }
 
+// userOption reports whether w is runuser's -u or --user, which makes it
+// run the command after its options instead of reading -c as su does.
+func userOption(w string) bool {
+	if strings.HasPrefix(w, "--") {
+		return w == "--user" || strings.HasPrefix(w, "--user=")
+	}
+	f, _, _ := shortFlag(w, []string{"-u"})
+	return f == "-u"
+}
+
 // shells take a command line as the argument to -c.
 var shells = []string{"bash", "sh", "dash", "zsh", "ash", "ksh"}
 
 // inlineCommand is the command line prog, run with args, takes as an
 // argument and runs: a shell's -c string, or the words eval joins.
 func inlineCommand(prog string, args []string) (string, bool) {
-	if hasName(prog, "eval") {
+	switch {
+	case hasName(prog, "eval"):
 		return strings.Join(args, " "), len(args) > 0
+	case hasName(prog, "su", "runuser"):
+		return suCommand(args)
+	case hasName(prog, "watch"):
+		return watchCommand(args)
+	case hasName(prog, "find"):
+		return findCommand(args)
+	case hasName(prog, "parallel"):
+		return parallelCommand(args)
 	}
 	if !hasName(prog, shells...) {
 		return "", false
@@ -759,6 +788,144 @@ func inlineCommand(prog string, args []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var (
+	suValues       = []string{"-c", "-s", "-g", "-G", "-w", "--command", "--session-command", "--shell", "--group", "--supp-group", "--whitelist-environment"}
+	watchValues    = []string{"-n", "-q", "--interval", "--equexit"}
+	parallelValues = []string{"-a", "-d", "-E", "-I", "-j", "-P", "-n", "-N", "-L", "-l", "-s", "-S", "-C", "--arg-file", "--delimiter", "--jobs", "--max-procs", "--max-args", "--max-lines", "--max-chars", "--sshlogin", "--sshloginfile", "--slf", "--colsep", "--joblog", "--results", "--res", "--tmpdir", "--timeout", "--delay", "--retries", "--env", "--workdir", "--wd", "--basefile", "--bf", "--transferfile", "--tf", "--return", "--tagstring", "--memfree", "--load", "--nice", "--halt", "--block", "--recstart", "--recend", "--shebang-wrap"}
+)
+
+// suCommand is the -c or --command string su, or runuser without -u, runs
+// through the target user's shell.
+func suCommand(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if v, ok := strings.CutPrefix(a, "--command="); ok {
+			return v, true
+		}
+		if v, ok := strings.CutPrefix(a, "--session-command="); ok {
+			return v, true
+		}
+		flag, val, attached := a, "", false
+		if !strings.HasPrefix(a, "--") {
+			flag, val, attached = shortFlag(a, suValues)
+		}
+		if !slices.Contains(suValues, flag) {
+			continue
+		}
+		if !attached {
+			if i++; i == len(args) {
+				return "", false
+			}
+			val = args[i]
+		}
+		if flag == "-c" || flag == "--command" || flag == "--session-command" {
+			return val, true
+		}
+	}
+	return "", false
+}
+
+// watchCommand is the command line watch runs through sh -c, its words
+// joined by spaces, or with -x, which runs them directly, quoted.
+func watchCommand(args []string) (string, bool) {
+	direct := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		flag, _, attached := a, "", false
+		if !strings.HasPrefix(a, "--") {
+			flag, _, attached = shortFlag(a, watchValues, []string{"-x"})
+		}
+		switch {
+		case a == "--":
+			return joinCommand(args[i+1:], direct)
+		case flag == "-x" || a == "--exec":
+			direct = true
+		case slices.Contains(watchValues, flag) && !attached:
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			return joinCommand(args[i:], direct)
+		}
+	}
+	return "", false
+}
+
+// findCommand is the commands find's -exec, -execdir, -ok and -okdir
+// actions run, each quoted and separated by semicolons.
+func findCommand(args []string) (string, bool) {
+	var lines []string
+	for i := 0; i < len(args); i++ {
+		if !slices.Contains([]string{"-exec", "-execdir", "-ok", "-okdir"}, args[i]) {
+			continue
+		}
+		j := i + 1
+		for j < len(args) && args[j] != ";" && args[j] != "+" {
+			j++
+		}
+		if line, ok := joinCommand(args[i+1:j], true); ok {
+			lines = append(lines, line)
+		}
+		i = j
+	}
+	return strings.Join(lines, " ; "), len(lines) > 0
+}
+
+// parallelCommand is the command line GNU parallel runs through the shell
+// with the arguments after its ::: separators appended, or those arguments
+// as commands when it is given none.
+func parallelCommand(args []string) (string, bool) {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		flag, attached := a, false
+		if !strings.HasPrefix(a, "--") {
+			flag, _, attached = shortFlag(a, parallelValues)
+		}
+		if a == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			break
+		}
+		if slices.Contains(parallelValues, flag) && !attached {
+			i++
+		}
+	}
+	var cmd, inputs []string
+	for _, a := range args[min(i, len(args)):] {
+		switch {
+		case strings.HasPrefix(a, ":::"):
+			inputs = append(inputs, "")
+		case inputs == nil:
+			cmd = append(cmd, a)
+		default:
+			inputs = append(inputs, a)
+		}
+	}
+	inputs = slices.DeleteFunc(inputs, func(a string) bool { return a == "" })
+	if len(cmd) == 0 {
+		return strings.Join(inputs, " ; "), len(inputs) > 0
+	}
+	return joinCommand(append(cmd, inputs...), false)
+}
+
+// joinCommand is words as one command line: quoted when a program runs them
+// as its arguments, or joined by spaces when it hands them to a shell.
+func joinCommand(words []string, quote bool) (string, bool) {
+	if len(words) == 0 {
+		return "", false
+	}
+	if !quote {
+		return strings.Join(words, " "), true
+	}
+	q := make([]string, len(words))
+	for i, w := range words {
+		q[i] = shellQuote(w)
+	}
+	return strings.Join(q, " "), true
 }
 
 // devStdin are the paths through which a shell given one as its script

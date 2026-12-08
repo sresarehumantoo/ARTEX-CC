@@ -259,6 +259,12 @@ func TestInlineCommand(t *testing.T) {
 		{"eval", "", false},
 		{"echo sh -c 'nmap a.htb'", "", false},
 		{"python3 -c 'nmap a.htb'", "", false},
+		{"su root -c 'nmap a.htb'", "nmap a.htb", true},
+		{"su -s /bin/sh root", "", false},
+		{"runuser -u kali -c 'nmap a.htb'", "", false},
+		{"watch -x nmap 'a b'", "'nmap' 'a b'", true},
+		{"find . -exec ls {} ';' -exec cat {} +", "'ls' '{}' ; 'cat' '{}'", true},
+		{"parallel --jobs 2 -S host ping -c1 ::: a.htb b.htb", "ping -c1 a.htb b.htb", true},
 	} {
 		got, ok := inlineCommand(simpleCommand(shellSegments(c.cmd)[0]))
 		if got != c.want || ok != c.ok {
@@ -332,6 +338,39 @@ func TestCommandTargetsNested(t *testing.T) {
 		}
 		if sc.hostsLimited {
 			t.Errorf("%s: limited", c.cmd)
+		}
+	}
+}
+
+func TestCommandTargetsBehindWrappers(t *testing.T) {
+	for _, cmd := range []string{
+		"timeout --signal KILL 5 nmap evil.com",
+		"timeout -s KILL 5 nmap evil.com",
+		"sudo --user root nmap evil.com",
+		"sudo -Eu root nmap evil.com",
+		"doas -u root nmap evil.com",
+		"runuser -u kali -- nmap evil.com",
+		"time -p nmap evil.com",
+		"command -p nmap evil.com",
+		"exec -a x nmap evil.com",
+		"nice --adjustment 5 nmap evil.com",
+		"stdbuf -o L nmap evil.com",
+		"setsid -f nmap evil.com",
+		"busybox nc evil.com 80",
+		"su -c 'nmap evil.com'",
+		"su - root -lc 'nmap evil.com'",
+		"su --command='nmap evil.com' root",
+		"runuser -l kali -c 'nmap evil.com'",
+		"watch -n 5 nmap evil.com",
+		"watch 'nmap evil.com'",
+		"watch -x sh -c 'nmap evil.com'",
+		`find . -exec nmap evil.com \;`,
+		"find . -name x -execdir sh -c 'nmap evil.com' {} +",
+		"parallel -j 4 nmap ::: evil.com",
+		"parallel ::: 'nmap evil.com'",
+	} {
+		if got := newShellCommand(cmd, Workspace{}).targets(); !slices.Equal(got, []string{"evil.com"}) {
+			t.Errorf("%s: got %v", cmd, got)
 		}
 	}
 }
