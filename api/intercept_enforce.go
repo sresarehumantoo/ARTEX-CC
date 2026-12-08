@@ -391,9 +391,18 @@ var (
 	pipSourceVars = []string{"PIP_FIND_LINKS", "UV_FIND_LINKS", "PIP_CONFIG_FILE", "UV_CONFIG_FILE"}
 )
 
-// pipRunValues are the options of uvx, uv run and pipx run before the
-// program they run that take the next word as their value.
-var pipRunValues = []string{"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p", "--index", "--default-index", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--spec", "--pip-args", "--directory", "--project", "--env-file"}
+// pipRunValues are the options of uvx, uv run, uv tool run and pipx run,
+// and uv's global options, that take the next word as their value.
+var pipRunValues = []string{
+	"--from", "--with", "--with-editable", "--with-requirements", "--constraints", "-c", "--overrides", "--build-constraints", "-b",
+	"--extra", "--no-extra", "--package", "--group", "--no-group", "--only-group", "--env-file", "--python", "-p",
+	"--index", "--default-index", "--index-url", "-i", "--extra-index-url", "--find-links", "-f", "--index-strategy", "--keyring-provider",
+	"--resolution", "--prerelease", "--fork-strategy", "--exclude-newer", "--exclude-newer-package", "--no-build-isolation-package",
+	"--config-setting", "-C", "--config-settings-package", "--link-mode", "--refresh-package", "--upgrade-package", "-P", "--reinstall-package",
+	"--no-build-package", "--no-binary-package", "--no-sources-package", "--python-preference", "--python-platform", "--torch-backend",
+	"--directory", "--project", "--config-file", "--cache-dir", "--color", "--allow-insecure-host",
+	"--spec", "--pip-args", "--backend",
+}
 
 // pipWord reports a word that runs pip, python -mpip, uv, uvx or pipx.
 func pipWord(w string) bool {
@@ -494,7 +503,7 @@ func pipIndexArgs(args []string) bool {
 			if customPipIndex(w[2:]) {
 				return true
 			}
-		case w == "--find-links" || strings.HasPrefix(w, "--find-links=") || strings.HasPrefix(w, "-f") && !strings.HasPrefix(w, "--"):
+		case name == "--find-links" || name == "--config-file" || strings.HasPrefix(w, "-f") && !strings.HasPrefix(w, "--"):
 			return true
 		case strings.HasPrefix(w, "git+"):
 			if !trustedURL(strings.TrimPrefix(w, "git+"), []string{"https", "ssh"}, "github.com", "gitlab.com", "bitbucket.org") {
