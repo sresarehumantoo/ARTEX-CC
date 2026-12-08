@@ -36,21 +36,6 @@ func TestSOCKS5ConfigWithDefaults(t *testing.T) {
 		if cfg.DialContext == nil {
 			t.Fatal("dial context nil")
 		}
-		if cfg.UDPMaxDatagrams != DefaultSOCKS5UDPMaxDatagrams {
-			t.Fatalf("udp max datagrams = %d", cfg.UDPMaxDatagrams)
-		}
-		if cfg.UDPMaxBytes != DefaultSOCKS5UDPMaxBytes {
-			t.Fatalf("udp max bytes = %d", cfg.UDPMaxBytes)
-		}
-		if cfg.UDPIdleTimeout != DefaultSOCKS5UDPIdleTimeout {
-			t.Fatalf("udp idle = %v", cfg.UDPIdleTimeout)
-		}
-		if cfg.UDPPreviewBytes != cfg.PreviewBytes {
-			t.Fatalf("udp preview = %d, want %d", cfg.UDPPreviewBytes, cfg.PreviewBytes)
-		}
-		if cfg.ResolveUDP4 == nil {
-			t.Fatal("resolve nil")
-		}
 	})
 
 	t.Run("partial_config", func(t *testing.T) {
@@ -77,23 +62,23 @@ func TestSOCKS5ConfigWithDefaults(t *testing.T) {
 func TestReadSOCKS5Request(t *testing.T) {
 	t.Parallel()
 
-	writeAndRead := func(t *testing.T, data []byte, enableUDP bool) (cmd, atyp byte, host string, port int, rep byte) {
+	writeAndRead := func(t *testing.T, data []byte) (host string, port int, rep byte) {
 		t.Helper()
 		c, s := net.Pipe()
 		go func() {
 			_, _ = c.Write(data)
 			c.Close()
 		}()
-		cmd, atyp, host, port, rep = readSOCKS5Request(s, enableUDP)
+		host, port, rep = readSOCKS5Request(s)
 		s.Close()
 		return
 	}
 
 	t.Run("ipv4_connect", func(t *testing.T) {
 		pkt := []byte{socks5Version, socks5CmdConnect, 0x00, socks5AtypIPv4, 10, 0, 0, 1, 0x00, 0x50}
-		cmd, atyp, host, port, rep := writeAndRead(t, pkt, false)
-		if cmd != socks5CmdConnect || atyp != socks5AtypIPv4 || host != "10.0.0.1" || port != 80 || rep != socks5RepSuccess {
-			t.Fatalf("got cmd=%d atyp=%d host=%q port=%d rep=%d", cmd, atyp, host, port, rep)
+		host, port, rep := writeAndRead(t, pkt)
+		if host != "10.0.0.1" || port != 80 || rep != socks5RepSuccess {
+			t.Fatalf("got host=%q port=%d rep=%d", host, port, rep)
 		}
 	})
 
@@ -102,9 +87,9 @@ func TestReadSOCKS5Request(t *testing.T) {
 		pkt := []byte{socks5Version, socks5CmdConnect, 0x00, socks5AtypDomain, byte(len(domain))}
 		pkt = append(pkt, domain...)
 		pkt = append(pkt, 0x01, 0xBB) // port 443
-		cmd, _, host, port, rep := writeAndRead(t, pkt, false)
-		if cmd != socks5CmdConnect || host != "example.com" || port != 443 || rep != socks5RepSuccess {
-			t.Fatalf("got cmd=%d host=%q port=%d rep=%d", cmd, host, port, rep)
+		host, port, rep := writeAndRead(t, pkt)
+		if host != "example.com" || port != 443 || rep != socks5RepSuccess {
+			t.Fatalf("got host=%q port=%d rep=%d", host, port, rep)
 		}
 	})
 
@@ -115,15 +100,15 @@ func TestReadSOCKS5Request(t *testing.T) {
 		pkt[3] = socks5AtypIPv6
 		copy(pkt[4:20], net.IPv6loopback)
 		binary.BigEndian.PutUint16(pkt[20:22], 8080)
-		cmd, _, host, port, rep := writeAndRead(t, pkt, false)
-		if cmd != socks5CmdConnect || host != "::1" || port != 8080 || rep != socks5RepSuccess {
-			t.Fatalf("got cmd=%d host=%q port=%d rep=%d", cmd, host, port, rep)
+		host, port, rep := writeAndRead(t, pkt)
+		if host != "::1" || port != 8080 || rep != socks5RepSuccess {
+			t.Fatalf("got host=%q port=%d rep=%d", host, port, rep)
 		}
 	})
 
 	t.Run("bad_version", func(t *testing.T) {
 		pkt := []byte{0x04, socks5CmdConnect, 0x00, socks5AtypIPv4, 10, 0, 0, 1, 0x00, 0x50}
-		_, _, _, _, rep := writeAndRead(t, pkt, false)
+		_, _, rep := writeAndRead(t, pkt)
 		if rep == socks5RepSuccess {
 			t.Fatal("expected failure for bad version")
 		}
@@ -131,7 +116,7 @@ func TestReadSOCKS5Request(t *testing.T) {
 
 	t.Run("unsupported_atyp", func(t *testing.T) {
 		pkt := []byte{socks5Version, socks5CmdConnect, 0x00, 0x09, 0, 0, 0, 1, 0x00, 0x50}
-		_, _, _, _, rep := writeAndRead(t, pkt, false)
+		_, _, rep := writeAndRead(t, pkt)
 		if rep != socks5RepAtypNotSupported {
 			t.Fatalf("rep = 0x%02x, want 0x%02x", rep, socks5RepAtypNotSupported)
 		}
@@ -139,7 +124,7 @@ func TestReadSOCKS5Request(t *testing.T) {
 
 	t.Run("empty_domain", func(t *testing.T) {
 		pkt := []byte{socks5Version, socks5CmdConnect, 0x00, socks5AtypDomain, 0}
-		_, _, _, _, rep := writeAndRead(t, pkt, false)
+		_, _, rep := writeAndRead(t, pkt)
 		if rep == socks5RepSuccess {
 			t.Fatal("expected failure for empty domain")
 		}
@@ -147,44 +132,15 @@ func TestReadSOCKS5Request(t *testing.T) {
 
 	t.Run("bind_unsupported", func(t *testing.T) {
 		pkt := []byte{socks5Version, socks5CmdBind, 0x00, socks5AtypIPv4, 10, 0, 0, 1, 0x00, 0x50}
-		_, _, _, _, rep := writeAndRead(t, pkt, false)
+		_, _, rep := writeAndRead(t, pkt)
 		if rep != socks5RepCmdNotSupported {
 			t.Fatalf("rep = 0x%02x, want 0x%02x", rep, socks5RepCmdNotSupported)
-		}
-	})
-
-	t.Run("udp_associate_disabled", func(t *testing.T) {
-		pkt := []byte{socks5Version, socks5CmdUDPAssociate, 0x00, socks5AtypIPv4, 0, 0, 0, 0, 0x00, 0x00}
-		_, _, _, _, rep := writeAndRead(t, pkt, false)
-		if rep != socks5RepCmdNotSupported {
-			t.Fatalf("rep = 0x%02x, want 0x%02x", rep, socks5RepCmdNotSupported)
-		}
-	})
-
-	t.Run("udp_associate_enabled", func(t *testing.T) {
-		pkt := []byte{socks5Version, socks5CmdUDPAssociate, 0x00, socks5AtypIPv4, 0, 0, 0, 0, 0x00, 0x00}
-		cmd, _, _, _, rep := writeAndRead(t, pkt, true)
-		if cmd != socks5CmdUDPAssociate || rep != socks5RepSuccess {
-			t.Fatalf("cmd=%d rep=0x%02x", cmd, rep)
-		}
-	})
-
-	t.Run("udp_associate_ipv6_rejected", func(t *testing.T) {
-		pkt := make([]byte, 4+16+2)
-		pkt[0] = socks5Version
-		pkt[1] = socks5CmdUDPAssociate
-		pkt[3] = socks5AtypIPv6
-		copy(pkt[4:20], net.IPv6loopback)
-		binary.BigEndian.PutUint16(pkt[20:22], 8080)
-		_, _, _, _, rep := writeAndRead(t, pkt, true)
-		if rep != socks5RepAtypNotSupported {
-			t.Fatalf("rep = 0x%02x, want 0x%02x", rep, socks5RepAtypNotSupported)
 		}
 	})
 
 	t.Run("short_read", func(t *testing.T) {
 		pkt := []byte{socks5Version, socks5CmdConnect}
-		_, _, _, _, rep := writeAndRead(t, pkt, false)
+		_, _, rep := writeAndRead(t, pkt)
 		if rep == socks5RepSuccess {
 			t.Fatal("expected failure for short read")
 		}
@@ -217,17 +173,6 @@ func TestWriteSOCKS5Reply(t *testing.T) {
 		}
 		port := binary.BigEndian.Uint16(data[8:10])
 		if port != 8080 {
-			t.Fatalf("port = %d", port)
-		}
-	})
-
-	t.Run("udp_addr", func(t *testing.T) {
-		data := readReply(t, socks5RepSuccess, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5555})
-		if len(data) != 10 {
-			t.Fatalf("len = %d", len(data))
-		}
-		port := binary.BigEndian.Uint16(data[8:10])
-		if port != 5555 {
 			t.Fatalf("port = %d", port)
 		}
 	})
