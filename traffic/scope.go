@@ -189,6 +189,10 @@ const egressBlockedMessage = "blocked by egress policy: host not in scope"
 var scopeOutRule = audit.Rule{Name: "scope.out", Description: "Request to a host outside the scope", Category: "scope"}
 
 type egressVerdict struct {
+	// host and port are where the request was sent, when gateRequest set
+	// them; its record reports them as server.address and server.port.
+	host    string
+	port    int
 	checked bool
 	inScope bool
 	rule    string
@@ -265,27 +269,21 @@ func (t *Traffic) checkEgress(host string, port int, attr Attribution) bool {
 type egressKey struct{}
 
 // gateRequest applies the egress policy to a request other than a CONNECT,
-// on the host its URL names, answers it with 403 when the policy blocks it
-// and reports whether it did. A request inside a tunnel is not always sent
-// to the tunnel's CONNECT target: a plain-HTTP one naming another host goes
-// out over a separate client, and an absolute http:// URL inside a TLS
-// tunnel over a connection of its own. So its own host is checked, and only
-// a flag for the CONNECT's own host:port, which admitConnect alerted on, is
-// not raised again. A request to an Anthropic host, or to the target of a
-// tunnel to one, is not checked.
+// on the host it is sent to, answers it with 403 when the policy blocks it
+// and reports whether it did. A flag for the CONNECT target of the tunnel the
+// request is in, which admitConnect alerted on, is not raised again. A
+// request sent to an Anthropic host is not checked.
 func (t *Traffic) gateRequest(f *mproxy.Flow) bool {
-	u := f.Request.URL
-	host, port := u.Hostname(), portOf(u)
-	connect := t.tunnelConnect(f)
-	sameAsConnect := connect != "" && sameAuthority(connect, host, port)
-	if t.anthropicMatch(u) || (sameAsConnect && t.anthropicMatch(&url.URL{Host: connect})) {
+	host, port, connect := t.destination(f)
+	if t.anthropicMatch(&url.URL{Host: net.JoinHostPort(host, strconv.Itoa(port))}) {
 		return false
 	}
 	v := t.egressVerdict(host, port)
+	v.host, v.port = host, port
 	if raw := f.Request.Raw(); raw != nil {
 		*raw = *raw.WithContext(context.WithValue(raw.Context(), egressKey{}, v))
 	}
-	if v.action == actionBlock || (v.action == actionFlag && !sameAsConnect) {
+	if v.action == actionBlock || (v.action == actionFlag && !sameAuthority(connect, host, port)) {
 		t.alertScope(host, port, v, t.attributionOf(f))
 	}
 	if v.action != actionBlock {
@@ -297,6 +295,44 @@ func (t *Traffic) gateRequest(f *mproxy.Flow) bool {
 		Body:       []byte(egressBlockedMessage + "\n"),
 	}
 	return true
+}
+
+// destination is the host and port f's request is sent to, and the CONNECT
+// authority of the tunnel it is in, "" when it is in none. Inside an
+// intercepted tunnel that is the CONNECT target, whatever the Host header
+// or :authority names, except for three requests go-mitmproxy sends
+// elsewhere: a WebSocket upgrade, dialed afresh to its Host header's host
+// (port 443 unless it names one); an absolute http:// URL inside a TLS
+// tunnel, sent over a connection of its own; and a plain-HTTP request naming
+// another host, which otherUpstream sends over a separate client.
+func (t *Traffic) destination(f *mproxy.Flow) (host string, port int, connect string) {
+	u := f.Request.URL
+	connect = t.tunnelConnect(f)
+	if connect == "" {
+		return u.Hostname(), portOf(u), ""
+	}
+	if wsUpgrade(f.Request.Header) {
+		ws := &url.URL{Scheme: "wss", Host: u.Host}
+		if raw := f.Request.Raw(); raw != nil && raw.Host != "" {
+			ws.Host = raw.Host
+		}
+		return ws.Hostname(), portOf(ws), connect
+	}
+	if (f.ConnContext.ClientConn.Tls && strings.EqualFold(u.Scheme, "http")) || otherUpstream(f) {
+		return u.Hostname(), portOf(u), connect
+	}
+	h, p, err := net.SplitHostPort(connect)
+	if err != nil {
+		return u.Hostname(), portOf(u), connect
+	}
+	n, _ := strconv.Atoi(p)
+	return h, n, connect
+}
+
+// wsUpgrade reports whether h asks for a WebSocket upgrade as go-mitmproxy
+// tells one, which it hands to its own WebSocket dialer.
+func wsUpgrade(h http.Header) bool {
+	return strings.EqualFold(h.Get("Connection"), "Upgrade") && strings.EqualFold(h.Get("Upgrade"), "websocket")
 }
 
 // egressOf is the verdict gateRequest kept for f's request.

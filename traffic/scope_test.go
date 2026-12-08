@@ -312,23 +312,36 @@ func TestEgressNeverChecksAnthropic(t *testing.T) {
 		t.Error("a request to another host was not blocked")
 	}
 
-	cc := &mproxy.ClientConn{}
-	tr.conns.Store(cc, &connAttr{tunnel: true, connect: "api.anthropic.com:443"})
-	inside := func(u string) *mproxy.Flow {
+	tlsConn := &mproxy.ClientConn{Tls: true}
+	plainConn := &mproxy.ClientConn{}
+	tr.conns.Store(tlsConn, &connAttr{tunnel: true, connect: "api.anthropic.com:443"})
+	tr.conns.Store(plainConn, &connAttr{tunnel: true, connect: "api.anthropic.com:443"})
+	inside := func(cc *mproxy.ClientConn, u string) *mproxy.Flow {
 		pu, _ := url.Parse(u)
-		return &mproxy.Flow{ConnContext: &mproxy.ConnContext{ClientConn: cc}, Request: &mproxy.Request{Method: http.MethodGet, URL: pu}}
+		ctx := &mproxy.ConnContext{ClientConn: cc}
+		if !cc.Tls {
+			ctx.ServerConn = &mproxy.ServerConn{Address: "api.anthropic.com:443"}
+		}
+		return &mproxy.Flow{ConnContext: ctx, Request: &mproxy.Request{Method: http.MethodGet, URL: pu, Header: http.Header{}}}
 	}
-	if f := inside("https://api.anthropic.com/v1/messages"); tr.gateRequest(f) {
+	if f := inside(tlsConn, "https://api.anthropic.com/v1/messages"); tr.gateRequest(f) {
 		t.Error("blocked a request to the Anthropic host its tunnel names")
 	}
-	if f := inside("http://evil.example/x"); !tr.gateRequest(f) {
-		t.Error("a request to another host inside an Anthropic tunnel was not blocked")
+	if f := inside(tlsConn, "https://evil.example/x"); tr.gateRequest(f) {
+		t.Error("blocked a request sent to the Anthropic host of its TLS tunnel for naming another host")
+	}
+	if f := inside(plainConn, "http://evil.example/x"); !tr.gateRequest(f) {
+		t.Error("a plain-HTTP request to another host inside an Anthropic tunnel was not blocked")
+	}
+	if f := inside(tlsConn, "http://evil.example/x"); !tr.gateRequest(f) {
+		t.Error("an absolute http:// URL to another host inside an Anthropic TLS tunnel was not blocked")
 	}
 }
 
 // rawTunnel opens a CONNECT to connect through tr, over TLS when tlsName is
-// set, sends req on it and returns the response status.
-func rawTunnel(t *testing.T, tr *Traffic, connect, tlsName, req string) int {
+// set, calls connected when it is set, sends req on the tunnel and returns
+// the response status.
+func rawTunnel(t *testing.T, tr *Traffic, connect, tlsName, req string, connected func()) int {
 	t.Helper()
 	c, err := net.Dial("tcp", tr.Addr())
 	if err != nil {
@@ -341,6 +354,9 @@ func rawTunnel(t *testing.T, tr *Traffic, connect, tlsName, req string) int {
 	res, err := http.ReadResponse(br, nil)
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("CONNECT %s: %v %v", connect, res, err)
+	}
+	if connected != nil {
+		connected()
 	}
 	var conn net.Conn = c
 	if tlsName != "" {
@@ -385,10 +401,10 @@ func TestEgressChecksRequestsInsideTunnels(t *testing.T) {
 			want, action = http.StatusOK, actionFlag
 		}
 		before := outHits.Load()
-		if code := rawTunnel(t, tr, "localhost:"+inPort, "", plainReq); code != want {
+		if code := rawTunnel(t, tr, "localhost:"+inPort, "", plainReq, nil); code != want {
 			t.Errorf("%s: plain request with another Host = %d, want %d", policy, code, want)
 		}
-		if code := rawTunnel(t, tr, "localhost:"+tlsPort, "localhost", absReq); code != want {
+		if code := rawTunnel(t, tr, "localhost:"+tlsPort, "localhost", absReq, nil); code != want {
 			t.Errorf("%s: absolute http:// URL inside TLS = %d, want %d", policy, code, want)
 		}
 		delivered := outHits.Load() - before
@@ -552,5 +568,103 @@ func TestEgressOpenAndStaleScope(t *testing.T) {
 		if got := tr.egressVerdict(tc.host, 443); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Inside a TLS tunnel every request goes to the CONNECT target, whatever its
+// Host header names, so that target is what the policy checks and what the
+// record reports: an in-scope tunnel's request naming an out-of-scope host
+// is sent and marked in scope, and an out-of-scope tunnel's request naming
+// an in-scope host is flagged or blocked.
+func TestEgressChecksTheTunnelTargetNotTheHostHeader(t *testing.T) {
+	target, hits := countingTarget(t, true)
+	port := strings.TrimPrefix(target.URL, "https://127.0.0.1:")
+	req := func(host string) string {
+		return "GET /x HTTP/1.1\r\nHost: " + host + ":" + port + "\r\nConnection: close\r\n\r\n"
+	}
+
+	for _, policy := range []EgressPolicy{EgressBlock, EgressAlert} {
+		tr, fa := startTaggedProxy(t)
+		tr.SetScope(scopeOf("localhost"))
+		tr.SetEgressPolicy(policy, nil)
+
+		before := hits.Load()
+		if code := rawTunnel(t, tr, "localhost:"+port, "localhost", req("127.0.0.1"), nil); code != http.StatusOK {
+			t.Errorf("%s: in-scope tunnel, out-of-scope Host = %d, want 200", policy, code)
+		}
+		if n := hits.Load() - before; n != 1 {
+			t.Errorf("%s: in-scope tunnel: target got %d requests, want 1", policy, n)
+		}
+		if n := len(scopeAlerts(fa)); n != 0 {
+			t.Errorf("%s: in-scope tunnel raised %d scope.out alerts", policy, n)
+		}
+		ev := fa.wait(t, audit.EventHTTP, 1)[0]
+		wantScopeAttrs(t, string(policy)+" in-scope tunnel record", ev.Attrs, true, destTarget, actionObserve, "localhost")
+		if ev.Attrs["server.address"] != "localhost" {
+			t.Errorf("%s: in-scope tunnel record names %v, want localhost", policy, ev.Attrs["server.address"])
+		}
+
+		// Under block the CONNECT itself is checked, so the scope narrows
+		// once the tunnel is up.
+		tr.SetScope(scopeOf("localhost", "127.0.0.1"))
+		narrow := func() { tr.SetScope(scopeOf("localhost")) }
+		want, action := http.StatusForbidden, actionBlock
+		if policy == EgressAlert {
+			tr.SetScope(scopeOf("localhost"))
+			narrow = nil
+			want, action = http.StatusOK, actionFlag
+		}
+		before = hits.Load()
+		if code := rawTunnel(t, tr, "127.0.0.1:"+port, "localhost", req("localhost"), narrow); code != want {
+			t.Errorf("%s: out-of-scope tunnel, in-scope Host = %d, want %d", policy, code, want)
+		}
+		delivered := hits.Load() - before
+		alerts := scopeAlerts(fa)
+		if len(alerts) != 1 {
+			t.Fatalf("%s: out-of-scope tunnel raised %d scope.out alerts, want 1", policy, len(alerts))
+		}
+		wantScopeAttrs(t, string(policy)+" alert", alerts[0].Attrs, false, destOther, action, "")
+		if alerts[0].Attrs["server.address"] != "127.0.0.1" {
+			t.Errorf("%s: alert names %v, want the tunnel target", policy, alerts[0].Attrs["server.address"])
+		}
+		if policy == EgressBlock {
+			if delivered != 0 {
+				t.Errorf("block: out-of-scope tunnel target got %d requests", delivered)
+			}
+			continue
+		}
+		if delivered != 1 {
+			t.Errorf("alert: out-of-scope tunnel target got %d requests, want 1", delivered)
+		}
+		ev = fa.wait(t, audit.EventHTTP, 2)[1]
+		wantScopeAttrs(t, "alert out-of-scope tunnel record", ev.Attrs, false, destOther, actionFlag, "")
+		if ev.Attrs["server.address"] != "127.0.0.1" {
+			t.Errorf("alert: out-of-scope tunnel record names %v, want 127.0.0.1", ev.Attrs["server.address"])
+		}
+	}
+}
+
+// A WebSocket upgrade inside a tunnel is dialed to its Host header's host,
+// on port 443 unless it names one, so that is the host and port checked.
+func TestEgressWebSocketUpgradeDestination(t *testing.T) {
+	tr := &Traffic{}
+	tr.SetScope(scopeOf())
+	tr.SetEgressPolicy(EgressBlock, []string{"ws.example:443"})
+	cc := &mproxy.ClientConn{}
+	tr.conns.Store(cc, &connAttr{tunnel: true, connect: "in.example:80"})
+	upgrade := func(host string) *mproxy.Flow {
+		raw := httptest.NewRequest(http.MethodGet, "http://"+host+"/socket", nil)
+		raw.Header.Set("Connection", "Upgrade")
+		raw.Header.Set("Upgrade", "websocket")
+		return &mproxy.Flow{ConnContext: &mproxy.ConnContext{ClientConn: cc, ServerConn: &mproxy.ServerConn{Address: "in.example:80"}}, Request: &mproxy.Request{Method: http.MethodGet, URL: raw.URL, Header: raw.Header}}
+	}
+	if host, port, _ := tr.destination(upgrade("ws.example")); host != "ws.example" || port != 443 {
+		t.Errorf("upgrade destination = %s:%d, want ws.example:443", host, port)
+	}
+	if tr.gateRequest(upgrade("ws.example")) {
+		t.Error("blocked an upgrade to an allow-listed host:443")
+	}
+	if !tr.gateRequest(upgrade("ws.example:8080")) {
+		t.Error("an upgrade to a port the allow-list does not name was not blocked")
 	}
 }

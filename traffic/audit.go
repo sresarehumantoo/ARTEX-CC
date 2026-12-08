@@ -84,7 +84,11 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 			body += " " + full
 			attrs["url.full"] = full
 			attrs["url.scheme"] = u.Scheme
-			serverAttrs(attrs, u.Hostname(), portOf(u))
+			if x.egress.host != "" {
+				serverAttrs(attrs, x.egress.host, x.egress.port)
+			} else {
+				serverAttrs(attrs, u.Hostname(), portOf(u))
+			}
 		}
 	}
 	body += " " + strconv.Itoa(x.status)
