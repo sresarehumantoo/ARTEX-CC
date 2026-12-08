@@ -511,14 +511,25 @@ func (s *Store) CheckScope(ctx context.Context, taskID int64, targets []string) 
 type Scope struct {
 	rules    []scopeCheckRule
 	unscoped []string
+	// missing is the task id when the task does not exist, as after
+	// delete_engagement; such a scope allows nothing.
+	missing int64
 }
 
 // LoadScope reads the task's scope: its own entries and those of the
 // companies it covers, pending entries left out. Without a task the scope is
-// empty, which allows everything.
+// empty, which allows everything; a task that does not exist allows nothing.
 func (s *Store) LoadScope(ctx context.Context, taskID int64) (*Scope, error) {
 	sc := &Scope{}
 	if taskID <= 0 {
+		return sc, nil
+	}
+	var exists bool
+	if err := s.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $1)`, taskID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		sc.missing = taskID
 		return sc, nil
 	}
 	taskRules, err := s.loadTaskScopeRules(ctx, taskID)
@@ -538,9 +549,11 @@ func (s *Store) LoadScope(ctx context.Context, taskID int64) (*Scope, error) {
 
 // Check answers IsInScope for host, a host name or IP address without a port.
 func (sc *Scope) Check(host string) tools.ScopeCheck {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if host == "" {
 		return tools.ScopeCheck{Reason: "could not parse target"}
+	}
+	if sc.missing > 0 {
+		return tools.ScopeCheck{Reason: fmt.Sprintf("engagement %d does not exist", sc.missing)}
 	}
 	if c, ok := matchScopeRules(host, sc.rules); ok {
 		return c
@@ -548,7 +561,23 @@ func (sc *Scope) Check(host string) tools.ScopeCheck {
 	return unmatchedScope(sc.rules, sc.unscoped)
 }
 
+// asciiHost is host as scope rules are matched: lowercase, with no trailing
+// dot, and a Unicode name in its ASCII (punycode) form, which is what clients
+// send, while rules are stored as written.
+func asciiHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	wild := strings.HasPrefix(host, "*.")
+	if a, err := idna.Lookup.ToASCII(strings.TrimPrefix(host, "*.")); err == nil {
+		host = a
+		if wild {
+			host = "*." + host
+		}
+	}
+	return host
+}
+
 func matchScopeRules(host string, rules []scopeCheckRule) (tools.ScopeCheck, bool) {
+	host = asciiHost(host)
 	ip := net.ParseIP(host)
 	for _, r := range rules {
 		if ip != nil && r.net != nil {
@@ -696,7 +725,7 @@ func parseScopeCheckRule(kind, domain, netStr string) *scopeCheckRule {
 			if err := checkDomainBreadth(domain); err != nil {
 				return skipBroadRule(domain, err)
 			}
-			return &scopeCheckRule{domain: domain, raw: domain}
+			return &scopeCheckRule{domain: asciiHost(domain), raw: domain}
 		}
 	case "ip", "cidr":
 		if netStr != "" {

@@ -181,3 +181,26 @@ func TestImportIntoEnforcedCompanyIsPending(t *testing.T) {
 		t.Errorf("imported line = %+v, want pending", e)
 	}
 }
+
+func TestLoadScopeOfDeletedEngagementAllowsNothing(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, _ := testEngagement(t, s, "scope-deleted")
+	sc, err := s.LoadScope(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := sc.Check("any.example"); !c.InScope {
+		t.Fatalf("empty scope = %+v, want everything allowed", c)
+	}
+	if err := s.DeleteEngagement(ctx, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if sc, err = s.LoadScope(ctx, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if c := sc.Check("any.example"); c.InScope {
+		t.Errorf("deleted engagement's scope = %+v, want nothing allowed", c)
+	}
+}
