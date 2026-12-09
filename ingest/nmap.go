@@ -4,6 +4,7 @@ package ingest
 import (
 	"encoding/xml"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +24,8 @@ type nmapHost struct {
 }
 
 type nmapStatus struct {
-	State string `xml:"state,attr"`
+	State  string `xml:"state,attr"`
+	Reason string `xml:"reason,attr"`
 }
 
 type nmapAddress struct {
@@ -53,17 +55,18 @@ type nmapService struct {
 	Product string `xml:"product,attr"`
 	Version string `xml:"version,attr"`
 	Tunnel  string `xml:"tunnel,attr"`
+	Method  string `xml:"method,attr"`
 }
 
 type nmapExtraPorts struct {
 	State   string            `xml:"state,attr"`
-	Count   int               `xml:"count,attr"`
+	Count   string            `xml:"count,attr"`
 	Reasons []nmapExtraReason `xml:"extrareasons"`
 }
 
 type nmapExtraReason struct {
 	Reason string `xml:"reason,attr"`
-	Count  int    `xml:"count,attr"`
+	Count  string `xml:"count,attr"`
 }
 
 type nmapPortKey struct {
@@ -115,8 +118,11 @@ func parseNmapXML(data string) (*Result, error) {
 		}
 		var ip string
 		for _, addr := range host.Addresses {
-			if addr.AddrType == "ipv4" || addr.AddrType == "ipv6" {
-				ip = addr.Addr
+			if addr.AddrType != "ipv4" && addr.AddrType != "ipv6" {
+				continue
+			}
+			if a, err := netip.ParseAddr(addr.Addr); err == nil {
+				ip = a.String()
 				break
 			}
 		}
@@ -125,15 +131,17 @@ func parseNmapXML(data string) (*Result, error) {
 		}
 
 		var services []Asset
-		var filtered int
-		var reached, unreach bool
+		var filtered, unreach int
+		var reached bool
 		reasons := map[string]bool{}
-		addReason := func(raw string) {
+		addReason := func(raw string, count int) {
 			reason, isUnreach := nmapFilteredReason(raw)
 			if reason == "" {
 				return
 			}
-			unreach = unreach || isUnreach
+			if isUnreach {
+				unreach += count
+			}
 			if len(reasons) < nmapMaxReasons {
 				reasons[reason] = true
 			}
@@ -147,26 +155,28 @@ func parseNmapXML(data string) (*Result, error) {
 			seen[key] = true
 			switch state := port.State.State; {
 			case state == "open":
-				services = append(services, nmapServiceAsset(ip, port.PortID, port.Protocol, port.Service.Name, port.Service.Tunnel))
+				svc := port.Service
+				services = append(services, nmapServiceAsset(ip, port.PortID, port.Protocol, svc.Name, svc.Tunnel, svc.Method == "probed"))
 			case nmapReachedState(state):
 				reached = true
 			case nmapFilteredState(state):
 				filtered++
-				addReason(port.State.Reason)
+				addReason(port.State.Reason, 1)
 			}
 		}
 		for _, ep := range host.ExtraPorts {
-			if ep.Count <= 0 {
+			count := nmapCount(ep.Count)
+			if count == 0 {
 				continue
 			}
 			switch {
 			case nmapReachedState(ep.State):
 				reached = true
 			case nmapFilteredState(ep.State):
-				filtered += min(ep.Count, nmapMaxPorts)
+				filtered += count
 				for _, er := range ep.Reasons {
-					if er.Count > 0 {
-						addReason(er.Reason)
+					if n := nmapCount(er.Count); n > 0 {
+						addReason(er.Reason, n)
 					}
 				}
 			}
@@ -178,7 +188,10 @@ func parseNmapXML(data string) (*Result, error) {
 				allReasons[reason] = true
 			}
 		}
-		if len(services) == 0 && !reached && unreach {
+		// A host that answered discovery was reached whatever its ports say;
+		// only a -Pn host (reason user-set) can be wholly unreachable.
+		discovered := host.Status.Reason != "" && host.Status.Reason != "user-set"
+		if len(services) == 0 && !reached && !discovered && unreach*2 > filtered {
 			r.Inconclusive = append(r.Inconclusive, InconclusiveHost{
 				IP:              ip,
 				FilteredPorts:   filtered,
@@ -198,6 +211,14 @@ func parseNmapXML(data string) (*Result, error) {
 	r.FilteredReasons = sortedKeys(allReasons)
 
 	return r, nil
+}
+
+func nmapCount(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return min(n, nmapMaxPorts)
 }
 
 func nmapFilteredState(state string) bool {
@@ -239,8 +260,10 @@ func sortedKeys(m map[string]bool) []string {
 
 // nmapServiceAsset builds the asset for an open port. XML marks an
 // SSL-wrapped service with the tunnel attribute, greppable output writes it as
-// "ssl|http" and normal output as "ssl/http".
-func nmapServiceAsset(ip string, port int, proto, name, tunnel string) Asset {
+// "ssl|http" and normal output as "ssl/http". Without -sV nmap names a port
+// from its services table, so http-alt and https-alt become URLs only when
+// probed or tunneled.
+func nmapServiceAsset(ip string, port int, proto, name, tunnel string, probed bool) Asset {
 	if name == "" {
 		name = fmt.Sprintf("unknown-%d", port)
 	}
@@ -249,6 +272,9 @@ func nmapServiceAsset(ip string, port int, proto, name, tunnel string) Asset {
 		if s, ok := strings.CutPrefix(base, prefix); ok {
 			base, tunnel = s, "ssl"
 		}
+	}
+	if (base == "http-alt" || base == "https-alt") && !probed && tunnel == "" {
+		base = ""
 	}
 	scheme := ""
 	switch base {
@@ -329,7 +355,7 @@ func parseNmapGreppable(data string) (*Result, error) {
 			if len(parts) > 4 {
 				svcName = strings.TrimSpace(parts[4])
 			}
-			r.Assets = append(r.Assets, nmapServiceAsset(ip, portNum, proto, svcName, ""))
+			r.Assets = append(r.Assets, nmapServiceAsset(ip, portNum, proto, svcName, "", true))
 		}
 	}
 

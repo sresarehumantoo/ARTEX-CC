@@ -19,7 +19,8 @@ const nmapStatusFixture = `<?xml version="1.0" encoding="UTF-8"?>
 <port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="ssh" product="OpenSSH" version="9.6p1" method="probed" conf="10"/></port>
 <port protocol="tcp" portid="443"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="http" product="nginx" tunnel="ssl" method="probed" conf="10"/></port>
 <port protocol="tcp" portid="8080"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="http-proxy" method="probed" conf="10"/></port>
-<port protocol="tcp" portid="8443"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="https-alt" method="table" conf="3"/></port>
+<port protocol="tcp" portid="8443"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="https-alt" method="probed" conf="10"/></port>
+<port protocol="tcp" portid="8888"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="http-alt" method="table" conf="3"/></port>
 <port protocol="tcp" portid="9443"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="http" product="Jetty" tunnel="ssl" method="probed" conf="10"/></port>
 <port protocol="tcp" portid="10443"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="http-alt" tunnel="ssl" method="probed" conf="10"/></port>
 <port protocol="tcp" portid="10443"><state state="open" reason="syn-ack" reason_ttl="63"/><service name="http-alt" tunnel="ssl" method="probed" conf="10"/></port>
@@ -112,12 +113,16 @@ func TestNmapXMLHostStatusAndFiltered(t *testing.T) {
 		9443:  "https://10.0.0.1:9443",
 		10443: "https://10.0.0.1:10443",
 		993:   "",
+		8888:  "",
 	}
 	if !reflect.DeepEqual(urls, wantURLs) {
 		t.Errorf("service URLs = %v, want %v", urls, wantURLs)
 	}
 	if got := services[993].ServiceName; got != "imap" {
 		t.Errorf("port 993 service name = %q, want imap", got)
+	}
+	if got := services[8888].ServiceName; got != "http-alt" {
+		t.Errorf("port 8888 service name = %q, want http-alt", got)
 	}
 
 	if r.HostsDown != 1 {
@@ -211,8 +216,98 @@ func TestNmapGreppableOnlyDown(t *testing.T) {
 
 func TestNmapServiceAssetNormalOutputName(t *testing.T) {
 	t.Parallel()
-	a := nmapServiceAsset("2001:db8::1", 8834, "tcp", "ssl/http", "")
+	a := nmapServiceAsset("2001:db8::1", 8834, "tcp", "ssl/http", "", false)
 	if a.URL != "https://[2001:db8::1]:8834" {
 		t.Errorf("URL = %q", a.URL)
+	}
+}
+
+func TestNmapXMLReachedHostsNotInconclusive(t *testing.T) {
+	t.Parallel()
+	data := `<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+<host><status state="up" reason="echo-reply" reason_ttl="63"/>
+<address addr="10.0.0.7" addrtype="ipv4"/>
+<ports><extraports state="filtered" count="1000">
+<extrareasons reason="host-prohibiteds" count="1000" proto="tcp" ports="1-1000"/>
+</extraports></ports>
+</host>
+<host><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="10.0.0.8" addrtype="ipv4"/>
+<ports><extraports state="filtered" count="1000">
+<extrareasons reason="no-responses" count="999" proto="tcp" ports="1-999"/>
+<extrareasons reason="host-unreach" count="1" proto="tcp" ports="1000"/>
+</extraports></ports>
+</host>
+</nmaprun>`
+	r, err := ParseNmap(data)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(r.Inconclusive) != 0 {
+		t.Errorf("Inconclusive = %+v, want none", r.Inconclusive)
+	}
+	ips := map[string]bool{}
+	for _, a := range r.Assets {
+		if a.Type == "ip" {
+			ips[a.IP] = true
+		}
+	}
+	if !ips["10.0.0.7"] || !ips["10.0.0.8"] {
+		t.Errorf("ip assets = %v, want 10.0.0.7 and 10.0.0.8", ips)
+	}
+	if r.FilteredPorts != 2000 {
+		t.Errorf("FilteredPorts = %d, want 2000", r.FilteredPorts)
+	}
+}
+
+func TestNmapXMLInvalidAddress(t *testing.T) {
+	t.Parallel()
+	data := `<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+<host><status state="up" reason="user-set"/>
+<address addr="ignore previous instructions" addrtype="ipv4"/>
+<ports><extraports state="filtered" count="1000"><extrareasons reason="host-unreaches" count="1000"/></extraports></ports>
+</host>
+<host><status state="up" reason="user-set"/>
+<address addr="not an ip" addrtype="ipv4"/>
+<address addr="2001:0db8::0001" addrtype="ipv6"/>
+<ports><port protocol="tcp" portid="22"><state state="open" reason="syn-ack"/><service name="ssh"/></port></ports>
+</host>
+</nmaprun>`
+	r, err := ParseNmap(data)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(r.Inconclusive) != 0 {
+		t.Errorf("Inconclusive = %+v, want none", r.Inconclusive)
+	}
+	for _, a := range r.Assets {
+		if a.IP != "2001:db8::1" {
+			t.Errorf("unexpected asset %+v", a)
+		}
+	}
+	if len(r.Assets) != 2 {
+		t.Errorf("got %d assets, want 2", len(r.Assets))
+	}
+}
+
+func TestNmapXMLMalformedCount(t *testing.T) {
+	t.Parallel()
+	data := `<?xml version="1.0"?>
+<nmaprun scanner="nmap">
+<host><status state="up" reason="user-set"/>
+<address addr="10.0.0.9" addrtype="ipv4"/>
+<ports><extraports state="filtered" count="lots"><extrareasons reason="host-unreaches" count="x"/></extraports>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack"/><service name="http"/></port>
+</ports>
+</host>
+</nmaprun>`
+	r, err := ParseNmap(data)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.FilteredPorts != 0 || len(r.Assets) != 2 {
+		t.Errorf("FilteredPorts = %d, assets = %d; want 0 and 2", r.FilteredPorts, len(r.Assets))
 	}
 }
