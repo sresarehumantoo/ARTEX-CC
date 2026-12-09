@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/user"
 	"path"
@@ -24,18 +26,21 @@ import (
 // Cwd, and the gate reads scripts only below Root. The zero value resolves
 // against the server's own directory and reads no scripts. With Drop, the
 // gate opens, stats and lists files only as the conversation's executor, UID
-// and GID, and does none of these when it has no executor ids.
+// and GID, and does none of these when it has no executor ids. Proxies are
+// the host:port addresses of the recording proxy and the SOCKS5 listener,
+// which a command may name without them counting as targets.
 type Workspace struct {
 	Root     string
 	Cwd      string
 	Drop     bool
 	UID, GID int
+	Proxies  []string
 }
 
 // commandWorkspace is conversation id's workspace, with cwd, the directory
 // the hook reports the command runs in, when it is inside it.
 func (r *Runner) commandWorkspace(id, cwd string) Workspace {
-	ws := Workspace{Drop: r.shell.Drop}
+	ws := Workspace{Drop: r.shell.Drop, Proxies: r.proxy.Listeners}
 	if u, err := uuid.Parse(id); err != nil || u.String() != id {
 		return ws
 	}
@@ -494,7 +499,7 @@ func isAlpha(c byte) bool {
 // globNames are the programs whose arguments the gate reads, which a
 // program word that is a glob pattern, such as /usr/bin/nm?p, may run.
 var globNames = func() []string {
-	names := []string{"eval", "echo", "printf", "cat", "su", "watch", "find", "parallel", "python", "python2", "python3", "pypy", "pypy3"}
+	names := []string{"eval", "echo", "printf", "cat", "su", "watch", "script", "find", "parallel", "python", "python2", "python3", "pypy", "pypy3"}
 	for _, w := range commandWrappers {
 		if isAlpha(w[0]) && !slices.Contains([]string{"if", "elif", "then", "else", "while", "until", "do"}, w) {
 			names = append(names, w)
@@ -652,14 +657,19 @@ var (
 )
 
 // commandWrappers run the command after their own options, as do the shell
-// reserved words that can start a segment; wrapperValues are each wrapper's
-// options that take a value, which combine getopt style.
+// reserved words that can start a segment. wrapperValues are each wrapper's
+// options that take a value, which combine getopt style, and wrapperLongs
+// its long options that take none, both of which a unique prefix of a long
+// option names, as getopt_long reads it. wrapperOperands counts the
+// operands a wrapper takes before the command, such as timeout's duration,
+// and wrapperAttach are the options that make one act on running processes
+// instead, so that it runs no command.
 var (
-	commandWrappers = []string{"sudo", "doas", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "setsid", "busybox", "runuser", "proxychains", "proxychains4", "xargs", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
+	commandWrappers = []string{"sudo", "doas", "env", "nohup", "exec", "time", "command", "nice", "timeout", "stdbuf", "setsid", "busybox", "runuser", "proxychains", "proxychains4", "xargs", "ionice", "taskset", "flock", "chrt", "unbuffer", "strace", "if", "elif", "then", "else", "while", "until", "do", "{", "!"}
 	wrapperValues   = map[string][]string{
 		"sudo":         {"-u", "-g", "-h", "-p", "-C", "-D", "-U", "-r", "-t", "-T", "-R", "--user", "--group", "--host", "--prompt", "--close-from", "--chdir", "--other-user", "--role", "--type", "--command-timeout", "--chroot"},
 		"doas":         {"-u", "-C"},
-		"runuser":      {"-u", "-g", "-G", "-w", "--user", "--group", "--supp-group", "--whitelist-environment"},
+		"runuser":      {"-u", "-g", "-G", "-w", "-s", "--user", "--group", "--supp-group", "--whitelist-environment", "--shell"},
 		"env":          {"-u", "-C", "--unset", "--chdir"},
 		"exec":         {"-a"},
 		"time":         {"-f", "-o", "--format", "--output"},
@@ -669,12 +679,53 @@ var (
 		"proxychains":  {"-f"},
 		"proxychains4": {"-f"},
 		"xargs":        {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"},
+		"ionice":       {"-c", "-n", "--class", "--classdata"},
+		"flock":        {"-w", "-E", "--wait", "--timeout", "--conflict-exit-code"},
+		"chrt":         {"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"},
+		"strace": {
+			"-a", "-b", "-e", "-E", "-I", "-o", "-O", "-p", "-P", "-s", "-S", "-u", "-U", "-X",
+			"--abbrev", "--argv0", "--attach", "--columns", "--const-print-style", "--decode-pids", "--detach-on",
+			"--env", "--fault", "--inject", "--interruptible", "--kvm", "--output", "--raw", "--read",
+			"--signal", "--stack-trace-frame-limit", "--status", "--string-limit", "--summary-columns",
+			"--summary-sort-by", "--summary-syscall-overhead", "--syscall-limit", "--trace", "--trace-fds",
+			"--trace-path", "--user", "--verbose", "--write",
+		},
+	}
+	wrapperLongs = map[string][]string{
+		"sudo":    {"--askpass", "--bell", "--background", "--edit", "--help", "--login", "--list", "--non-interactive", "--preserve-env", "--preserve-groups", "--remove-timestamp", "--reset-timestamp", "--set-home", "--shell", "--stdin", "--validate", "--version"},
+		"runuser": {"--login", "--preserve-environment", "--pty", "--fast", "--command", "--session-command", "--help", "--version"},
+		"env":     {"--ignore-environment", "--null", "--split-string", "--block-signal", "--default-signal", "--ignore-signal", "--list-signal-handling", "--debug", "--help", "--version"},
+		"time":    {"--append", "--portability", "--verbose", "--quiet", "--help", "--version"},
+		"nice":    {"--help", "--version"},
+		"nohup":   {"--help", "--version"},
+		"timeout": {"--foreground", "--preserve-status", "--verbose", "--help", "--version"},
+		"stdbuf":  {"--help", "--version"},
+		"setsid":  {"--ctty", "--fork", "--wait", "--help", "--version"},
+		"xargs":   {"--null", "--eof", "--replace", "--max-lines", "--interactive", "--no-run-if-empty", "--exit", "--open-tty", "--show-limits", "--verbose", "--help", "--version"},
+		"ionice":  {"--pid", "--pgid", "--uid", "--ignore", "--help", "--version"},
+		"taskset": {"--all-tasks", "--pid", "--cpu-list", "--help", "--version"},
+		"flock":   {"--shared", "--exclusive", "--unlock", "--nonblock", "--nb", "--close", "--no-fork", "--verbose", "--fcntl", "--help", "--version"},
+		"chrt":    {"--all-tasks", "--batch", "--deadline", "--fifo", "--idle", "--other", "--rr", "--ext", "--reset-on-fork", "--pid", "--max", "--verbose", "--help", "--version"},
+		"strace": {
+			"--absolute-timestamps", "--always-show-pid", "--daemonize", "--debug", "--decode-fds", "--failed-only",
+			"--follow-forks", "--help", "--instruction-pointer", "--kill-on-exit", "--no-abbrev", "--output-append-mode",
+			"--output-separately", "--quiet", "--relative-timestamps", "--seccomp-bpf", "--stack-trace", "--strings-in-hex",
+			"--successful-only", "--summary", "--summary-only", "--summary-wall-clock", "--syscall-number",
+			"--syscall-times", "--tips", "--version",
+		},
+	}
+	wrapperOperands = map[string]int{"timeout": 1, "taskset": 1, "chrt": 1, "flock": 1}
+	wrapperAttach   = map[string][]string{
+		"taskset": {"-p", "--pid"},
+		"chrt":    {"-p", "--pid"},
+		"ionice":  {"-p", "-P", "-u", "--pid", "--pgid", "--uid"},
 	}
 )
 
 // simpleCommand is the program a segment runs, as written, and its
-// arguments, past variable assignments, redirections, the function keyword
-// and its name, and wrappers such as sudo, env and timeout.
+// arguments, past variable assignments, redirections, the function and
+// coproc keywords and their names, and wrappers such as sudo, env and
+// timeout.
 func simpleCommand(words []string) (string, []string) {
 	var ws []string
 	for i := 0; i < len(words); i++ {
@@ -694,8 +745,15 @@ func simpleCommand(words []string) (string, []string) {
 		if len(ws) == 0 {
 			return "", nil
 		}
-		if ws[0] == "function" {
+		switch {
+		case ws[0] == "function":
 			ws = ws[min(2, len(ws)):]
+			continue
+		case ws[0] == "coproc" && len(ws) > 2 && slices.Contains(compoundWords, ws[2]):
+			ws = ws[2:]
+			continue
+		case ws[0] == "coproc":
+			ws = ws[1:]
 			continue
 		}
 		prog := ws[0]
@@ -707,33 +765,90 @@ func simpleCommand(words []string) (string, []string) {
 		if name == "runuser" && !runuserUser(ws[1:]) {
 			return prog, ws[1:]
 		}
-		ws = ws[1:]
-		values := wrapperValues[name]
-	opts:
-		for len(ws) > 0 {
-			flag := ws[0]
-			if !strings.HasPrefix(flag, "--") {
-				if f, _, attached := shortFlag(flag, values); !attached {
-					flag = f
-				}
-			}
-			switch {
-			case flag == "--":
-				ws = ws[1:]
-				break opts
-			case slices.Contains(values, flag) && len(ws) > 1:
-				ws = ws[2:]
-			case strings.HasPrefix(ws[0], "-") || assignWord.MatchString(ws[0]):
-				ws = ws[1:]
-			default:
-				break opts
-			}
+		if _, ok := flockCommand(ws[1:]); name == "flock" && ok {
+			return prog, ws[1:]
 		}
-		if name == "timeout" && len(ws) > 0 {
-			ws = ws[1:]
+		var attach bool
+		if ws, attach = wrapperArgs(name, ws[1:]); attach {
+			return "", nil
 		}
 	}
 	return "", nil
+}
+
+// compoundWords start a compound command, which a coproc given a name runs.
+var compoundWords = []string{"{", "if", "while", "until", "for", "select", "case", "[["}
+
+// wrapperArgs is args, those of wrapper name, past its options and
+// operands. attach is set when an option makes it act on running
+// processes, so that it runs no command.
+func wrapperArgs(name string, args []string) (rest []string, attach bool) {
+	values, longs, pids := wrapperValues[name], wrapperLongs[name], wrapperAttach[name]
+	ws := args
+opts:
+	for len(ws) > 0 {
+		flag := ws[0]
+		switch {
+		case strings.HasPrefix(flag, "--"):
+			flag = longOption(flag, values, longs, pids)
+			long, _, _ := strings.Cut(flag, "=")
+			attach = attach || slices.Contains(pids, long)
+		case strings.HasPrefix(flag, "-"):
+			if f, _, _ := shortFlag(flag, pids, values); slices.Contains(pids, f) {
+				attach = true
+			}
+			if f, _, attached := shortFlag(flag, values); !attached {
+				flag = f
+			}
+		}
+		switch {
+		case flag == "--":
+			ws = ws[1:]
+			break opts
+		case slices.Contains(values, flag) && len(ws) > 1:
+			ws = ws[2:]
+		case strings.HasPrefix(ws[0], "-") || assignWord.MatchString(ws[0]):
+			ws = ws[1:]
+		default:
+			break opts
+		}
+	}
+	return ws[min(wrapperOperands[name], len(ws)):], attach
+}
+
+// longOption is a, a long option, with its name in full when it is a unique
+// prefix of one of known, as getopt_long reads an abbreviation.
+func longOption(a string, known ...[]string) string {
+	name, val, hasVal := strings.Cut(a, "=")
+	match, ambiguous := "", false
+	for _, k := range known {
+		for _, o := range k {
+			switch {
+			case o == name:
+				return a
+			case len(name) > 2 && strings.HasPrefix(o, "--") && strings.HasPrefix(o, name) && o != match:
+				ambiguous = ambiguous || match != ""
+				match = o
+			}
+		}
+	}
+	switch {
+	case match == "" || ambiguous:
+		return a
+	case hasVal:
+		return match + "=" + val
+	}
+	return match
+}
+
+// flockCommand is the command line flock runs through sh -c when given -c
+// or --command after its lock file, which it reads only in that place.
+func flockCommand(args []string) (string, bool) {
+	ws, _ := wrapperArgs("flock", args)
+	if len(ws) > 1 && (ws[0] == "-c" || ws[0] == "--command") {
+		return ws[1], true
+	}
+	return "", false
 }
 
 // runuserUser reports whether runuser's args give -u or --user, which makes
@@ -744,11 +859,16 @@ func runuserUser(args []string) bool {
 		switch {
 		case a == "--":
 			return false
-		case a == "--user" || strings.HasPrefix(a, "--user="):
-			return true
+		case strings.HasPrefix(a, "--"):
+			long, _, hasVal := strings.Cut(longOption(a, suValues, suLongs, []string{"--user"}), "=")
+			if long == "--user" {
+				return true
+			}
+			if slices.Contains(suValues, long) && !hasVal {
+				i++
+			}
 		case slices.Contains(suValues, a):
 			i++
-		case strings.HasPrefix(a, "--"):
 		case len(a) > 1 && a[0] == '-':
 			for j := 1; j < len(a); j++ {
 				if a[j] == 'u' {
@@ -780,6 +900,8 @@ func inlineCommand(prog string, args []string) (string, bool) {
 		{[]string{"eval"}, func(a []string) (string, bool) { return strings.Join(a, " "), len(a) > 0 }},
 		{[]string{"su", "runuser"}, suCommand},
 		{[]string{"watch"}, watchCommand},
+		{[]string{"flock"}, flockCommand},
+		{[]string{"script"}, scriptCommand},
 		{[]string{"find"}, findCommand},
 		{[]string{"parallel"}, parallelCommand},
 		{shells, shellCommandLine},
@@ -822,29 +944,39 @@ func shellCommandLine(args []string) (string, bool) {
 
 var (
 	suValues       = []string{"-c", "-s", "-g", "-G", "-w", "--command", "--session-command", "--shell", "--group", "--supp-group", "--whitelist-environment"}
+	suLongs        = []string{"--login", "--preserve-environment", "--pty", "--fast", "--help", "--version"}
+	scriptValues   = []string{"-c", "-B", "-E", "-I", "-O", "-o", "-T", "-m", "--command", "--log-io", "--echo", "--log-in", "--log-out", "--output-limit", "--log-timing", "--logging-format"}
+	scriptLongs    = []string{"--append", "--return", "--flush", "--force", "--quiet", "--timing", "--help", "--version"}
 	watchValues    = []string{"-n", "-q", "--interval", "--equexit"}
+	watchLongs     = []string{"--beep", "--color", "--no-color", "--differences", "--errexit", "--chgexit", "--exec", "--precise", "--no-title", "--no-wrap", "--no-linewrap", "--help", "--version"}
 	parallelValues = []string{"-a", "-d", "-E", "-I", "-j", "-P", "-n", "-N", "-L", "-l", "-s", "-S", "-C", "--arg-file", "--delimiter", "--jobs", "--max-procs", "--max-args", "--max-lines", "--max-chars", "--sshlogin", "--sshloginfile", "--slf", "--colsep", "--joblog", "--results", "--res", "--tmpdir", "--timeout", "--delay", "--retries", "--env", "--workdir", "--wd", "--basefile", "--bf", "--transferfile", "--tf", "--return", "--tagstring", "--memfree", "--load", "--nice", "--halt", "--block", "--recstart", "--recend", "--shebang-wrap", "-J", "--profile", "--header", "--ssh", "--limit", "--rpl", "--termseq", "--filter", "--sshdelay", "--group-by", "--trim", "--arg-sep", "--arg-file-sep", "--ctagstring", "--block-size", "--sshlogin-file"}
 )
 
 // suCommand is the -c or --command string su, or runuser without -u, runs
 // through the target user's shell: the last one given, as su keeps.
 func suCommand(args []string) (string, bool) {
+	return optionCommand(args, suValues, suLongs, "-c", "--command", "--session-command")
+}
+
+// scriptCommand is the command line script runs with -c or --command.
+func scriptCommand(args []string) (string, bool) {
+	return optionCommand(args, scriptValues, scriptLongs, "-c", "--command")
+}
+
+// optionCommand is the value of the last of the options names in args,
+// whose options that take a value are values and those that do not longs.
+func optionCommand(args, values, longs []string, names ...string) (string, bool) {
 	line, found := "", false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if v, ok := strings.CutPrefix(a, "--command="); ok {
-			line, found = v, true
-			continue
+		var flag, val string
+		var attached bool
+		if strings.HasPrefix(a, "--") {
+			flag, val, attached = strings.Cut(longOption(a, values, longs), "=")
+		} else {
+			flag, val, attached = shortFlag(a, values)
 		}
-		if v, ok := strings.CutPrefix(a, "--session-command="); ok {
-			line, found = v, true
-			continue
-		}
-		flag, val, attached := a, "", false
-		if !strings.HasPrefix(a, "--") {
-			flag, val, attached = shortFlag(a, suValues)
-		}
-		if !slices.Contains(suValues, flag) {
+		if !slices.Contains(values, flag) {
 			continue
 		}
 		if !attached {
@@ -853,7 +985,7 @@ func suCommand(args []string) (string, bool) {
 			}
 			val = args[i]
 		}
-		if flag == "-c" || flag == "--command" || flag == "--session-command" {
+		if slices.Contains(names, flag) {
 			line, found = val, true
 		}
 	}
@@ -866,6 +998,9 @@ func watchCommand(args []string) (string, bool) {
 	direct := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if strings.HasPrefix(a, "--") {
+			a = longOption(a, watchValues, watchLongs)
+		}
 		switch {
 		case a == "--":
 			return joinCommand(args[i+1:], direct)
@@ -917,17 +1052,23 @@ func findCommand(args []string) (string, bool) {
 // with the arguments after its ::: separators appended, or those arguments
 // as commands when it is given none.
 func parallelCommand(args []string) (string, bool) {
-	sep := ":::"
+	_, cmd, inputs, _ := parallelArgs(args)
+	if len(cmd) == 0 {
+		return strings.Join(inputs, " ; "), len(inputs) > 0
+	}
+	return joinCommand(append(cmd, inputs...), false)
+}
+
+// parallelArgs splits GNU parallel's args into the options it gives that
+// take a value, each with that value, the command it runs and the
+// arguments after its ::: separators. stdin is set when it runs the lines
+// of its standard input as commands, as it does given no command, no :::
+// and no -a or --arg-file.
+func parallelArgs(args []string) (opts [][2]string, cmd, inputs []string, stdin bool) {
+	sep, argFile := ":::", false
 	i := 0
 	for ; i < len(args); i++ {
 		a := args[i]
-		if v, ok := strings.CutPrefix(a, "--arg-sep="); ok {
-			sep = v
-		}
-		flag, attached := a, false
-		if !strings.HasPrefix(a, "--") {
-			flag, _, attached = shortFlag(a, parallelValues)
-		}
 		if a == "--" {
 			i++
 			break
@@ -935,14 +1076,31 @@ func parallelCommand(args []string) (string, bool) {
 		if !strings.HasPrefix(a, "-") {
 			break
 		}
-		if slices.Contains(parallelValues, flag) && !attached {
-			if flag == "--arg-sep" && i+1 < len(args) {
-				sep = args[i+1]
+		var flag, val string
+		var attached bool
+		if strings.HasPrefix(a, "--") {
+			flag, val, attached = strings.Cut(a, "=")
+		} else {
+			flag, val, attached = shortFlag(a, parallelValues)
+		}
+		if !slices.Contains(parallelValues, flag) {
+			continue
+		}
+		if !attached {
+			if i+1 == len(args) {
+				break
 			}
 			i++
+			val = args[i]
+		}
+		opts = append(opts, [2]string{flag, val})
+		switch flag {
+		case "--arg-sep":
+			sep = val
+		case "-a", "--arg-file":
+			argFile = true
 		}
 	}
-	var cmd, inputs []string
 	for _, a := range args[min(i, len(args)):] {
 		switch {
 		case strings.HasPrefix(a, sep) || strings.HasPrefix(a, ":::"):
@@ -953,11 +1111,9 @@ func parallelCommand(args []string) (string, bool) {
 			inputs = append(inputs, a)
 		}
 	}
+	stdin = len(cmd) == 0 && inputs == nil && !argFile
 	inputs = slices.DeleteFunc(inputs, func(a string) bool { return a == "" })
-	if len(cmd) == 0 {
-		return strings.Join(inputs, " ; "), len(inputs) > 0
-	}
-	return joinCommand(append(cmd, inputs...), false)
+	return opts, cmd, inputs, stdin
 }
 
 // joinCommand is words as one command line: quoted when a program runs them
@@ -981,8 +1137,9 @@ func joinCommand(words []string, quote bool) (string, bool) {
 var devStdin = []string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 
 // readsStdin reports whether the command words run reads a script on
-// standard input: a shell given no script file, -s or /dev/stdin, source
-// /dev/stdin, or a shell's -c string or eval's words that run one without
+// standard input: a shell given no script file, -s or /dev/stdin, GNU
+// parallel given no command, which runs each line, source /dev/stdin, or a
+// shell's -c string or eval's words that run one without
 // redirecting its input. A command xargs runs reads none, since xargs gives
 // it no input.
 func readsStdin(words []string, depth int) bool {
@@ -992,6 +1149,11 @@ func readsStdin(words []string, depth int) bool {
 	}
 	if k := slices.Index(words, prog); k > 0 && slices.ContainsFunc(words[:k], func(w string) bool { return hasName(w, "xargs") }) {
 		return false
+	}
+	if hasName(prog, "parallel") {
+		if _, _, _, stdin := parallelArgs(args); stdin {
+			return true
+		}
 	}
 	if line, ok := inlineCommand(prog, args); ok {
 		if depth == maxHostScanNesting {
@@ -1056,11 +1218,13 @@ func stdinRedirects(words []string) [][2]string {
 // lines are segments of the command line already. unread is set when it
 // reads one from anything else, such as another program, a group, a
 // substitution, a parameter or a redirection of another command, which the
-// gate cannot see, when it is a coproc, or when it is a shell whose script
-// is a device or /proc file, such as /dev/fd/3.
+// gate cannot see, when it is a coproc that runs a compound command or
+// reads one, or when it is a shell whose script is a device or /proc file,
+// such as /dev/fd/3. A coproc of two words may be a name followed by a
+// subshell, which the tokenizer splits off.
 func stdinScripts(segs []segment, i int) (lines, files []string, unread bool) {
-	if segs[i].words[0] == "coproc" {
-		return nil, nil, true
+	if w := segs[i].words; w[0] == "coproc" {
+		return nil, nil, len(w) < 3 || slices.Contains(compoundWords, w[1]) || slices.Contains(compoundWords, w[2]) || readsStdin(w, 0)
 	}
 	if prog, args := simpleCommand(segs[i].words); hasName(prog, "source", ".") || hasName(prog, shells...) {
 		for _, a := range scriptArgs(prog, args) {
@@ -1296,21 +1460,33 @@ func printfText(format string, args []string) (string, bool) {
 // -F an ssh_config file, whose hosts are read too. With sshConfig, the tool
 // connects over ssh, which reads the default user and system config unless
 // -F is given. programFlags take a local program the tool runs in place of
-// ssh, which is read like a script. With one of listenFlags, a positional
-// address is one the tool binds, so an unspecified one is not this host's
-// loopback.
+// ssh, which is read like a script. listenFlags make the tool listen, with
+// its positional address the one it binds, so an unspecified one there
+// names no target. settingFlags take key=value, a proxy when the key names
+// one, as wget -e and git -c do. With urls, a positional argument or host
+// flag value is a URL that may lack its scheme, as curl and wget take, so
+// its host is read past any path and even when it is a plain number. A tool
+// with longs takes a unique prefix of a long option, as getopt_long and
+// optparse do; longs holds its long options the other lists leave out.
+// routeFlags take HOST:PORT:ADDRESS, as curl's --resolve and --connect-to
+// do, sending traffic for HOST to ADDRESS.
 type hostTool struct {
 	hostFlags    []string
 	valueFlags   []string
 	shellFlags   []string
 	programFlags []string
 	listenFlags  []string
+	settingFlags []string
+	urls         bool
+	globs        bool
 	positional   bool
 	firstOnly    bool
 	remotePaths  bool
 	bundled      bool
 	sshOptions   bool
 	sshConfig    bool
+	longs        []string
+	routeFlags   []string
 }
 
 var (
@@ -1333,6 +1509,85 @@ var (
 		"--remote-option", "--out-format", "--log-format", "--log-file", "--log-file-format", "--password-file",
 		"--early-input", "--bwlimit", "--stop-after", "--time-limit", "--stop-at", "--write-batch",
 		"--only-write-batch", "--read-batch", "--protocol", "--iconv", "--checksum-seed",
+	}}
+)
+
+var (
+	// pip's long options are pip 25's that share a prefix with --proxy.
+	pipHostTool = hostTool{hostFlags: []string{"--proxy"}, longs: []string{"--pre", "--prefer-binary", "--prefix", "--progress-bar"}}
+	// curl's and wget's options are curl 8.14's and GNU Wget 1.25's, wget's
+	// with the hidden and --no- forms its getopt_long table holds. curl
+	// takes no abbreviation.
+	curlTool = hostTool{positional: true, urls: true, globs: true, bundled: true, routeFlags: []string{"--connect-to", "--resolve"}, hostFlags: []string{
+		"-x", "--proxy", "--preproxy", "--proxy1.0", "--socks4", "--socks4a", "--socks5", "--socks5-hostname", "--url", "--doh-url", "--ipfs-gateway",
+	}, valueFlags: []string{
+		"-A", "-b", "-c", "-C", "-d", "-D", "-e", "-E", "-F", "-H", "-K", "-m", "-o", "-P", "-Q", "-r", "-t", "-T", "-u", "-U", "-w", "-X", "-y", "-Y", "-z",
+		"--abstract-unix-socket", "--alt-svc", "--aws-sigv4", "--cacert", "--capath", "--cert", "--cert-type", "--ciphers",
+		"--config", "--connect-timeout", "--continue-at", "--cookie", "--cookie-jar", "--create-file-mode",
+		"--crlfile", "--curves", "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode", "--delegation",
+		"--dns-interface", "--dns-ipv4-addr", "--dns-ipv6-addr", "--dns-servers", "--dump-header", "--ech", "--egd-file",
+		"--engine", "--etag-compare", "--etag-save", "--expect100-timeout", "--form", "--form-string", "--ftp-account",
+		"--ftp-alternative-to-user", "--ftp-method", "--ftp-port", "--ftp-ssl-ccc-mode", "--happy-eyeballs-timeout-ms",
+		"--haproxy-clientip", "--header", "--hostpubmd5", "--hostpubsha256", "--hsts", "--interface", "--ip-tos", "--json",
+		"--keepalive-cnt", "--keepalive-time", "--key", "--key-type", "--krb", "--libcurl", "--limit-rate", "--local-port",
+		"--login-options", "--mail-auth", "--mail-from", "--mail-rcpt", "--max-filesize", "--max-redirs", "--max-time",
+		"--netrc-file", "--noproxy", "--oauth2-bearer", "--output", "--output-dir", "--parallel-max", "--pass",
+		"--pinnedpubkey", "--proto", "--proto-default", "--proto-redir", "--proxy-cacert", "--proxy-capath", "--proxy-cert",
+		"--proxy-cert-type", "--proxy-ciphers", "--proxy-crlfile", "--proxy-header", "--proxy-key", "--proxy-key-type",
+		"--proxy-pass", "--proxy-pinnedpubkey", "--proxy-service-name", "--proxy-tls13-ciphers", "--proxy-tlsauthtype",
+		"--proxy-tlspassword", "--proxy-tlsuser", "--proxy-user", "--pubkey", "--quote", "--random-file", "--range", "--rate",
+		"--referer", "--request", "--request-target", "--retry", "--retry-delay", "--retry-max-time",
+		"--sasl-authzid", "--service-name", "--sigalgs", "--socks5-gssapi-service", "--speed-limit", "--speed-time",
+		"--ssl-sessions", "--stderr", "--telnet-option", "--tftp-blksize", "--time-cond", "--tls-max", "--tls13-ciphers",
+		"--tlsauthtype", "--tlspassword", "--tlsuser", "--trace", "--trace-ascii", "--trace-config", "--unix-socket",
+		"--upload-file", "--upload-flags", "--url-query", "--user", "--user-agent", "--variable", "--vlan-priority",
+		"--write-out",
+	}}
+	wgetTool = hostTool{positional: true, urls: true, bundled: true, settingFlags: []string{"-e", "--execute"}, valueFlags: []string{
+		"-a", "-A", "-B", "-D", "-i", "-I", "-l", "-n", "-o", "-O", "-P", "-Q", "-R", "-t", "-T", "-U", "-w", "-X", "-Y",
+		"--accept", "--accept-regex", "--append-output", "--base", "--bind-address", "--body-data", "--body-file",
+		"--ca-certificate", "--ca-directory", "--certificate", "--certificate-type", "--ciphers", "--compression",
+		"--config", "--connect-timeout", "--crl-file", "--cut-dirs", "--default-page", "--directory-prefix",
+		"--dns-timeout", "--domains", "--dot-style", "--egd-file", "--exclude-directories", "--exclude-domains",
+		"--follow-tags", "--ftp-password", "--ftp-user", "--header", "--hsts-file", "--http-passwd", "--http-password",
+		"--http-user", "--ignore-tags", "--include-directories", "--input-file", "--level", "--limit-rate",
+		"--load-cookies", "--local-encoding", "--max-redirect", "--method", "--no", "--output-document", "--output-file",
+		"--password", "--pinnedpubkey", "--post-data", "--post-file", "--prefer-family", "--private-key",
+		"--private-key-type", "--progress", "--proxy-passwd", "--proxy-password", "--proxy-user", "--proxy__compat",
+		"--quota", "--random-file", "--read-timeout", "--referer", "--regex-type", "--reject", "--reject-regex",
+		"--rejected-log", "--remote-encoding", "--retry-on-http-error", "--save-cookies", "--secure-protocol",
+		"--start-pos", "--timeout", "--tries", "--use-askpass", "--user", "--user-agent", "--wait", "--waitretry",
+		"--warc-dedup", "--warc-file", "--warc-header", "--warc-max-size", "--warc-tempdir",
+	}, longs: []string{
+		"--adjust-extension", "--ask-password", "--auth-no-challenge", "--background", "--backup-converted", "--backups",
+		"--cache", "--check-certificate", "--clobber", "--content-disposition", "--content-on-error", "--continue",
+		"--convert-file-only", "--convert-links", "--cookies", "--debug", "--delete-after", "--directories", "--dns-cache",
+		"--dont-remove-listing", "--follow-ftp", "--force-directories", "--force-html", "--ftps-clear-data-connection",
+		"--ftps-fallback-to-ftp", "--ftps-implicit", "--ftps-resume-ssl", "--glob", "--help", "--host-directories",
+		"--hsts", "--html-extension", "--htmlify", "--http-keep-alive", "--https-only", "--if-modified-since",
+		"--ignore-case", "--ignore-length", "--inet4-only", "--inet6-only", "--iri", "--keep-badhash",
+		"--keep-session-cookies", "--mirror", "--netrc", "--no-adjust-extension", "--no-ask-password",
+		"--no-auth-no-challenge", "--no-background", "--no-backup-converted", "--no-backups", "--no-cache",
+		"--no-check-certificate", "--no-clobber", "--no-config", "--no-content-disposition", "--no-content-on-error",
+		"--no-continue", "--no-convert-file-only", "--no-convert-links", "--no-cookies", "--no-debug", "--no-delete-after",
+		"--no-directories", "--no-dns-cache", "--no-follow-ftp", "--no-force-directories", "--no-force-html",
+		"--no-ftps-clear-data-connection", "--no-ftps-fallback-to-ftp", "--no-ftps-implicit", "--no-ftps-resume-ssl",
+		"--no-glob", "--no-host-directories", "--no-hsts", "--no-html-extension", "--no-htmlify", "--no-http-keep-alive",
+		"--no-https-only", "--no-if-modified-since", "--no-ignore-case", "--no-ignore-length", "--no-inet4-only",
+		"--no-inet6-only", "--no-iri", "--no-keep-badhash", "--no-keep-session-cookies", "--no-mirror", "--no-netrc",
+		"--no-no-clobber", "--no-no-config", "--no-no-parent", "--no-page-requisites", "--no-parent", "--no-passive-ftp",
+		"--no-preserve-permissions", "--no-protocol-directories", "--no-proxy", "--no-quiet", "--no-random-wait",
+		"--no-recursive", "--no-relative", "--no-remove-listing", "--no-report-speed", "--no-restrict-file-names",
+		"--no-retr-symlinks", "--no-retry-connrefused", "--no-retry-on-host-error", "--no-save-headers",
+		"--no-server-response", "--no-show-progress", "--no-span-hosts", "--no-spider", "--no-strict-comments",
+		"--no-timestamping", "--no-trust-server-names", "--no-unlink", "--no-use-server-timestamps", "--no-verbose",
+		"--no-warc-cdx", "--no-warc-compression", "--no-warc-digests", "--no-warc-keep-log", "--no-xattr",
+		"--page-requisites", "--parent", "--passive-ftp", "--preserve-permissions", "--protocol-directories", "--proxy",
+		"--quiet", "--random-wait", "--recursive", "--relative", "--remove-listing", "--report-speed",
+		"--restrict-file-names", "--retr-symlinks", "--retry-connrefused", "--retry-on-host-error", "--save-headers",
+		"--server-response", "--show-progress", "--span-hosts", "--spider", "--strict-comments", "--timestamping",
+		"--trust-server-names", "--unlink", "--use-server-timestamps", "--verbose", "--version", "--warc-cdx",
+		"--warc-compression", "--warc-digests", "--warc-keep-log", "--xattr",
 	}}
 )
 
@@ -1362,8 +1617,14 @@ var hostTools = map[string]hostTool{
 	"tracepath":  traceTool,
 	"mtr":        mtrTool,
 	"whois":      {positional: true, bundled: true, hostFlags: []string{"-h"}, valueFlags: []string{"-p", "-s", "-T", "-i", "-g"}},
-	"nuclei":     {hostFlags: []string{"-u", "-target", "--target"}},
-	"ffuf":       {hostFlags: []string{"-u"}},
+	"nuclei":     {hostFlags: []string{"-u", "-target", "--target", "-p", "-proxy", "--proxy"}},
+	"ffuf":       {hostFlags: []string{"-u", "-x", "-replay-proxy"}},
+	"curl":       curlTool,
+	"wget":       wgetTool,
+	"git":        {bundled: true, settingFlags: []string{"-c", "--config"}},
+	"pip":        pipHostTool,
+	"pip3":       pipHostTool,
+	"sqlmap":     {hostFlags: []string{"--proxy"}},
 }
 
 // labTLDs are names outside the public suffix list that labs and internal
@@ -1402,7 +1663,8 @@ var rshEnv = []string{"RSYNC_RSH=", "RSYNC_CONNECT_PROG="}
 // A relative path is below ws.Cwd. limited is set when it leaves out config
 // or a command line past one of its bounds. system is set while it reads
 // the system config, defaults once it has read the default configs, and
-// canonicalize, domains and dests collect what canonicalHosts needs.
+// canonicalize, domains and dests collect what canonicalHosts needs. proxies
+// are how the command gave the workspace's own proxies as proxies.
 type hostScan struct {
 	ws           Workspace
 	add          func(string)
@@ -1418,6 +1680,7 @@ type hostScan struct {
 	canonicalize bool
 	domains      []string
 	dests        []string
+	proxies      map[proxyUse]bool
 }
 
 // command calls add for the hosts the network tools in cmd name and the
@@ -1449,8 +1712,15 @@ func (s *hostScan) command(cmd string) {
 			}
 			for _, dev := range []string{"/dev/tcp/", "/dev/udp/"} {
 				if _, v, ok := strings.Cut(w, dev); ok {
-					h, _, _ := strings.Cut(v, "/")
-					hostWord(h, s.add)
+					h, port, _ := strings.Cut(v, "/")
+					if port, _, _ = strings.Cut(port, "/"); !s.ws.ownProxy(h, port) {
+						hostWord(h, s.add)
+					}
+				}
+			}
+			if name, v, ok := strings.Cut(w, "="); ok && proxyVar(name) {
+				for _, h := range strings.Split(v, ",") {
+					s.host(h, &proxyUse{prefix: name + "="})
 				}
 			}
 		}
@@ -1467,6 +1737,12 @@ func (s *hostScan) command(cmd string) {
 				if tool, ok := hostTools[name]; ok {
 					s.toolArgs(tool, args)
 				}
+			}
+			if hasName(prog, "parallel") {
+				s.parallelLogins(args)
+			}
+			if hasName(prog, "git") {
+				s.gitArgs(args)
 			}
 			words = wrapped(prog, args)
 		}
@@ -1494,14 +1770,20 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.HasPrefix(a, "-") {
+			word := a
+			if tool.longs != nil && strings.HasPrefix(a, "--") {
+				a = longOption(a, tool.longs, tool.hostFlags, tool.valueFlags, tool.settingFlags)
+			}
 			flag, val, hasVal := strings.Cut(a, "=")
 			if tool.bundled && !strings.HasPrefix(a, "--") {
-				flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags)
+				flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags, tool.settingFlags)
 			}
 			ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
 			host := slices.Contains(tool.hostFlags, flag)
 			shell := slices.Contains(tool.shellFlags, flag)
-			if !ssh && !host && !shell && !slices.Contains(tool.valueFlags, flag) {
+			setting := slices.Contains(tool.settingFlags, flag)
+			route := slices.Contains(tool.routeFlags, flag)
+			if !ssh && !host && !shell && !setting && !route && !slices.Contains(tool.valueFlags, flag) {
 				continue
 			}
 			if ssh && flag == "-F" {
@@ -1523,12 +1805,22 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 				for _, h := range strings.Split(val, ",") {
 					s.dest(h)
 				}
+			case host && tool.globs && flag == "--url":
+				s.curlURL(val)
 			case host:
+				use := &proxyUse{prefix: word, sep: true}
+				if hasVal {
+					use = &proxyUse{prefix: word[:len(word)-len(val)]}
+				}
 				for _, h := range strings.Split(val, ",") {
-					hostWord(h, s.add)
+					s.host(h, use)
 				}
 			case shell:
 				s.command(val)
+			case setting:
+				s.proxySetting(val)
+			case route:
+				s.route(val)
 			}
 			continue
 		}
@@ -1542,11 +1834,16 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 				continue
 			}
 		}
-		if tool.sshConfig {
+		switch a = strings.TrimPrefix(a, "@"); {
+		case tool.sshConfig:
 			connects = true
-			s.dest(strings.TrimPrefix(a, "@"))
-		} else {
-			hostWord(strings.TrimPrefix(a, "@"), add)
+			s.dest(a)
+		case tool.globs:
+			s.curlURL(a)
+		case tool.urls:
+			s.host(a, nil)
+		default:
+			hostWord(a, add)
 		}
 		if tool.firstOnly {
 			break
@@ -1555,6 +1852,91 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 	if defaults && connects {
 		s.defaultConfigs()
 	}
+}
+
+// proxyVar reports whether name, in any case, is ALL_PROXY or a
+// <scheme>_PROXY variable, such as HTTPS_PROXY or FTP_PROXY, whose value is
+// the proxy curl and wget use for that scheme.
+func proxyVar(name string) bool {
+	scheme, ok := strings.CutSuffix(strings.ToUpper(name), "_PROXY")
+	if !ok || scheme == "" || scheme == "NO" || scheme == "USE" {
+		return false
+	}
+	return !strings.ContainsFunc(scheme, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '+' && r != '-' && r != '.'
+	})
+}
+
+// host calls add for the host of w, a URL or a host:port that may lack its
+// scheme, as curl reads it. Given use, w is the value of a proxy option or
+// variable, and when it is one of the workspace's own proxies with its port
+// use is noted in proxies instead, for findTargets. An own proxy in a URL
+// is skipped, as extractTargets skips it.
+func (s *hostScan) host(w string, use *proxyUse) {
+	if strings.Contains(w, "://") {
+		if h, port, ok := urlHostPort(w); ok && !s.ws.ownProxy(h, port) {
+			s.add(h)
+		}
+		return
+	}
+	w = authority(w)
+	if d, err := url.PathUnescape(w); err == nil {
+		w = authority(d)
+	}
+	if h, port, err := net.SplitHostPort(w[strings.LastIndexByte(w, '@')+1:]); err == nil && use != nil && s.ws.ownProxy(h, port) {
+		if s.proxies == nil {
+			s.proxies = map[proxyUse]bool{}
+		}
+		s.proxies[*use] = true
+		return
+	}
+	hostWord(w, s.add)
+}
+
+// route calls add for where a curl --resolve or --connect-to value sends
+// traffic: the addresses past its first two fields, or the host, an empty
+// one meaning the URL's own.
+func (s *hostScan) route(v string) {
+	v = strings.TrimLeft(v, "+-")
+	for range 2 {
+		if strings.HasPrefix(v, "[") {
+			_, v, _ = strings.Cut(v, "]")
+		}
+		var ok bool
+		if _, v, ok = strings.Cut(v, ":"); !ok {
+			return
+		}
+	}
+	for _, h := range strings.Split(v, ",") {
+		if h != "" && h[0] != ':' {
+			s.host(h, nil)
+		}
+	}
+}
+
+// proxySetting calls add for the proxy host a wget -e command or a git -c
+// setting, key=value, gives, when its key names one: http_proxy,
+// https_proxy or ftp_proxy as wget reads them, ignoring case, _ and -, or a
+// git key ending in .proxy, such as http.proxy.
+func (s *hostScan) proxySetting(kv string) {
+	k, v, ok := strings.Cut(kv, "=")
+	if !ok {
+		return
+	}
+	k = strings.ToLower(strings.TrimSpace(k))
+	if slices.Contains([]string{"httpproxy", "httpsproxy", "ftpproxy"}, strings.NewReplacer("_", "", "-", "").Replace(k)) || strings.HasSuffix(k, ".proxy") {
+		s.host(strings.TrimSpace(v), &proxyUse{prefix: kv[:len(kv)-len(strings.TrimLeft(v, " \t"))]})
+	}
+}
+
+// authority is w up to a path, query or fragment, as a URL given without a
+// scheme ends its authority, so in evil.com#@127.0.0.1 the host is
+// evil.com, as curl reads it.
+func authority(w string) string {
+	if i := strings.IndexAny(w, "/?#"); i >= 0 {
+		return w[:i]
+	}
+	return w
 }
 
 // dest calls add for an ssh destination or HostName, which ssh
@@ -1657,22 +2039,274 @@ func (s *hostScan) canonicalHosts() {
 	}
 }
 
-// cmdConfig reads the ssh config file a command names, as the shell expands
-// its path: a relative path or a leading ~+/ is below Cwd, a leading ~/ is
-// below the command's HOME, the directory it starts in, so both Cwd and
-// Root are read, and ~user/ is below that account's home.
+// cmdConfig reads the ssh config file a command names.
 func (s *hostScan) cmdConfig(p string) {
+	for _, path := range s.cmdPaths(p) {
+		s.config(path, 0)
+	}
+}
+
+// cmdPaths are the files a path a command names may be, as the shell
+// expands it: a relative path or a leading ~+/ is below Cwd, a leading ~/
+// is below the command's HOME, the directory it starts in, so both Cwd and
+// Root, and ~user/ is below that account's home.
+func (s *hostScan) cmdPaths(p string) []string {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		s.config(s.ws.path(rest), 0)
+		paths := []string{s.ws.path(rest)}
 		if s.ws.Root != "" {
-			s.config(filepath.Join(s.ws.Root, rest), 0)
+			paths = append(paths, filepath.Join(s.ws.Root, rest))
 		}
-		return
+		return paths
 	}
 	if rest, ok := strings.CutPrefix(p, "~+/"); ok {
 		p = rest
 	}
-	s.config(s.ws.path(userHome(p)), 0)
+	return []string{s.ws.path(userHome(p))}
+}
+
+// gitGlobalValues are git's options before its subcommand that take the
+// next word as their value; any other option there is read as taking none.
+var gitGlobalValues = []string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source", "--config-env", "--super-prefix"}
+
+// gitValues are the options of the git subcommands that name a repository
+// that take the next word as their value.
+var gitValues = map[string][]string{
+	"clone": {"-b", "-c", "-j", "-o", "-u", "--branch", "--bundle-uri", "--config", "--depth", "--filter", "--jobs", "--origin",
+		"--ref-format", "--reference", "--reference-if-able", "--revision", "--separate-git-dir", "--server-option",
+		"--shallow-exclude", "--shallow-since", "--template", "--upload-pack"},
+	"fetch": {"-j", "-o", "--deepen", "--depth", "--filter", "--jobs", "--negotiation-tip", "--refmap", "--server-option",
+		"--shallow-exclude", "--shallow-since", "--upload-pack"},
+	"pull": {"-j", "-o", "-s", "-X", "--deepen", "--depth", "--filter", "--jobs", "--negotiation-tip", "--refmap",
+		"--server-option", "--shallow-exclude", "--shallow-since", "--strategy", "--strategy-option", "--upload-pack"},
+	"push":      {"-o", "--exec", "--push-option", "--receive-pack", "--repo"},
+	"ls-remote": {"-o", "--server-option", "--sort", "--upload-pack"},
+	"archive":   {"-o", "--add-file", "--add-virtual-file", "--exec", "--format", "--output", "--prefix", "--remote"},
+	"remote":    {"-m", "-t"},
+	"submodule": {"-b", "--branch", "--depth", "--name", "--reference"},
+}
+
+// gitArgs calls add for the host of the repository a git command names as
+// an scp-style [user@]host:path, which git reaches over ssh, and reads the
+// default ssh config then: the first operand of clone, fetch, pull, push
+// and ls-remote, the URL of remote add and set-url and of submodule add,
+// and the value of push --repo and archive --remote. The operands after a
+// repository are refspecs or paths, not hosts. A URL with a scheme is left
+// to the text scan.
+func (s *hostScan) gitArgs(args []string) {
+	i := 0
+	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		if slices.Contains(gitGlobalValues, args[i]) {
+			i++
+		}
+	}
+	if i >= len(args) {
+		return
+	}
+	verb := args[i]
+	values, ok := gitValues[verb]
+	if !ok {
+		return
+	}
+	var ops []string
+	for j := i + 1; j < len(args); j++ {
+		a := args[j]
+		if a == "--" {
+			ops = append(ops, args[j+1:]...)
+			break
+		}
+		if len(a) < 2 || a[0] != '-' {
+			ops = append(ops, a)
+			continue
+		}
+		name, val, hasVal := strings.Cut(a, "=")
+		if a[1] != '-' {
+			// Short options bundle, as in -fu or -bmain.
+			name, val, hasVal = a, "", false
+			for k := 1; k < len(a); k++ {
+				if slices.Contains(values, "-"+a[k:k+1]) {
+					name, val, hasVal = "-"+a[k:k+1], a[k+1:], k+1 < len(a)
+					break
+				}
+			}
+		}
+		if !hasVal && slices.Contains(values, name) && j+1 < len(args) {
+			j++
+			val, hasVal = args[j], true
+		}
+		if hasVal && len(name) > 4 && (verb == "push" && strings.HasPrefix("--repo", name) || verb == "archive" && strings.HasPrefix("--remote", name)) {
+			s.gitRemote(val)
+		}
+	}
+	switch {
+	case len(ops) == 0:
+	case verb == "remote" && (ops[0] == "add" || ops[0] == "set-url") && len(ops) > 2:
+		s.gitRemote(ops[2])
+	case verb == "submodule" && ops[0] == "add" && len(ops) > 1:
+		s.gitRemote(ops[1])
+	case verb != "remote" && verb != "submodule" && verb != "archive":
+		s.gitRemote(ops[0])
+	}
+}
+
+// gitRemote calls add for the host of r when it is an scp-style remote,
+// and reads the default ssh config.
+func (s *hostScan) gitRemote(r string) {
+	if strings.Contains(r, "://") {
+		return
+	}
+	if h, ok := remoteHost(r); ok {
+		s.dest(h)
+		s.defaultConfigs()
+	}
+}
+
+// maxCurlURLs bounds how many URLs the gate reads from one curl URL's {}
+// sets.
+const maxCurlURLs = 256
+
+// curlURL calls add for the hosts of a curl URL, with its {a,b} sets
+// expanded as curl's globbing does, even under -g, which leaves them as an
+// unresolvable host. It sets limited when the URL expands past
+// maxCurlURLs or a host holds a [] range, which the gate does not expand.
+func (s *hostScan) curlURL(u string) {
+	urls, ok := curlGlob(u)
+	if !ok {
+		s.limited = true
+		return
+	}
+	for _, u := range urls {
+		auth := u
+		if _, rest, found := strings.Cut(u, "://"); found {
+			auth = rest
+		}
+		if i := strings.IndexAny(auth, "/?#"); i >= 0 {
+			auth = auth[:i]
+		}
+		auth = auth[strings.LastIndexByte(auth, '@')+1:]
+		if i := strings.IndexByte(auth, '['); i >= 0 {
+			v6, _, _ := strings.Cut(auth[1:], "]")
+			if _, err := netip.ParseAddr(v6); i > 0 || err != nil {
+				s.limited = true
+				return
+			}
+		}
+		s.host(u, nil)
+	}
+}
+
+// curlGlob expands the {a,b} sets in u, with \ escaping a brace or comma,
+// into at most maxCurlURLs URLs of at most maxBraceText bytes in all; ok is
+// false past that.
+func curlGlob(u string) (urls []string, ok bool) {
+	parts := [][]string{}
+	n := 1
+	var b strings.Builder
+	for i := 0; i < len(u); i++ {
+		switch {
+		case u[i] == '\\' && i+1 < len(u) && strings.IndexByte("{},[]", u[i+1]) >= 0:
+			i++
+			b.WriteByte(u[i])
+		case u[i] == '{':
+			end := strings.IndexByte(u[i:], '}')
+			if end < 0 {
+				b.WriteString(u[i:])
+				i = len(u)
+				break
+			}
+			alts := strings.Split(u[i+1:i+end], ",")
+			if n *= len(alts); n > maxCurlURLs || n*len(u) > maxBraceText {
+				return nil, false
+			}
+			parts = append(parts, []string{b.String()}, alts)
+			b.Reset()
+			i += end
+		default:
+			b.WriteByte(u[i])
+		}
+	}
+	parts = append(parts, []string{b.String()})
+	urls = []string{""}
+	for _, p := range parts {
+		next := make([]string, 0, len(urls)*len(p))
+		for _, u := range urls {
+			for _, alt := range p {
+				next = append(next, u+alt)
+			}
+		}
+		urls = next
+	}
+	return urls, true
+}
+
+// parallelLogins calls add for the hosts GNU parallel's -S or --sshlogin
+// values and --slf or --sshloginfile files name, and reads the command
+// line its --ssh option gives.
+func (s *hostScan) parallelLogins(args []string) {
+	opts, _, _, _ := parallelArgs(args)
+	for _, o := range opts {
+		switch o[0] {
+		case "-S", "--sshlogin":
+			for _, l := range strings.Split(o[1], ",") {
+				s.sshLogin(l)
+			}
+		case "--slf", "--sshloginfile", "--sshlogin-file":
+			s.loginFile(o[1])
+		case "--ssh":
+			s.command(o[1])
+		}
+	}
+}
+
+// sshLogin calls add for the host of a GNU parallel sshlogin,
+// [@hostgroups/][ncpus/]sshlogin, which parallel reaches over ssh: : is the
+// local machine, .. the logins in ~/.parallel/sshloginfile, and one with a
+// blank the ssh command line to run, such as ssh -p 2222 host.
+func (s *hostScan) sshLogin(l string) {
+	l = strings.TrimSpace(l)
+	if strings.HasPrefix(l, "@") {
+		_, l, _ = strings.Cut(l, "/")
+	}
+	if n, rest, ok := strings.Cut(l, "/"); ok && n != "" && strings.Trim(n, "0123456789") == "" {
+		l = rest
+	}
+	switch {
+	case l == "" || l == ":":
+	case l == "..":
+		s.loginFile("~/.parallel/sshloginfile")
+	case strings.ContainsAny(l, " \t"):
+		s.command(l)
+	default:
+		s.dest(l)
+		s.defaultConfigs()
+	}
+}
+
+// loginFile reads a GNU parallel sshloginfile, one sshlogin a line, which
+// counts against the ssh config files the scan reads.
+func (s *hostScan) loginFile(p string) {
+	for _, path := range s.cmdPaths(p) {
+		if s.seen[path] || !exists(path, s.ws) {
+			continue
+		}
+		if s.files >= maxSSHConfigFiles {
+			s.limited = true
+			return
+		}
+		if s.seen == nil {
+			s.seen = map[string]bool{}
+		}
+		s.seen[path] = true
+		s.files++
+		data, ok := s.read(path)
+		if !ok {
+			continue
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
+				s.sshLogin(line)
+			}
+		}
+	}
 }
 
 // userHome expands a leading ~user/ to that account's home directory, as
@@ -1832,7 +2466,7 @@ func (s *hostScan) config(path string, depth int) {
 		if line == "" || line[0] == '#' {
 			continue
 		}
-		extractTargets(line, s.add)
+		extractTargets(line, s.ws, s.add, nil)
 		s.sshOption(line, depth)
 	}
 }
@@ -1880,6 +2514,7 @@ func hostWord(w string, add func(string)) {
 	if strings.Contains(w, "://") {
 		return
 	}
+	w = authority(w)
 	if i := strings.LastIndexByte(w, '@'); i >= 0 {
 		w = w[i+1:]
 	}
@@ -1907,6 +2542,10 @@ func hostWord(w string, add func(string)) {
 		return
 	}
 	h := strings.ToLower(strings.TrimSuffix(w, "."))
+	if h == "localhost" {
+		add(h)
+		return
+	}
 	if !hostName.MatchString(h) {
 		return
 	}

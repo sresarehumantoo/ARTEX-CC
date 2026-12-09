@@ -34,6 +34,9 @@ type ExecConfig struct {
 	// Gate, when set, must also allow a command, after the check of the
 	// hosts its text names.
 	Gate CommandGate
+	// Proxies are the addresses the recording proxy and the SOCKS5
+	// listener listen on, which the scope gate does not count as targets.
+	Proxies []string
 }
 
 // CommandGate returns why command may not run in taskID's engagement, or

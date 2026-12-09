@@ -664,7 +664,6 @@ func cmdServe(args []string) {
 		}
 	}
 	execCfg.NoNewPrivs = execCfg.Drop && execEgressOn()
-	execCfg.Gate = api.CaptureGate(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
 		return r.Score, r.Level, r.Reasons
@@ -763,6 +762,10 @@ func cmdServe(args []string) {
 			enrich.DialControl = refusals.Control
 			slog.Info("SOCKS5 listener started", "addr", addr)
 		}
+		execCfg.Proxies = []string{t.Addr()}
+		if a := t.SOCKS5Addr(); a != "" {
+			execCfg.Proxies = append(execCfg.Proxies, a)
+		}
 		absData, err := filepath.Abs(*dataDir)
 		if err == nil {
 			execCfg.Env, err = tools.ProxyEnv(absData, t.InternalProxyAddr(traffic.TagExec), t.CACertPath())
@@ -774,6 +777,7 @@ func cmdServe(args []string) {
 		go runProxy(t.Start, &proxyFailed, cancel)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
+	execCfg.Gate = api.CaptureGate(execCfg)
 	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, execCfg, riskScorer)
 	if t != nil {
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
@@ -874,7 +878,7 @@ func cmdServe(args []string) {
 			if !agentProxy {
 				slog.Info("chat agents' own traffic bypasses the recording proxy (ARTEX_AGENT_PROXY); their Bash commands still use it")
 			}
-			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy})
+			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy, Listeners: execCfg.Proxies})
 		}
 		accounts := api.NewClaudeAccounts(*dataDir, credentialKey)
 		loginOpt, stop, err := claudeLoginOption(*dataDir, *claudeBin, accounts, os.Getenv)

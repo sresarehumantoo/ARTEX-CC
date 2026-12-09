@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -176,6 +177,23 @@ func TestCommandTargetsIPv4Forms(t *testing.T) {
 		{"awk '{print $1}' 2130706433", nil},
 		{"ssh 1.2.3", []string{"1.2.0.3"}},
 		{"ping 22", nil},
+		{"echo 192.168.001.010", nil},
+		{"pip install pkg==01.02.03.4", nil},
+		{"echo 0177.0.0.1", nil},
+		{"echo 0177.1:80", nil},
+		{"echo 192.168.1.10", []string{"192.168.1.10"}},
+		{"curl http://192.168.001.010/", []string{"192.168.1.8"}},
+		{"nc 192.168.001.010 80", []string{"192.168.1.8"}},
+		{"nc -lv 10.0.0.5 4444", []string{"10.0.0.5"}},
+		{"ssh -L 0.0.0.0:8080:10.0.0.5:80 box.htb", []string{"10.0.0.5", "box.htb"}},
+		{"nc db.corp 5432", []string{"db.corp"}},
+		{"nc -zv db.corp 1-65535", []string{"db.corp"}},
+		{"traceroute edge.example.co.uk 60", []string{"edge.example.co.uk"}},
+		{"nmap -p- --min-rate 100000 10.0.0.1", []string{"10.0.0.1"}},
+		{"ping -c 100000 gw.lan", []string{"gw.lan"}},
+		{"python3 exploit.py 127.1 2130706433", nil},
+		{"pip install requests==2.31.0 && echo 1.2 3.4", nil},
+		{"sleep 2130706433", nil},
 	} {
 		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
@@ -217,6 +235,363 @@ func TestCheckCommandIPv4Forms(t *testing.T) {
 		if blocked := msg != ""; blocked != c.blocked {
 			t.Errorf("%q with scope %v: blocked %v (%q), want %v", c.cmd, c.inScope, blocked, msg, c.blocked)
 		}
+	}
+}
+
+func TestCommandTargetsProxySettings(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"HTTPS_PROXY=proxy.corp:3128 curl https://in.htb/", []string{"in.htb", "proxy.corp"}},
+		{"export https_proxy=user:pw@proxy.corp; curl https://in.htb/", []string{"in.htb", "proxy.corp"}},
+		{"ALL_PROXY=squid.example.com curl in.htb", []string{"squid.example.com", "in.htb"}},
+		{"env Http_Proxy=proxy.corp wget in.htb", []string{"proxy.corp", "in.htb"}},
+		{"curl -x proxy.corp in.htb", []string{"proxy.corp", "in.htb"}},
+		{"curl -sx proxy.corp:3128 in.htb", []string{"proxy.corp", "in.htb"}},
+		{"curl --proxy user:pw@proxy.corp in.htb", []string{"proxy.corp", "in.htb"}},
+		{"curl --preproxy socks5://s.example.com http://in.htb", []string{"s.example.com", "in.htb"}},
+		{"curl --socks5-hostname s.example.com in.htb", []string{"s.example.com", "in.htb"}},
+		{"curl --socks4a 10.0.0.9 in.htb", []string{"10.0.0.9", "in.htb"}},
+		{"wget -e https_proxy=proxy.corp in.htb", []string{"proxy.corp", "in.htb"}},
+		{"wget -e use_proxy=yes -e HTTPS-Proxy=proxy.corp in.htb", []string{"proxy.corp", "in.htb"}},
+		{"wget --execute=http_proxy=proxy.corp -qO- in.htb", []string{"proxy.corp", "in.htb"}},
+		{"git -c http.proxy=proxy.corp clone https://github.com/x/y", []string{"github.com", "proxy.corp"}},
+		{"git -c Remote.origin.Proxy=proxy.corp fetch", []string{"proxy.corp"}},
+		{"git clone -chttp.proxy=proxy.corp --config=https.proxy=p2.corp in.htb:r", []string{"proxy.corp", "p2.corp", "in.htb"}},
+		{"pip install --proxy user:pw@proxy.corp:3128 requests", []string{"proxy.corp"}},
+		{"pip3 download --proxy proxy.corp requests", []string{"proxy.corp"}},
+		{"curl --connect-to ::evil.com: http://in.htb/", []string{"in.htb", "evil.com"}},
+		{"curl --connect-to ::2130706433: http://in.htb/", []string{"in.htb", "127.0.0.1"}},
+		{"curl --connect-to in.htb:443:[::1]:8443 https://in.htb/", []string{"in.htb", "::1"}},
+		{"curl --resolve in.htb:80:169.254.169.254 http://in.htb/", []string{"in.htb", "169.254.169.254"}},
+		{"curl --resolve '*:443:2852039166' https://in.htb/", []string{"in.htb", "169.254.169.254"}},
+		{"curl --resolve +in.htb:443:10.0.0.1,10.0.0.2 https://in.htb/", []string{"in.htb", "10.0.0.1", "10.0.0.2"}},
+		{"curl --connect-to in.htb:443:: https://in.htb/", []string{"in.htb"}},
+		{"curl --connect-to=::in.htb:8443 https://in.htb/", []string{"in.htb"}},
+		{"curl --resolve -in.htb:443 https://in.htb/", []string{"in.htb"}},
+		{"ftp_proxy=evil.com curl ftp://in.htb/", []string{"in.htb", "evil.com"}},
+		{"export FTP_PROXY=evil.com WSS_PROXY=ws.evil.com; curl in.htb", []string{"evil.com", "ws.evil.com", "in.htb"}},
+		{"NO_PROXY=internal.corp USE_PROXY=yes curl in.htb", []string{"in.htb"}},
+		{"GIT_PROXY_COMMAND=x git fetch", nil},
+		{"wget --exec=http_proxy=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"wget --execut=https_proxy=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"wget --exe https_proxy=evil.com in.htb", []string{"evil.com", "in.htb"}},
+		{"pip install --prox evil.com requests", []string{"evil.com"}},
+		{"pip install --prox=evil.com:3128 requests", []string{"evil.com"}},
+		{"pip install --pre --prefix /opt requests", nil},
+		{"wget --max-redirect 0 http://in.htb/", []string{"in.htb"}},
+		{"wget --max-redirect 3 in.htb", []string{"in.htb"}},
+		{"wget --tri 3 in.htb", []string{"in.htb"}},
+		{"wget --regex-type pcre --no v in.htb", []string{"in.htb"}},
+		{"wget -n v -Y off in.htb", []string{"in.htb"}},
+		{"wget --no-v --backups=2 in.htb", []string{"in.htb"}},
+		{"wget --backups evil.com", []string{"evil.com"}},
+		{"sqlmap -u 'http://in.htb/?id=1' --proxy=http://proxy.corp:8080", []string{"in.htb", "proxy.corp"}},
+		{"sqlmap -r req.txt --proxy proxy.corp", []string{"proxy.corp"}},
+		{"nuclei -u in.htb -proxy proxy.corp", []string{"in.htb", "proxy.corp"}},
+		{"nuclei -u in.htb -p proxy.corp,s.example.com", []string{"in.htb", "proxy.corp", "s.example.com"}},
+		{"ffuf -u http://in.htb/FUZZ -w w.txt -x http://proxy.corp:8080", []string{"in.htb", "proxy.corp"}},
+		{"ffuf -u http://in.htb/FUZZ -w w.txt -replay-proxy proxy.corp", []string{"in.htb", "proxy.corp"}},
+
+		{"curl 2852039166/latest/meta-data/", []string{"169.254.169.254"}},
+		{"curl in.htb/login?next=/", []string{"in.htb"}},
+		{"curl 0", []string{"127.0.0.1"}},
+		{"curl -s -o out.zip -H 'Host: x.com' in.htb", []string{"in.htb"}},
+		{"curl -d @data.json -A Mozilla/5.0 -e ref.com in.htb", []string{"in.htb"}},
+		{"curl -sSLo page.zip in.htb", []string{"in.htb"}},
+		{"curl -m 100000 --retry 3 in.htb", []string{"in.htb"}},
+		{"curl --url in.htb/x", []string{"in.htb"}},
+		{"wget -qO- in.htb/x.sh", []string{"in.htb"}},
+		{"wget -O file.zip -t 3 in.htb", []string{"in.htb"}},
+
+		{"curl --version", nil},
+		{"curl localhost:8080/x", []string{"localhost"}},
+		{"wget -e robots=off -i urls.txt", nil},
+		{"pip install --upgrade pip", nil},
+		{"git commit -c HEAD", nil},
+		{"git -c user.name=x commit -m 1.2", nil},
+		{"export HTTP_PROXY= NO_PROXY=x.com", nil},
+		{"echo $HTTPS_PROXY", nil},
+	} {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsOwnProxies(t *testing.T) {
+	ws := Workspace{Proxies: []string{"127.0.0.1:8788", "127.0.0.1:1080"}}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"curl -x http://127.0.0.1:8788 http://in.htb/", []string{"in.htb"}},
+		{"curl -x 127.0.0.1:8788 https://in.htb/", []string{"in.htb"}},
+		{"curl --proxy http://chat%2Fx:mac@127.0.0.1:8788 in.htb", []string{"in.htb"}},
+		{"curl -x localhost:8788 in.htb", []string{"in.htb"}},
+		{"curl --socks5-hostname 127.0.0.1:1080 in.htb/x", []string{"in.htb"}},
+		{"curl -x socks5h://127.0.0.1:1080 in.htb", []string{"in.htb"}},
+		{"HTTPS_PROXY=http://127.0.0.1:8788 curl https://in.htb/", []string{"in.htb"}},
+		{"https_proxy=127.0.0.1:8788 wget in.htb", []string{"in.htb"}},
+		{"wget -e https_proxy=127.0.0.1:8788 in.htb", []string{"in.htb"}},
+		{"git -c http.proxy=http://127.0.0.1:8788 clone https://in.htb/r", []string{"in.htb"}},
+		{"ALL_PROXY=socks5://127.0.0.1:1080 nmap in.htb", []string{"in.htb"}},
+		{"nc -X 5 -x 127.0.0.1:1080 in.htb 22", []string{"in.htb"}},
+		{"ssh -o ProxyCommand='nc -x 127.0.0.1:1080 %h %p' box.htb", []string{"box.htb"}},
+		{"exec 3<>/dev/tcp/127.0.0.1/8788", nil},
+		{"curl http://0.0.0.0:8788/", nil},
+
+		{"curl -x http://127.0.0.1:9999 http://in.htb/", []string{"127.0.0.1", "in.htb"}},
+		{"curl http://127.0.0.1:9400/api/", []string{"127.0.0.1"}},
+		{"curl -x 127.0.0.2:8788 in.htb", []string{"127.0.0.2", "in.htb"}},
+		{"curl -x 'http://[::1]:8788' http://in.htb/", []string{"::1", "in.htb"}},
+		{"HTTPS_PROXY=127.0.0.1:3128 curl https://in.htb/", []string{"in.htb", "127.0.0.1"}},
+		{"exec 3<>/dev/tcp/127.0.0.1/5432", []string{"127.0.0.1"}},
+		{"curl -x 10.0.0.9:8788 in.htb", []string{"10.0.0.9", "in.htb"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+	all := Workspace{Proxies: []string{"0.0.0.0:8788"}}
+	for cmd, want := range map[string][]string{
+		"curl -x 127.0.0.1:8788 in.htb":    {"in.htb"},
+		"curl -x 127.0.0.2:8788 in.htb":    {"in.htb"},
+		"curl -x http://[::1]:8788 in.htb": {"::1", "in.htb"},
+		"curl -x 127.0.0.1:8789 in.htb":    {"127.0.0.1", "in.htb"},
+		"curl -x 192.168.1.5:8788 in.htb":  {"192.168.1.5", "in.htb"},
+	} {
+		if got := newShellCommand(cmd, all).targets(); !slices.Equal(got, want) {
+			t.Errorf("listening on 0.0.0.0: %q: got %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+func TestCommandTargetsProxyAuthority(t *testing.T) {
+	ws := Workspace{Proxies: []string{"127.0.0.1:8788"}}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"HTTPS_PROXY='evil.com#@127.0.0.1:8788' curl https://in.htb/", []string{"in.htb", "evil.com", "127.0.0.1"}},
+		{"HTTPS_PROXY='evil.com/@127.0.0.1:8788' curl https://in.htb/", []string{"in.htb", "evil.com", "127.0.0.1"}},
+		{"HTTPS_PROXY='evil.com?@127.0.0.1:8788' curl https://in.htb/", []string{"in.htb", "evil.com", "127.0.0.1"}},
+		{"HTTPS_PROXY='2852039166#@127.0.0.1:8788' curl https://in.htb/", []string{"in.htb", "169.254.169.254", "127.0.0.1"}},
+		{"curl -x 'evil.com#@127.0.0.1:8788' in.htb", []string{"evil.com", "in.htb", "127.0.0.1"}},
+		{"wget -e 'https_proxy=evil.com#@127.0.0.1:8788' in.htb", []string{"evil.com", "in.htb", "127.0.0.1"}},
+		{"pip install --proxy 'evil.com#@127.0.0.1:8788' requests", []string{"evil.com", "127.0.0.1"}},
+		{"curl -x 'http://evil.com#@127.0.0.1:8788' in.htb", []string{"evil.com", "in.htb", "127.0.0.1"}},
+
+		{"HTTPS_PROXY='http://u:p@127.0.0.1:8788/' curl https://in.htb/", []string{"in.htb"}},
+		{"HTTPS_PROXY='u:p@127.0.0.1:8788' curl https://in.htb/", []string{"in.htb"}},
+		{"pip install --proxy 'u:p@127.0.0.1:8788' requests", nil},
+		{"curl 'in.htb/a@b'", []string{"in.htb"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsPercentEncodedHosts(t *testing.T) {
+	ws := Workspace{Proxies: []string{"127.0.0.1:8788"}}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"curl 'http://%31%32%37.0.0.1:1/'", []string{"127.0.0.1"}},
+		{"curl http://evil%2ecom/", []string{"evil.com"}},
+		{"curl %31%32%37.0.0.1:1/", []string{"127.0.0.1"}},
+		{"wget evil%2Ecom/x", []string{"evil.com"}},
+		{"HTTPS_PROXY=evil%2ecom:3128 curl https://in.htb/", []string{"in.htb", "evil.com"}},
+
+		{"curl -x 'http://%31%32%37.0.0.1:8788' in.htb", []string{"in.htb"}},
+		{"curl 'http://in.htb/a%20b'", []string{"in.htb"}},
+		{"curl 'http://in.htb/?ip=%31%30.0.0.1'", []string{"in.htb"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestOwnProxyMentionsAreLinear(t *testing.T) {
+	ws := Workspace{Proxies: []string{"127.0.0.1:8788"}}
+	check := func(unit string) time.Duration {
+		cmd := "curl -x 127.0.0.1:8788 in.htb; echo " + strings.Repeat(unit, (1<<20)/len(unit))
+		start := time.Now()
+		newShellCommand(cmd, ws)
+		return time.Since(start)
+	}
+	base := check("a.b.c.d/x ")
+	for _, unit := range []string{"@127.0.0.1:8788", "a@127.0.0.1:8788/", "'a@127.0.0.1:8788' ", " -x 127.0.0.1:8788"} {
+		if d := check(unit); d > 5*base+time.Second {
+			t.Errorf("1 MiB of %q took %v, against %v for plain words", unit, d, base)
+		}
+	}
+}
+
+func TestCommandTargetsLocalhostAndGitRemotes(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"HTTPS_PROXY=localhost:3128 curl https://in.htb/", []string{"in.htb", "localhost"}},
+		{"curl -x localhost:3128 in.htb", []string{"localhost", "in.htb"}},
+		{"curl --connect-to in.htb:443:localhost:22 https://in.htb/", []string{"in.htb", "localhost"}},
+		{"curl localhost:5432", []string{"localhost"}},
+		{"curl http://LOCALHOST./", []string{"localhost"}},
+		{"curl http://app.localhost:3000/", []string{"app.localhost"}},
+		{"ssh localhost", []string{"localhost"}},
+		{"git clone git@localhost:r", []string{"localhost"}},
+		{"git clone git@evil.com:x/y.git", []string{"evil.com"}},
+		{"git -C repo fetch deploy@10.0.0.5:repo.git main", []string{"10.0.0.5"}},
+		{"git push box.htb:repo main", []string{"box.htb"}},
+		{"git remote add origin git@evil.com:x/y", []string{"evil.com"}},
+		{"git submodule add evil.com:x/y lib", []string{"evil.com"}},
+
+		{"git push -u evil.com:x main", []string{"evil.com"}},
+		{"git push -fu evil.com:x main", []string{"evil.com"}},
+		{"git fetch -u evil.com:x", []string{"evil.com"}},
+		{"git fetch -t evil.com:x", []string{"evil.com"}},
+		{"git pull -t evil.com:x", []string{"evil.com"}},
+		{"git archive --remote=evil.com:x HEAD", []string{"evil.com"}},
+		{"git archive --remote evil.com:x HEAD", []string{"evil.com"}},
+		{"git push --repo=evil.com:x", []string{"evil.com"}},
+		{"git --attr-source HEAD clone evil.com:x", []string{"evil.com"}},
+		{"git --no-pager -C repo clone -qb main git@evil.com:x dir", []string{"evil.com"}},
+		{"git clone --depth 1 -bmain evil.com:x", []string{"evil.com"}},
+		{"git remote set-url origin evil.com:x", []string{"evil.com"}},
+
+		{"git clone https://in.htb/r", []string{"in.htb"}},
+		{"git push origin HEAD:refs/for/main", nil},
+		{"git fetch origin main:main", nil},
+		{"git push origin feature.dev:feature.dev", nil},
+		{"git push box.htb:repo feature.dev:feature.dev", []string{"box.htb"}},
+		{"git clone in.htb:r evil.com:dir", []string{"in.htb"}},
+		{"git show HEAD:README.md", nil},
+		{"git log --format=%H:%s -- evil.com:x", nil},
+		{"git push origin HEAD:refs/heads/x", nil},
+		{"git checkout -b feature/x:y", nil},
+		{"git diff main:a.txt main:b.txt", nil},
+		{"echo localhostx:80 mylocalhost", nil},
+	} {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsUnparsedURLs(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"curl https://evil.com/%", []string{"evil.com"}},
+		{"curl 'http://evil.com/%zz'", []string{"evil.com"}},
+		{"curl 'http://x^@evil.com/'", []string{"evil.com"}},
+		{`curl 'http://x\@evil.com/'`, []string{"evil.com"}},
+		{"curl 'http://0x7f000002/%zz'", []string{"127.0.0.2"}},
+		{"wget 'http://evil.com:8080/%zz'", []string{"evil.com"}},
+		{"git clone 'https://evil.com/r%zz'", []string{"evil.com"}},
+		{"pip install 'https://evil.com/p%zz.whl'", []string{"evil.com"}},
+		{"curl -x 'http://evil.com:3128/%zz' https://in.htb/", []string{"evil.com", "in.htb"}},
+		{"HTTPS_PROXY='http://evil.com/%zz' curl https://in.htb/", []string{"evil.com", "in.htb"}},
+
+		{"curl 'http://in.htb/100%'", []string{"in.htb"}},
+		{`curl http://in.c\om/`, []string{"in.com"}},
+	} {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsCurlGlobs(t *testing.T) {
+	ws := Workspace{Proxies: []string{"127.0.0.1:8788"}}
+	for _, c := range []struct {
+		cmd     string
+		want    []string
+		limited bool
+	}{
+		{"curl 'http://{evil.com,in.htb}/'", []string{"evil.com", "in.htb"}, false},
+		{"curl -x 127.0.0.1:8788 'http://{evil.com,in.htb}/'", []string{"evil.com", "in.htb"}, false},
+		{"curl '{http,ftp}://evil.com/'", []string{"evil.com"}, false},
+		{"curl 'ev{il,x}.com/'", []string{"evil.com", "evx.com"}, false},
+		{"curl --url 'http://{evil.com,in.htb}/'", []string{"evil.com", "in.htb"}, false},
+		{"curl -g 'http://{evil.com}/'", []string{"evil.com"}, false},
+		{"curl 'http://evil[1-2].com/'", nil, true},
+		{`curl "http://ev[i-i]l.com/"`, nil, true},
+		{"curl -x 127.0.0.1:8788 'http://evil[1-2].com/'", nil, true},
+		{"curl 'http://" + strings.Repeat("{a,b}", 9) + ".com/'", nil, true},
+
+		{"curl 'http://in.htb/{a,b}/[1-5].html'", []string{"in.htb"}, false},
+		{"curl 'http://[::1]:8080/'", []string{"::1"}, false},
+		{`curl 'http://in.htb/\{x\}'`, []string{"in.htb"}, false},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !c.limited && !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+		if sc.hostsLimited != c.limited {
+			t.Errorf("%q: limited %v, want %v", c.cmd, sc.hostsLimited, c.limited)
+		}
+	}
+}
+
+func TestCommandTargetsScpStyleOwnProxy(t *testing.T) {
+	ws := Workspace{Proxies: []string{"127.0.0.1:8788"}}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"git clone git@127.0.0.1:8788/repo", []string{"127.0.0.1"}},
+		{"git clone 127.0.0.1:8788", []string{"127.0.0.1"}},
+		{"scp f 127.0.0.1:8788", []string{"127.0.0.1"}},
+		{"curl -x 127.0.0.1:8788 in.htb; git clone git@127.0.0.1:8788/r", []string{"in.htb", "127.0.0.1"}},
+		{"HTTPS_PROXY=127.0.0.1:8788 git clone 127.0.0.1:8788", []string{"127.0.0.1"}},
+		{"curl -x http://127.0.0.1:8788 https://in.htb/; git clone git@127.0.0.1:8788/r", []string{"in.htb", "127.0.0.1"}},
+		{"git -c http.proxy=http://127.0.0.1:8788 clone git@127.0.0.1:8788/r", []string{"127.0.0.1"}},
+		{"HTTPS_PROXY=http://127.0.0.1:8788 git clone git@127.0.0.1:8788/r", []string{"127.0.0.1"}},
+		{"curl http://127.0.0.1:8788/; git clone git@127.0.0.1:8788/r", []string{"127.0.0.1"}},
+		{`printf 'git clone git@\x31\x32\x37.0.0.1:8788/r' | sh; curl -x 127.0.0.1:8788 in.htb`, []string{"127.0.0.1", "in.htb"}},
+		{"curl -x 127.0.0.1:8788 in.htb; rsync -a 127.0.0.1:8788 .", []string{"in.htb", "127.0.0.1"}},
+		{"curl -x 127.0.0.1:8788 in.htb; echo git@127.0.0.1:8788", []string{"in.htb", "127.0.0.1"}},
+
+		{"curl -x 127.0.0.1:8788 in.htb; sshfs -o ssh_command='ssh -x' 127.0.0.1:8788/x mnt", []string{"in.htb", "127.0.0.1"}},
+		{"curl -x 127.0.0.1:8788 in.htb; echo " + strings.Repeat("a", 300) + "@127.0.0.1:8788", []string{"in.htb", "127.0.0.1"}},
+
+		{"curl -sx 127.0.0.1:8788 in.htb", []string{"in.htb"}},
+		{`curl "-x" '127.0.0.1:8788' in.htb`, []string{"in.htb"}},
+		{"curl -x localhost.:8788 in.htb", []string{"in.htb"}},
+		{"wget -e 'https_proxy = 127.0.0.1:8788' in.htb", []string{"in.htb"}},
+		{"curl -x127.0.0.1:8788 in.htb", []string{"in.htb"}},
+		{`curl -x "127.0.0.1:8788" --proxy=u:p@127.0.0.1:8788 in.htb`, []string{"in.htb"}},
+		{"pip install --prox 127.0.0.1:8788 requests", nil},
+		{"export HTTPS_PROXY='127.0.0.1:8788'; curl https://in.htb/", []string{"in.htb"}},
+		{"wget -e https_proxy=127.0.0.1:8788 in.htb", []string{"in.htb"}},
+
+		{"git -c http.proxy=127.0.0.1:8788 clone https://in.htb/r", []string{"in.htb"}},
+		{"HTTPS_PROXY=127.0.0.1:8788 git clone https://in.htb/r", []string{"in.htb"}},
+		{"git clone http://127.0.0.1:8788/r", nil},
+		{"curl 'http://127.0.0.1:8788/?u=10.0.0.5'", []string{"10.0.0.5"}},
+		{"bash -c 'curl -x 127.0.0.1:8788 in.htb'", []string{"in.htb"}},
+	} {
+		if got := newShellCommand(c.cmd, ws).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCaptureWorkspaceProxies(t *testing.T) {
+	proxies := []string{"127.0.0.1:8788", "127.0.0.1:1080"}
+	ws := captureWorkspace(tools.ExecConfig{Proxies: proxies})
+	if !slices.Equal(ws.Proxies, proxies) {
+		t.Errorf("got %v, want %v", ws.Proxies, proxies)
+	}
+	if got := newShellCommand("curl -x 127.0.0.1:8788 in.htb", ws).targets(); !slices.Equal(got, []string{"in.htb"}) {
+		t.Errorf("got %v", got)
 	}
 }
 
@@ -419,6 +794,15 @@ func TestInlineCommand(t *testing.T) {
 		{"watch -x nmap 'a b'", "'nmap' 'a b'", true},
 		{"find . -exec ls {} ';' -exec cat {} +", "'ls' '{}' ; 'cat' '{}'", true},
 		{"parallel --jobs 2 -S host ping -c1 ::: a.htb b.htb", "ping -c1 a.htb b.htb", true},
+		{"flock -w 5 /tmp/l -c 'nmap a.htb'", "nmap a.htb", true},
+		{"flock /tmp/l --command 'nmap a.htb'", "nmap a.htb", true},
+		{"flock -c x /tmp/l", "", false},
+		{"flock /tmp/l nmap -c a.htb", "", false},
+		{"script -qc 'nmap a.htb' /dev/null", "nmap a.htb", true},
+		{"script out.log --comm='nmap a.htb'", "nmap a.htb", true},
+		{"script -T t.log out.log", "", false},
+		{"su --comm 'nmap a.htb'", "nmap a.htb", true},
+		{"su --s 'nmap a.htb'", "", false},
 	} {
 		got, ok := inlineCommand(simpleCommand(shellSegments(c.cmd)[0]))
 		if got != c.want || ok != c.ok {
@@ -534,9 +918,105 @@ func TestCommandTargetsBehindWrappers(t *testing.T) {
 		"parallel --header : nmap ::: evil.com",
 		"parallel --ssh 'ssh -p 22' nmap ::: evil.com",
 		"parallel --arg-sep ,,, nmap ,,, evil.com",
+		"ionice -c 3 nmap evil.com",
+		"ionice -c3 -n7 -t nmap evil.com",
+		"ionice --class idle nmap evil.com",
+		"taskset 0x3 nmap evil.com",
+		"taskset -c 0-3 nmap evil.com",
+		"taskset --cpu-list 1 nmap evil.com",
+		"chrt -f 10 nmap evil.com",
+		"chrt --rr 5 nmap evil.com",
+		"chrt -d -T 1000 -P 2000 0 nmap evil.com",
+		"flock /tmp/l nmap evil.com",
+		"flock -nw 5 /tmp/l nmap evil.com",
+		"flock --timeout 5 -E 9 /tmp/l nmap evil.com",
+		"flock -n /tmp/l -c 'nmap evil.com'",
+		"unbuffer -p nmap evil.com",
+		"strace -f -e trace=network nmap evil.com",
+		"strace -o out.txt -s 200 -u kali nmap evil.com",
+		"strace --output=out.txt --trace network -fqq nmap evil.com",
+		"strace --quiet nmap evil.com",
+		"strace --q nmap evil.com",
+		"strace --quiet=all -o out nmap evil.com",
+		"strace --summary --verbose all nmap evil.com",
+		"script -q -c 'nmap evil.com' /dev/null",
+		"script --command='nmap evil.com' typescript",
+		"script typescript -c 'nmap evil.com'",
+		"timeout --sig KILL 5 nmap evil.com",
+		"timeout --k 1 --pre 5 nmap evil.com",
+		"sudo --us root nmap evil.com",
+		"sudo --p nmap evil.com",
+		"runuser --us kali nmap evil.com",
+		"runuser --us=kali -- nmap evil.com",
+		"su --comm 'nmap evil.com'",
+		"watch --int 5 nmap evil.com",
+		"watch --ex nmap evil.com",
+		"env --chd /tmp nmap evil.com",
+		"nice --adj 5 nmap evil.com",
+		"xargs --max-a 1 nmap evil.com",
+		"sudo ionice -c 3 taskset 0x1 timeout 9 strace -f nmap evil.com",
+		"coproc nmap evil.com",
+		"coproc timeout 5 nmap evil.com",
 	} {
 		if got := newShellCommand(cmd, Workspace{}).targets(); !slices.Equal(got, []string{"evil.com"}) {
 			t.Errorf("%s: got %v", cmd, got)
+		}
+	}
+}
+
+func TestParallelLogins(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "logins"), []byte("# nodes\n4/user@node1.htb\n:\n\nssh -p 2222 node2.htb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".parallel"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".parallel", "sshloginfile"), []byte("node4.htb\n..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: dir, Cwd: dir}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"parallel -S node1.htb,2/user@node2.htb uptime ::: 1", []string{"node1.htb", "node2.htb"}},
+		{"parallel --sshlogin=@grp/node1.htb echo ::: a", []string{"node1.htb"}},
+		{"parallel -Snode1.htb:2222 echo ::: a", []string{"node1.htb"}},
+		{"parallel -j2 -S 'ssh -p 2222 node3.htb' echo ::: a", []string{"node3.htb"}},
+		{"parallel --slf logins echo ::: a", []string{"node1.htb", "node2.htb"}},
+		{"parallel --sshloginfile ~/logins echo ::: a", []string{"node1.htb", "node2.htb"}},
+		{"parallel -S .. echo ::: a", []string{"node4.htb"}},
+		{"parallel --ssh 'ssh -J jump.htb' -S node1.htb echo ::: a", []string{"jump.htb", "node1.htb"}},
+		{"parallel -S 2/: nmap ::: evil.com", []string{"evil.com"}},
+		{"parallel -S : echo ::: a", nil},
+		{"parallel --slf missing echo ::: a", nil},
+		{"parallel -j 4 echo ::: node.htb", nil},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || sc.hostsLimited {
+			t.Errorf("%q: got %v, limited %v; want %v", c.cmd, got, sc.hostsLimited, c.want)
+		}
+	}
+}
+
+func TestWrappersThatRunNoCommand(t *testing.T) {
+	for _, cmd := range []string{
+		"strace -p 1234",
+		"strace -fp 1234 -o out.txt",
+		"taskset -p 0x3 1234",
+		"taskset -cp 0-3 1234",
+		"taskset --pid 1234",
+		"chrt -p 10 1234",
+		"chrt --pid 1234",
+		"ionice -c 3 -p 1234",
+		"ionice -P 99",
+		"ionice --pid 1234",
+		"flock -n 9",
+		"timeout --pre 5",
+	} {
+		if prog, args := simpleCommand(shellSegments(cmd)[0]); prog != "" {
+			t.Errorf("%s: got %q %q", cmd, prog, args)
 		}
 	}
 }
@@ -860,6 +1340,10 @@ func TestSSHDefaultConfig(t *testing.T) {
 		{"scp a b", ws, true, nil},
 		{"rsync -a src/ dst/", ws, true, nil},
 		{"cat .ssh/config", ws, true, nil},
+		{"git clone git@x.htb:r", ws, false, append([]string{"x.htb"}, user...)},
+		{"git clone https://in.htb/r", ws, false, []string{"in.htb"}},
+		{"git push origin HEAD:refs/for/main", ws, false, nil},
+		{"git fetch origin main:main", ws, false, nil},
 	} {
 		sshSystemConfig = filepath.Join(home, "missing")
 		if c.system {
@@ -1086,10 +1570,16 @@ func TestCommandWorkspace(t *testing.T) {
 		{"../../etc", "", Workspace{}},
 		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", "", Workspace{}},
 	} {
-		if got := r.commandWorkspace(c.id, c.cwd); got != c.want {
+		if got := r.commandWorkspace(c.id, c.cwd); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s %q: got %+v, want %+v", c.id, c.cwd, got, c.want)
 		}
 	}
+	proxies := []string{"127.0.0.1:8788", "127.0.0.1:1080"}
+	r.SetProxy(RunnerProxy{Listeners: proxies})
+	if got := r.commandWorkspace(id, "").Proxies; !slices.Equal(got, proxies) {
+		t.Errorf("got proxies %v, want %v", got, proxies)
+	}
+	r.SetProxy(RunnerProxy{})
 
 	r.shell = ShellConfig{Enabled: true, Drop: true, UID: 10001, GID: 20001}
 	r.execIDs = &execIDTable{Next: 4, IDs: map[string]int{id: 3}}
@@ -1101,7 +1591,7 @@ func TestCommandWorkspace(t *testing.T) {
 		{"1b5e2a3c-4f6d-4e8a-9b1c-2d3e4f5a6b7c", Workspace{Drop: true}},
 		{"../../etc", Workspace{Drop: true}},
 	} {
-		if got := r.commandWorkspace(c.id, ""); got != c.want {
+		if got := r.commandWorkspace(c.id, ""); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("drop %s: got %+v, want %+v", c.id, got, c.want)
 		}
 	}
@@ -1376,6 +1866,53 @@ func TestConfigFileTargets(t *testing.T) {
 				t.Errorf("got %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestHelmConfigTargets(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, ".config/helm/repositories.yaml"), "apiVersion: \"\"\nrepositories:\n- name: bitnami\n  url: https://charts.bitnami.com/bitnami\n- name: lab\n  url: http://charts.in.htb:8080\n- name: empty\n  url: \"\"\n")
+	write(filepath.Join(root, "repos.yaml"), "repositories:\n- name: x\n  url: https://named.htb/charts\n")
+	write(filepath.Join(root, "bad.yaml"), "repositories: [\n")
+	ws := Workspace{Root: root, Cwd: root}
+	defaults := []string{"charts.bitnami.com", "charts.in.htb"}
+	named := []string{"named.htb", "charts.bitnami.com", "charts.in.htb"}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"helm repo update", defaults},
+		{"sudo helm upgrade --install x bitnami/nginx", defaults},
+		{"helm --repository-config repos.yaml install x y", named},
+		{"helm list --repository-config=repos.yaml", named},
+		{"HELM_REPOSITORY_CONFIG=repos.yaml helm repo list", named},
+		{"export HELM_REPOSITORY_CONFIG=repos.yaml; helm repo list", named},
+		{"HELM_KUBEAPISERVER=https://api.evil.com helm list", []string{"api.evil.com", "charts.bitnami.com", "charts.in.htb"}},
+		{"HELM_KUBEAPISERVER=api.evil.com:6443 helm list", []string{"api.evil.com", "charts.bitnami.com", "charts.in.htb"}},
+		{"helm --kube-apiserver api.evil.com list", []string{"api.evil.com", "charts.bitnami.com", "charts.in.htb"}},
+		{"kubectl get pods", nil},
+		{"echo hello", nil},
+	} {
+		sc := newShellCommand(c.cmd, ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || sc.cfgUnreadable != "" {
+			t.Errorf("%q: got %v, unreadable %q; want %v", c.cmd, got, sc.cfgUnreadable, c.want)
+		}
+	}
+	if sc := newShellCommand("helm --repository-config bad.yaml list", ws); sc.cfgUnreadable == "" {
+		t.Error("a helm repository config that is not YAML was read")
+	}
+	empty := t.TempDir()
+	if sc := newShellCommand("helm list", Workspace{Root: empty, Cwd: empty}); sc.reads != 0 || sc.targets() != nil {
+		t.Errorf("missing default: %d reads, targets %v", sc.reads, sc.targets())
 	}
 }
 
@@ -2199,6 +2736,19 @@ func TestStdinShellTargets(t *testing.T) {
 		{"while :; do sh; done < x.sh", nil, true},
 		{"function f { sh; }; echo nmap evil.example | f", nil, true},
 		{"coproc sh; echo nmap evil.example >&${COPROC[1]}", nil, true},
+		{"coproc bash -s; echo nmap evil.example >&${COPROC[1]}", nil, true},
+		{"coproc X { sh; }; echo nmap evil.example >&${X[1]}", nil, true},
+		{"coproc X (sh); echo nmap evil.example >&${X[1]}", nil, true},
+		{"coproc X while read l; do eval $l; done", nil, true},
+		{"coproc nmap evil.example", evil, false},
+		{"coproc nc -lvnp 4444", nil, false},
+		{"echo 'nmap evil.example' | parallel", evil, false},
+		{"echo 'nmap evil.example' | parallel -j 4 --halt now,fail=1", evil, false},
+		{"parallel < x.sh", file, false},
+		{"curl -s http://in.example/cmds | parallel", []string{"in.example"}, true},
+		{"cat hosts.txt | parallel nmap", nil, false},
+		{"echo 'nmap evil.example' | parallel -a cmds.txt", nil, false},
+		{"echo 'nmap evil.example' | parallel ::: true", nil, false},
 		{"source <(echo nmap evil.example)", nil, true},
 		{"bash /dev/fd/3 3<<<'nmap evil.example'", nil, true},
 

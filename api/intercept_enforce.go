@@ -1277,10 +1277,10 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: the config files this command uses have their tools run more than %d command lines, the most the gate checks for one command. Use config files with fewer exec plugins, cmd-path auth providers, credential_process values or aliases.", maxConfigCommands), RiskReport{}, nil
 	}
 	if sc.cfgUnreadable != "" {
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command uses the config file %s, which the gate could not read to check the hosts in it (larger than 1 MiB, not a regular file, not readable, a kubeconfig that is not YAML or names a server with no host, a path built with a shell expansion the gate does not resolve, or a file this command writes before the tool reads it). Use a readable config file of at most 1 MiB that already exists, named by a plain path, or none.", sc.cfgUnreadable), RiskReport{}, nil
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command uses the config file %s, which the gate could not read to check the hosts in it (larger than 1 MiB, not a regular file, not readable, a kubeconfig or helm repository config that is not YAML, a kubeconfig that names a server with no host, a path built with a shell expansion the gate does not resolve, or a file this command writes before the tool reads it). Use a readable config file of at most 1 MiB that already exists, named by a plain path, or none.", sc.cfgUnreadable), RiskReport{}, nil
 	}
 	if sc.hostsLimited {
-		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern or script path), nests command lines more than %d deep, or expands braces into more than %d words or around a quoted brace or comma. Split or simplify the command.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting, maxBraceWords), RiskReport{}, nil
+		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command loads more ssh config than the gate follows for one command (%d config files or Include patterns, %d levels of Include, a wildcard only in the last path element of a pattern or script path), nests command lines more than %d deep, expands braces into more than %d words or around a quoted brace or comma, or gives curl a URL whose {} sets make more than %d URLs or whose host holds a [] range. Split or simplify the command, and write curl URLs out plainly.", maxSSHConfigFiles, maxSSHIncludeDepth, maxHostScanNesting, maxBraceWords, maxCurlURLs), RiskReport{}, nil
 	}
 	if sc.stdinUnread {
 		return "Blocked by the ARTEX scope gate: this command feeds a shell a script on standard input that the gate cannot read, from a program's output, a group, a substitution or a variable rather than from echo, printf, a here-string or a file. Write the script to a file in the workspace and run it with bash <file>, so the gate can check it.", RiskReport{}, nil
@@ -1310,7 +1310,7 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 // in the server's directory, which is also its HOME when it drops to ec's
 // ids.
 func captureWorkspace(ec tools.ExecConfig) Workspace {
-	ws := Workspace{Drop: ec.Drop, UID: ec.UID, GID: ec.GID}
+	ws := Workspace{Drop: ec.Drop, UID: ec.UID, GID: ec.GID, Proxies: ec.Proxies}
 	if wd, err := os.Getwd(); err == nil {
 		if wd, err := filepath.EvalSymlinks(wd); err == nil {
 			ws.Root, ws.Cwd = wd, wd

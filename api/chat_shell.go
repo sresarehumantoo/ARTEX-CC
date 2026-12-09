@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -203,6 +204,9 @@ type RunnerProxy struct {
 	TaggedURL func(label string) (string, error)
 	// Agent gives claude itself the variables, not only its Bash commands.
 	Agent bool
+	// Listeners are the addresses the recording proxy and the SOCKS5
+	// listener listen on, which the scope gate does not count as targets.
+	Listeners []string
 }
 
 // SetProxy routes conversations' traffic through the recording proxy, each
@@ -753,7 +757,7 @@ var (
 	urlTarget      = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s'"<>|;&()]+`)
 	ipv4Target     = regexp.MustCompile(`(?:^|[^\w.])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){3})(?:/(\d{1,2})|-(\d{1,3}))?`)
 	ipv4PortTarget = regexp.MustCompile(`(?:^|[^\w.:/\\-])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){0,2}):(\d{1,5})`)
-	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]):(\d{1,5})\b`)
+	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]|localhost):(\d{1,5})\b`)
 )
 
 // shellCommand is a Bash command the gate checks, with the command lines
@@ -830,6 +834,7 @@ type configFormat struct {
 
 var (
 	kubeconfigFormat = configFormat{"kubeconfig", parseKubeconfig}
+	helmReposFormat  = configFormat{"helm repositories", parseHelmRepositories}
 	awsConfigFormat  = configFormat{"aws config", parseAWSConfig}
 	awsAliasFormat   = configFormat{"aws alias", parseAWSAlias}
 )
@@ -878,39 +883,148 @@ func (c *shellCommand) findTargets() []string {
 	hosts := hostScan{ws: c.ws, add: func(t string) { add(connectHost(t)) }, read: func(path string) ([]byte, bool) {
 		return c.readFile(path, false)
 	}}
+	// A host:port in the text naming an own proxy is held until hostScan has
+	// read the command, and then counts unless it is written as the value
+	// of an option or variable hostScan read as a proxy.
+	var held []heldTarget
+	hold := func(s string, at int, host string) {
+		held = append(held, heldTarget{s, at, host})
+	}
 	for _, l := range c.lines {
-		extractTargets(l, add)
-		extractTargets(unquotedCommand(l), add)
+		extractTargets(l, c.ws, add, hold)
+		extractTargets(unquotedCommand(l), c.ws, add, hold)
 	}
 	hosts.command(c.cmd)
 	for _, t := range c.cfgTargets {
 		add(t)
 	}
 	for _, l := range c.cfgLines {
-		extractTargets(l, add)
-		extractTargets(unquotedCommand(l), add)
+		extractTargets(l, c.ws, add, hold)
+		extractTargets(unquotedCommand(l), c.ws, add, hold)
 		hosts.command(l)
 	}
 	for _, s := range c.scripts {
-		extractTargets(s.text, add)
-		extractTargets(unquotedCommand(s.text), add)
+		extractTargets(s.text, c.ws, add, hold)
+		extractTargets(unquotedCommand(s.text), c.ws, add, hold)
 		hosts.command(s.text)
+	}
+	for _, h := range held {
+		if !proxyAt(h.text, h.at, hosts.proxies) {
+			add(connectHost(h.host))
+		}
 	}
 	hosts.canonicalHosts()
 	c.hostsLimited = c.hostsLimited || hosts.limited
 	return out
 }
 
-// extractTargets applies the URL, IPv4 and host:port regexes to s, calling
-// add for each target found. It does not inspect config files.
-func extractTargets(s string, add func(string)) {
-	for _, m := range urlTarget.FindAllString(s, -1) {
-		if u, err := url.Parse(m); err == nil {
-			add(connectHost(u.Hostname()))
+// heldTarget is a host in text, at its offset, that names an own proxy.
+type heldTarget struct {
+	text string
+	at   int
+	host string
+}
+
+// proxyUse is how a command gave hostScan an own proxy: the option or
+// variable written before the value, as in --proxy= or HTTPS_PROXY=, and
+// whether a blank separates them, as in -x 127.0.0.1:8788.
+type proxyUse struct {
+	prefix string
+	sep    bool
+}
+
+// maxUserinfo bounds how far before an own proxy's @ proxyAt looks for the
+// start of its user:password, so each mention costs a bounded scan.
+const maxUserinfo = 256
+
+// proxyAt reports whether the host:port at s[at:] is written as the value
+// of one of uses: right after its option or variable, with a user:password@
+// of at most maxUserinfo bytes before it allowed, the value quoted or not,
+// and a separate option word only quoted whole, as in "-x" 127.0.0.1:8788.
+func proxyAt(s string, at int, uses map[proxyUse]bool) bool {
+	if at > 0 && s[at-1] == '@' {
+		lo := max(0, at-1-maxUserinfo)
+		i := strings.LastIndexAny(s[lo:at-1], " \t\n'\"=")
+		if i < 0 && lo > 0 {
+			return false
+		}
+		start := lo + i + 1
+		if strings.ContainsAny(s[start:at-1], "/?#@") {
+			return false
+		}
+		at = start
+	}
+	if at > 0 && (s[at-1] == '\'' || s[at-1] == '"') {
+		at--
+	}
+	for u := range uses {
+		end := at
+		var quote byte
+		if u.sep {
+			for end > 0 && (s[end-1] == ' ' || s[end-1] == '\t') {
+				end--
+			}
+			if end == at {
+				continue
+			}
+			if end > 0 && (s[end-1] == '\'' || s[end-1] == '"') {
+				quote = s[end-1]
+				end--
+			}
+		}
+		if !strings.HasSuffix(s[:end], u.prefix) {
+			continue
+		}
+		k := end - len(u.prefix)
+		if quote != 0 {
+			if k == 0 || s[k-1] != quote {
+				continue
+			}
+			k--
+		}
+		if k == 0 || strings.IndexByte(" \t\n;&|(`'\"", s[k-1]) >= 0 {
+			return true
 		}
 	}
+	return false
+}
+
+// extractTargets applies the URL, IPv4 and host:port regexes to s, calling
+// add for each target found other than ws's own proxies as a URL's
+// authority. A bare host:port naming one of them goes to hold instead, if
+// it is set, with its offset, since only its place tells a proxy setting
+// from an scp-style host:path such as git@127.0.0.1:8788/repo, which
+// reaches port 22. An unspecified IPv4 address is skipped, since in text it
+// is usually a bind address, as in --bind 0.0.0.0, but as a URL's host it
+// is loopback, where Linux connects it. An address with a leading-zero part
+// is skipped too: in text it is more often a version or a padded number
+// than an octal address, while hex and the hosts network tools are given
+// are read as inet_aton does. It does not inspect config files.
+func extractTargets(s string, ws Workspace, add func(string), hold func(s string, at int, host string)) {
+	var ownURLs [][2]int
+	for _, loc := range urlTarget.FindAllStringIndex(s, -1) {
+		m := s[loc[0]:loc[1]]
+		h, port, ok := urlHostPort(m)
+		switch {
+		case !ok:
+		case ws.ownProxy(h, port):
+			start := loc[0] + strings.Index(m, "://") + 3
+			ownURLs = append(ownURLs, [2]int{start, start + len(authority(s[start:loc[1]]))})
+		default:
+			add(connectHost(h))
+		}
+	}
+	held := func(host, port string, at int) bool {
+		if hold == nil || !ws.ownProxy(host, port) {
+			return false
+		}
+		hold(s, at, host)
+		return true
+	}
+	inOwnURL := inSpans(ownURLs)
 	for _, loc := range ipv4Target.FindAllStringSubmatchIndex(s, -1) {
-		if end := loc[1]; end < len(s) && (s[end] == '.' || s[end] == '_' || isAlnum(s[end])) {
+		end := loc[1]
+		if end < len(s) && (s[end] == '.' || s[end] == '_' || isAlnum(s[end])) || loc[2] > 0 && s[loc[2]-1] == '%' {
 			continue
 		}
 		m := make([]string, 4)
@@ -920,7 +1034,7 @@ func extractTargets(s string, add func(string)) {
 			}
 		}
 		a, ok := parseIPv4(m[1])
-		if !ok {
+		if !ok || octalPart(m[1]) || inOwnURL(loc[2]) {
 			continue
 		}
 		switch {
@@ -941,25 +1055,41 @@ func extractTargets(s string, add func(string)) {
 				b[3] = byte(last)
 				add(netip.AddrFrom4(b).String())
 			}
-		default:
+		case !held(m[1], portPrefix(s[end:]), loc[2]):
 			add(a.String())
 		}
 	}
+	inOwnURL = inSpans(ownURLs)
 	for _, loc := range ipv4PortTarget.FindAllStringSubmatchIndex(s, -1) {
 		if end := loc[1]; end < len(s) && (s[end] == '.' || s[end] == ':' || s[end] == '_' || isAlnum(s[end])) {
 			continue
 		}
-		a, ok := parseIPv4(s[loc[2]:loc[3]])
-		port, _ := strconv.Atoi(s[loc[4]:loc[5]])
-		if !ok || a.As4()[0] == 0 || port == 0 || port > 65535 {
+		h, p := s[loc[2]:loc[3]], s[loc[4]:loc[5]]
+		a, ok := parseIPv4(h)
+		port, _ := strconv.Atoi(p)
+		if !ok || octalPart(h) || a.As4()[0] == 0 || port == 0 || port > 65535 || inOwnURL(loc[2]) || held(h, p, loc[2]) {
 			continue
 		}
 		add(a.String())
 	}
-	for _, m := range hostPortTarget.FindAllStringSubmatch(s, -1) {
-		if port, err := strconv.Atoi(m[2]); err == nil && port > 0 && port <= 65535 {
-			add(m[1])
+	inOwnURL = inSpans(ownURLs)
+	for _, loc := range hostPortTarget.FindAllStringSubmatchIndex(s, -1) {
+		h, p := s[loc[2]:loc[3]], s[loc[4]:loc[5]]
+		if port, err := strconv.Atoi(p); err == nil && port > 0 && port <= 65535 && !inOwnURL(loc[2]) && !held(h, p, loc[2]) {
+			add(h)
 		}
+	}
+}
+
+// inSpans reports whether each offset it is given, in increasing order,
+// falls in one of spans, which are sorted and do not overlap.
+func inSpans(spans [][2]int) func(int) bool {
+	j := 0
+	return func(i int) bool {
+		for j < len(spans) && spans[j][1] <= i {
+			j++
+		}
+		return j < len(spans) && spans[j][0] <= i
 	}
 }
 
@@ -997,6 +1127,17 @@ func parseIPv4(s string) (netip.Addr, bool) {
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), true
 }
 
+// hostAddr is the address host is: an IPv4 address in any inet_aton form,
+// or an IPv6 one, brackets allowed.
+func hostAddr(host string) (netip.Addr, bool) {
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if a, ok := parseIPv4(host); ok {
+		return a, true
+	}
+	a, err := netip.ParseAddr(host)
+	return a, err == nil
+}
+
 // connectHost is the host a client given h connects to: an unspecified
 // address reaches this host, so it is checked as loopback.
 func connectHost(h string) string {
@@ -1015,6 +1156,92 @@ func connectHost(h string) string {
 		return "127.0.0.1"
 	}
 	return "::1"
+}
+
+// urlHostPort is the host and port of the URL m. When url.Parse refuses m,
+// as it does a % escape in the host (http://%31%32%37.0.0.1/), a stray % in
+// the path or a ^ or \ in the userinfo, all of which curl accepts, they are
+// read from the authority, up to the first /, ? or # and past its last @,
+// percent-decoded.
+func urlHostPort(m string) (host, port string, ok bool) {
+	if u, err := url.Parse(m); err == nil {
+		return u.Hostname(), u.Port(), true
+	}
+	_, rest, ok := strings.Cut(m, "://")
+	if !ok {
+		return "", "", false
+	}
+	a := authority(rest)
+	a = a[strings.LastIndexByte(a, '@')+1:]
+	if d, err := url.PathUnescape(a); err == nil {
+		a = d
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(a, "["), "]")
+	if h, p, err := net.SplitHostPort(a); err == nil {
+		host, port = h, p
+	}
+	// A host with other ASCII punctuation is shell syntax or a curl glob,
+	// left to the unquoted command's scan and to the curl reader.
+	return host, port, host != "" && !strings.ContainsFunc(host, func(r rune) bool {
+		return r < 0x80 && !isAlnum(byte(r)) && !strings.ContainsRune(".-_:%", r)
+	})
+}
+
+// portPrefix is the port of a :port that s starts with, or empty.
+func portPrefix(s string) string {
+	if !strings.HasPrefix(s, ":") {
+		return ""
+	}
+	j := 1
+	for j < len(s) && j <= 5 && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	return s[1:j]
+}
+
+// ownProxy reports whether host:port reaches one of ws.Proxies, the
+// addresses of the recording proxy and the SOCKS5 listener, which a command
+// may name without them counting as targets. One listening on loopback is
+// reached at localhost too, and one listening on every address at any
+// loopback address.
+func (ws Workspace) ownProxy(host, port string) bool {
+	if port == "" || len(ws.Proxies) == 0 {
+		return false
+	}
+	a, isAddr := hostAddr(connectHost(host))
+	localhost := strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
+	for _, p := range ws.Proxies {
+		ph, pp, err := net.SplitHostPort(p)
+		if err != nil || pp != port {
+			continue
+		}
+		pa, err := netip.ParseAddr(ph)
+		switch {
+		case ph == "" || err == nil && pa.IsUnspecified():
+			// 0.0.0.0 takes IPv4 only, :: and no host both.
+			if localhost || isAddr && a.Unmap().IsLoopback() && (ph == "" || pa.Is6() || a.Unmap().Is4()) {
+				return true
+			}
+		case err == nil:
+			if isAddr && a.Unmap() == pa.Unmap() || localhost && pa.IsLoopback() {
+				return true
+			}
+		case strings.EqualFold(ph, host) || strings.EqualFold(ph, "localhost") && isAddr && a.IsLoopback():
+			return true
+		}
+	}
+	return false
+}
+
+// octalPart reports whether a part of the dotted address s is written with
+// a leading zero and no 0x, which inet_aton reads as octal.
+func octalPart(s string) bool {
+	for p := range strings.SplitSeq(s, ".") {
+		if len(p) > 1 && p[0] == '0' && p[1] != 'x' && p[1] != 'X' {
+			return true
+		}
+	}
+	return false
 }
 
 func isAlnum(c byte) bool {
@@ -1040,7 +1267,7 @@ var configTools = map[string]string{"kubectl": "kube", "helm": "kube", "aws": "a
 
 // configVars are the variables that name a config file or the HOME the
 // default ones are below.
-var configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "HOME"}
+var configVars = []string{"KUBECONFIG", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "HELM_REPOSITORY_CONFIG", "HOME"}
 
 // configScan gathers, over all the command lines and scripts of a command,
 // the config files a kubectl, helm or aws in any of them may load. It only
@@ -1075,12 +1302,13 @@ func (s *configScan) add(v configValue) {
 
 // segment gathers what seg adds.
 func (s *configScan) segment(seg segment) {
-	kube, aws := false, false
+	kube, aws, helm := false, false, false
 	for words := seg.words; len(words) > 0; {
 		prog, args := simpleCommand(words)
 		for _, n := range commandNames(prog) {
 			kube = kube || configTools[n] == "kube"
 			aws = aws || configTools[n] == "aws"
+			helm = helm || n == "helm"
 		}
 		words = wrapped(prog, args)
 	}
@@ -1093,10 +1321,12 @@ func (s *configScan) segment(seg segment) {
 			}
 			kube = kube || configTools[t] == "kube"
 			aws = aws || configTools[t] == "aws"
+			helm = helm || t == "helm"
 		}
 	}
 	s.tools["kube"] = s.tools["kube"] || kube
 	s.tools["aws"] = s.tools["aws"] || aws
+	s.tools["helm"] = s.tools["helm"] || helm
 	flags := map[string]string{}
 	if kube {
 		flags["--kubeconfig"] = "--kubeconfig"
@@ -1106,6 +1336,9 @@ func (s *configScan) segment(seg segment) {
 	}
 	if aws {
 		flags["--config"] = "AWS_CONFIG_FILE"
+	}
+	if helm {
+		flags["--repository-config"] = "HELM_REPOSITORY_CONFIG"
 	}
 	s.chdirs(seg)
 	s.writes(seg)
@@ -1141,8 +1374,10 @@ func (s *configScan) segment(seg segment) {
 			} else if ok && assignWord.MatchString(p) {
 				s.add(configValue{"$" + name, w, name + "="})
 			}
-			if strings.HasPrefix(p, "KUBERNETES_SERVICE_HOST=") {
-				s.add(configValue{"server", w, "KUBERNETES_SERVICE_HOST="})
+			for _, v := range []string{"KUBERNETES_SERVICE_HOST=", "HELM_KUBEAPISERVER="} {
+				if strings.HasPrefix(p, v) {
+					s.add(configValue{"server", w, v})
+				}
 			}
 			if stop {
 				continue
@@ -1673,9 +1908,10 @@ func expansionEnd(word string, i int) int {
 // configFileTargets reads the config files a kubectl, helm or aws in the
 // command, the command lines nested in it or the scripts it runs may load,
 // and extracts their network targets: every file any word names with
-// KUBECONFIG, AWS_CONFIG_FILE or AWS_SHARED_CREDENTIALS_FILE, or with
-// --kubeconfig or aws --config next to a word that names the tool,
-// wherever it sits, a relative path resolved against the workspace's Cwd,
+// KUBECONFIG, AWS_CONFIG_FILE, AWS_SHARED_CREDENTIALS_FILE or
+// HELM_REPOSITORY_CONFIG, or with --kubeconfig, aws --config or helm
+// --repository-config next to a word that names the tool, wherever it
+// sits, a relative path resolved against the workspace's Cwd,
 // and always each tool's defaults below every directory that may be its
 // HOME: each HOME any word assigns, the directory the command starts in,
 // below both Cwd and Root, which the agent and whatever it unpacks there
@@ -1816,6 +2052,10 @@ func (c *shellCommand) configFileTargets() []string {
 			defaultFiles(".aws/config", awsConfigFormat)
 			defaultFiles(".aws/credentials", awsConfigFormat)
 			defaultFiles(".aws/cli/alias", awsAliasFormat)
+		case s.tools["helm"] && !done["helm"]:
+			done["helm"] = true
+			named("HELM_REPOSITORY_CONFIG", helmReposFormat)
+			defaultFiles(".config/helm/repositories.yaml", helmReposFormat)
 		default:
 			return targets
 		}
@@ -2125,6 +2365,27 @@ func parseKubeconfig(data []byte) (configRefs, error) {
 	return configRefs{k.targets, k.commands}, k.err
 }
 
+// parseHelmRepositories reads the url of each repository in a helm
+// repository config, repositories.yaml, the hosts helm fetches chart
+// indexes and charts from. A file that is not YAML is an error.
+func parseHelmRepositories(data []byte) (configRefs, error) {
+	var f struct {
+		Repositories []struct {
+			URL string `yaml:"url"`
+		} `yaml:"repositories"`
+	}
+	if err := yaml.Unmarshal(data, &f); err != nil {
+		return configRefs{}, err
+	}
+	var refs configRefs
+	for _, r := range f.Repositories {
+		if h, ok := kubeServerHost(r.URL); ok {
+			refs.targets = append(refs.targets, h)
+		}
+	}
+	return refs, nil
+}
+
 // maxKubeconfigAliases bounds the aliases and merge keys the gate follows
 // inside a kubeconfig's exec fields, where they may nest, so that a file
 // cannot make it expand them exponentially.
@@ -2253,7 +2514,7 @@ func (k *kubeconfigScan) text(n *yaml.Node) {
 	}
 	if s, ok := k.scalar(n); ok {
 		add := func(t string) { k.targets = append(k.targets, t) }
-		extractTargets(s, add)
+		extractTargets(s, Workspace{}, add, nil)
 		hostWord(s, add)
 		if _, v, ok := strings.Cut(s, "="); ok {
 			hostWord(v, add)
