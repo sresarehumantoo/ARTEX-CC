@@ -1484,7 +1484,7 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 		}
 		if slices.Contains(tool.listenFlags, f) {
 			add = func(t string) {
-				if a, err := netip.ParseAddr(t); err != nil || !a.IsUnspecified() {
+				if a, err := netip.ParseAddr(t); err != nil || !a.Unmap().IsUnspecified() {
 					s.add(t)
 				}
 			}
@@ -1874,7 +1874,8 @@ func shortFlag(a string, flags ...[]string) (string, string, bool) {
 }
 
 // hostWord adds w, minus a user@ prefix and a :port suffix, when it is an IP
-// address, in any form inet_aton reads, or a name that ends in a public suffix or a lab TLD.
+// address in any form inet_aton reads, or a name that ends in a public
+// suffix or a lab TLD.
 func hostWord(w string, add func(string)) {
 	if strings.Contains(w, "://") {
 		return
