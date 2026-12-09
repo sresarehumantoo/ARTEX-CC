@@ -1,15 +1,13 @@
 package api
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"log/slog"
 	"net/http"
-	"strconv"
-	"strings"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -20,12 +18,24 @@ const (
 	setupTokenFile = "setup-token.json"
 	sessionCookie  = "artex-session"
 	sessionTTL     = 7 * 24 * time.Hour
-	minPasswordLen = 8
+	// sessionMaxLifetime caps a session however often it is renewed.
+	sessionMaxLifetime = 30 * 24 * time.Hour
+	// sessionRenewEvery keeps renewal from rewriting auth.json on every request.
+	sessionRenewEvery = time.Hour
+	minPasswordLen    = 8
 )
 
 type AuthConfig struct {
-	PasswordHash string `json:"password_hash"`
-	HMACKey      string `json:"hmac_key"`
+	PasswordHash string        `json:"password_hash"`
+	Sessions     []authSession `json:"sessions,omitempty"`
+}
+
+// authSession is a web UI login. Only the SHA-256 of the cookie's token is
+// stored, so auth.json does not hold a usable cookie.
+type authSession struct {
+	Hash    string    `json:"hash"`
+	Created time.Time `json:"created"`
+	Expires time.Time `json:"expires"`
 }
 
 func WithAuthRequired(required bool) Option {
@@ -40,37 +50,122 @@ func (a *API) loadAuth() (AuthConfig, bool) {
 	if err := a.files.ReadJSON(authFile, &cfg); err != nil {
 		return cfg, false
 	}
-	return cfg, cfg.PasswordHash != "" && cfg.HMACKey != ""
+	return cfg, cfg.PasswordHash != ""
 }
 
-func signExpiry(key, expiry string) (string, error) {
-	k, err := hex.DecodeString(key)
-	if err != nil {
-		return "", err
-	}
-	m := hmac.New(sha256.New, k)
-	m.Write([]byte(expiry))
-	return hex.EncodeToString(m.Sum(nil)), nil
+func hashSessionToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
-func (a *API) setSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig) error {
-	exp := time.Now().Add(sessionTTL)
-	expiry := strconv.FormatInt(exp.Unix(), 10)
-	sig, err := signExpiry(cfg.HMACKey, expiry)
-	if err != nil {
-		return err
+func sessionExpiry(created, now time.Time) time.Time {
+	exp := now.Add(sessionTTL)
+	if limit := created.Add(sessionMaxLifetime); exp.After(limit) {
+		return limit
 	}
+	return exp
+}
+
+func (s authSession) live(now time.Time) bool {
+	return now.Before(s.Expires) && now.Before(s.Created.Add(sessionMaxLifetime))
+}
+
+func pruneSessions(sessions []authSession, now time.Time) []authSession {
+	return slices.DeleteFunc(sessions, func(s authSession) bool { return !s.live(now) })
+}
+
+// requestSession returns the live session the request's cookie names.
+func requestSession(r *http.Request, cfg AuthConfig, now time.Time) (authSession, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return authSession{}, false
+	}
+	h := hashSessionToken(c.Value)
+	for _, s := range cfg.Sessions {
+		if s.Hash == h && s.live(now) {
+			return s, true
+		}
+	}
+	return authSession{}, false
+}
+
+func newSession(now time.Time) (string, authSession, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", authSession{}, err
+	}
+	token := hex.EncodeToString(b)
+	return token, authSession{Hash: hashSessionToken(token), Created: now, Expires: sessionExpiry(now, now)}, nil
+}
+
+func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts or ARTEX_COOKIE_SECURE, so http://localhost login works
 		Name:     sessionCookie,
-		Value:    expiry + "." + sig,
+		Value:    token,
 		Path:     "/",
-		Expires:  exp,
-		MaxAge:   int(sessionTTL.Seconds()),
+		Expires:  expires,
+		MaxAge:   int(time.Until(expires).Seconds()),
 		Secure:   a.secureCookie(r),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+// startSession adds a new session to cfg, writes cfg and sets the session
+// cookie. The caller holds authMu.
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig) error {
+	now := time.Now()
+	token, s, err := newSession(now)
+	if err != nil {
+		return err
+	}
+	cfg.Sessions = append(pruneSessions(cfg.Sessions, now), s)
+	if err := a.files.WriteJSON(authFile, cfg); err != nil {
+		return err
+	}
+	a.setSessionCookie(w, r, token, s.Expires)
 	return nil
+}
+
+func (a *API) renewSession(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return
+	}
+	h := hashSessionToken(c.Value)
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	cfg, ok := a.loadAuth()
+	if !ok {
+		return
+	}
+	now := time.Now()
+	cfg.Sessions = pruneSessions(cfg.Sessions, now)
+	i := slices.IndexFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == h })
+	if i < 0 {
+		return
+	}
+	cfg.Sessions[i].Expires = sessionExpiry(cfg.Sessions[i].Created, now)
+	if err := a.files.WriteJSON(authFile, cfg); err != nil {
+		slog.Warn("renewing web UI session failed", "err", err)
+		return
+	}
+	a.setSessionCookie(w, r, c.Value, cfg.Sessions[i].Expires)
+}
+
+func (a *API) endSession(hash string) error {
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	cfg, ok := a.loadAuth()
+	if !ok {
+		return nil
+	}
+	n := len(cfg.Sessions)
+	cfg.Sessions = slices.DeleteFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == hash })
+	if len(cfg.Sessions) == n {
+		return nil
+	}
+	return a.files.WriteJSON(authFile, cfg)
 }
 
 // secureCookie reports whether the session cookie should be Secure. Behind a
@@ -82,26 +177,6 @@ func (a *API) secureCookie(r *http.Request) bool {
 		return *a.cookieSecure
 	}
 	return r.TLS != nil || len(a.allowedHosts) > 0
-}
-
-func validSession(r *http.Request, cfg AuthConfig) bool {
-	c, err := r.Cookie(sessionCookie)
-	if err != nil {
-		return false
-	}
-	expiry, sig, ok := strings.Cut(c.Value, ".")
-	if !ok {
-		return false
-	}
-	unix, err := strconv.ParseInt(expiry, 10, 64)
-	if err != nil || time.Now().Unix() >= unix {
-		return false
-	}
-	want, err := signExpiry(cfg.HMACKey, expiry)
-	if err != nil {
-		return false
-	}
-	return hmac.Equal([]byte(sig), []byte(want))
 }
 
 func (a *API) authMiddleware(next http.Handler) http.Handler {
@@ -116,11 +191,18 @@ func (a *API) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		cfg, ok := a.loadAuth()
-		if !ok || !validSession(r, cfg) {
+		now := time.Now()
+		var s authSession
+		if ok {
+			s, ok = requestSession(r, cfg, now)
+		}
+		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		a.setSession(w, r, cfg) //nolint:errcheck
+		if sessionExpiry(s.Created, now).Sub(s.Expires) >= sessionRenewEvery {
+			a.renewSession(w, r)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -143,18 +225,6 @@ func (a *API) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 
 type passwordBody struct {
 	Password string `json:"password"`
-}
-
-func newAuthConfig(password string) (AuthConfig, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return AuthConfig{}, err
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return AuthConfig{}, err
-	}
-	return AuthConfig{PasswordHash: string(hash), HMACKey: hex.EncodeToString(key)}, nil
 }
 
 func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
@@ -246,13 +316,12 @@ func LoginState(dataDir string) (passwordSet bool, setupToken string) {
 	return false, readSetupToken(a.files)
 }
 
+// storeAuth sets a new password with one session, the caller's, so every
+// other session ends. The caller holds authMu.
 func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string) bool {
-	cfg, err := newAuthConfig(password)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err == nil {
-		err = a.files.WriteJSON(authFile, cfg)
-	}
-	if err == nil {
-		err = a.setSession(w, r, cfg)
+		err = a.startSession(w, r, AuthConfig{PasswordHash: string(hash)})
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -277,7 +346,14 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
-	if err := a.setSession(w, r, cfg); err != nil {
+	a.authMu.Lock()
+	defer a.authMu.Unlock()
+	latest, ok := a.loadAuth()
+	if !ok || latest.PasswordHash != cfg.PasswordHash {
+		writeError(w, http.StatusUnauthorized, "invalid password")
+		return
+	}
+	if err := a.startSession(w, r, latest); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -300,7 +376,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
-	if a.authRequired && !validSession(r, cfg) {
+	if _, live := requestSession(r, cfg, time.Now()); a.authRequired && !live {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
@@ -316,6 +392,12 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		if err := a.endSession(hashSessionToken(c.Value)); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // Secure is off only for plain-HTTP access without allowed hosts or ARTEX_COOKIE_SECURE, so http://localhost login works
 		Name:     sessionCookie,
 		Value:    "",
