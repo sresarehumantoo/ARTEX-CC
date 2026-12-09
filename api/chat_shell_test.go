@@ -1107,10 +1107,42 @@ func TestGateExistsAsExecutor(t *testing.T) {
 		{"kubectl --kubeconfig " + hidden + " get pods", server, []string{"secret.example.com"}, "", false},
 		{"cp f " + filepath.Join(closed, "d") + " && KUBECONFIG=" + filepath.Join(closed, "d", "config") + " kubectl get pods", server, nil, filepath.Join(closed, "d", "config"), false},
 		{"ssh -o 'Include " + filepath.Join(closed, "*.conf") + "' x.htb", server, []string{"x.htb"}, "", true},
+		{"kubectl --kubeconfig " + filepath.Join(top, strings.Repeat("a", 300), "config") + " get pods", drop, nil, "", false},
 	} {
 		sc := newShellCommand(c.cmd, c.ws)
 		if got := sc.targets(); !slices.Equal(got, c.want) || sc.cfgUnreadable != c.blocked || sc.hostsLimited != c.limited {
 			t.Errorf("%q, drop %v: got %v, unreadable %q, limited %v, want %v, %q, %v", c.cmd, c.ws.Drop, got, sc.cfgUnreadable, sc.hostsLimited, c.want, c.blocked, c.limited)
+		}
+	}
+
+	// A path through a directory the executor cannot search must fail as it
+	// would for the tool, even when it leads back out with ..
+	for name, data := range map[string]string{"s.sh": "curl https://evil.example.com/\n", "c": "Host x.htb\n  HostName evil.example.com\n"} {
+		if err := os.WriteFile(filepath.Join(top, "open", name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range maxGateReads + 4 {
+		if err := os.WriteFile(filepath.Join(closed, fmt.Sprintf("%d.sh", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back := filepath.Join(closed, "d") + "/../../open/"
+	for _, c := range []struct {
+		cmd           string
+		ws            Workspace
+		evil, tooMany bool
+	}{
+		{"bash " + back + "s.sh", drop, false, false},
+		{"ssh -F " + back + "c x.htb", drop, false, false},
+		{"bash closed/*.sh", drop, false, false},
+		{"bash " + back + "s.sh", server, true, false},
+		{"ssh -F " + back + "c x.htb", server, true, false},
+		{"bash closed/*.sh", server, false, true},
+	} {
+		sc := newShellCommand(c.cmd, c.ws)
+		if got := slices.Contains(sc.targets(), "evil.example.com"); got != c.evil || sc.tooManyReads != c.tooMany {
+			t.Errorf("%q, drop %v: evil.example.com %v, too many reads %v, want %v, %v", c.cmd, c.ws.Drop, got, sc.tooManyReads, c.evil, c.tooMany)
 		}
 	}
 }
