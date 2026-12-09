@@ -2139,11 +2139,52 @@
   },
   {
    "name": "record_coverage",
-   "description": "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target.",
+   "description": "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target. Content and route discovery (risk_area content_discovery, route_discovery, endpoint_discovery and the like) counts as explored only after real discovery: recording it no_issue_found or ruled_out needs discovery_checklist with a wordlist run of at least 50 entries (wordlist, entries_tested), nested_paths below the routes found, parameters_tested, methods_tested (the HTTP method matrix) and static_reviewed (docs and JavaScript read for routes). ffuf wordlists are in /opt/wordlists in the Docker image (common.txt, api.txt, params.txt, subdomains.txt). A 404 on a few guessed paths is not exhaustive: record needs_follow_up until the checklist is done. If every path answers the same JSON or 404, the host may be a catch-all or a secondary virtual host: find the main host before recording.",
    "read_only": false,
    "category": "coverage",
    "schema": {
     "properties": {
+     "discovery_checklist": {
+      "properties": {
+       "entries_tested": {
+        "description": "entries of that wordlist sent, at least 50",
+        "type": "integer"
+       },
+       "methods_tested": {
+        "description": "HTTP methods tried on the routes found, e.g. GET, POST, PUT, DELETE, OPTIONS",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "nested_paths": {
+        "description": "paths fuzzed below routes found, e.g. /api/v1/FUZZ",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "parameters_tested": {
+        "description": "parameter names tried or discovered",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "static_reviewed": {
+        "description": "docs, JavaScript bundles, robots.txt, sitemaps or API specs read for routes",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "wordlist": {
+        "description": "wordlist run against the surface, e.g. /opt/wordlists/common.txt",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
      "evidence": {
       "description": "required for no_issue_found: a fact id, intent id or traffic id that shows the test",
       "type": "string"
@@ -2172,7 +2213,7 @@
       "type": "string"
      },
      "risk_area": {
-      "description": "risk class, e.g. sqli, xss, idor",
+      "description": "risk class, e.g. sqli, xss, idor, content_discovery",
       "type": "string"
      },
      "surface": {

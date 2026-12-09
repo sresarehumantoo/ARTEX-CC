@@ -543,6 +543,9 @@ in wordlists/ of a release archive or checkout. Use common.txt for paths
 (/FUZZ), api.txt for API path segments (/api/FUZZ), subdomains.txt for virtual
 hosts (-H "Host: FUZZ.target") and params.txt for parameter names (?FUZZ=1).
 Run ffuf with -of json and pass the output to ingest_scanner_output.
+record_coverage records a discovery risk area such as content_discovery as
+no_issue_found or ruled_out only with a complete discovery_checklist (see its
+description); record needs_follow_up until then.
 
 ## When to stop
 

@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -135,5 +137,140 @@ func TestRecordCoverageHappyPath(t *testing.T) {
 	}
 	if r.Content != "recorded" {
 		t.Errorf("expected 'recorded', got: %s", r.Content)
+	}
+}
+
+type coverageMockStore struct {
+	mockStore
+	got []CoverageEntry
+}
+
+func (m *coverageMockStore) RecordCoverage(_ context.Context, _ int64, e CoverageEntry) error {
+	m.got = append(m.got, e)
+	return nil
+}
+
+func TestIsDiscoveryRiskArea(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]bool{
+		"content_discovery":      true,
+		"Content Discovery":      true,
+		"route-discovery":        true,
+		"api_endpoint_discovery": true,
+		"routes":                 true,
+		"directory_enumeration":  true,
+		"sqli":                   false,
+		"idor":                   false,
+		"discovery":              false,
+		"subdomain_takeover":     false,
+	} {
+		if got := isDiscoveryRiskArea(in); got != want {
+			t.Errorf("isDiscoveryRiskArea(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestRecordCoverageDiscoveryChecklist(t *testing.T) {
+	t.Parallel()
+	complete := `{"wordlist":"/opt/wordlists/common.txt","entries_tested":391,"nested_paths":["/api/v1/FUZZ"],` +
+		`"parameters_tested":["id","debug"],"methods_tested":["GET","POST","OPTIONS"],"static_reviewed":["/static/app.js"]}`
+	cases := []struct {
+		name     string
+		in       string
+		wantErr  []string
+		wantEvid []string
+		recorded bool
+	}{
+		{
+			name:    "no checklist",
+			in:      `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found","evidence":"traffic:4"}`,
+			wantErr: []string{"needs discovery_checklist", "at least 50 entries", "methods_tested", "needs_follow_up"},
+		},
+		{
+			name:    "ruled out without checklist",
+			in:      `{"surface":"https://t.example","risk_area":"route discovery","outcome":"ruled_out","reason":"all 404"}`,
+			wantErr: []string{"needs discovery_checklist"},
+		},
+		{
+			name: "short wordlist and missing checks",
+			in: `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found",` +
+				`"discovery_checklist":{"wordlist":"mine","entries_tested":12,"methods_tested":["GET"," "]}}`,
+			wantErr: []string{"discovery_checklist incomplete", "entries_tested of at least 50", "nested_paths", "parameters_tested", "static_reviewed"},
+		},
+		{
+			name:     "complete",
+			in:       `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found","evidence":"traffic:4","discovery_checklist":` + complete + `}`,
+			wantEvid: []string{"traffic:4; discovery checklist: wordlist /opt/wordlists/common.txt (391 entries)", "1 nested paths", "2 parameters", "methods GET,POST,OPTIONS", "1 static files"},
+			recorded: true,
+		},
+		{
+			name:     "complete without evidence",
+			in:       `{"surface":"https://t.example","risk_area":"route_discovery","outcome":"ruled_out","reason":"done","discovery_checklist":` + complete + `}`,
+			wantEvid: []string{"discovery checklist: wordlist /opt/wordlists/common.txt"},
+			recorded: true,
+		},
+		{
+			name:     "follow up needs no checklist",
+			in:       `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"needs_follow_up"}`,
+			recorded: true,
+		},
+		{
+			name:     "not applicable needs no checklist",
+			in:       `{"surface":"ssh://t.example","risk_area":"content_discovery","outcome":"not_applicable","reason":"no HTTP service"}`,
+			recorded: true,
+		},
+		{
+			name:     "other risk areas unchanged",
+			in:       `{"surface":"/login","risk_area":"sqli","outcome":"no_issue_found","evidence":"fact-42"}`,
+			wantEvid: []string{"fact-42"},
+			recorded: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ms := &coverageMockStore{}
+			reg := NewRegistry()
+			RegisterScopeTools(reg, ms, 1)
+			tool, _ := reg.Lookup("record_coverage")
+			r, err := tool.Run(context.Background(), json.RawMessage(tc.in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.recorded {
+				if r.IsError || len(ms.got) != 1 {
+					t.Fatalf("want recorded, got %q (%d entries)", r.Content, len(ms.got))
+				}
+				for _, w := range tc.wantEvid {
+					if !strings.Contains(ms.got[0].Evidence, w) {
+						t.Errorf("evidence %q lacks %q", ms.got[0].Evidence, w)
+					}
+				}
+				return
+			}
+			if !r.IsError || len(ms.got) != 0 {
+				t.Fatalf("want refusal, got %q (%d entries)", r.Content, len(ms.got))
+			}
+			for _, w := range tc.wantErr {
+				if !strings.Contains(r.Content, w) {
+					t.Errorf("error %q lacks %q", r.Content, w)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordCoverageDescriptionNamesShippedWordlists(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterScopeTools(reg, &mockStore{}, 1)
+	tool, _ := reg.Lookup("record_coverage")
+	for _, n := range []string{"common.txt", "api.txt", "params.txt", "subdomains.txt"} {
+		if !strings.Contains(tool.Description, n) {
+			t.Errorf("description does not name %s", n)
+		}
+		if _, err := os.Stat(filepath.Join("..", "wordlists", n)); err != nil {
+			t.Errorf("%s: %v", n, err)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -43,18 +44,100 @@ func makeCheckScope(store Store, taskID int64) Tool {
 	}
 }
 
+// minDiscoveryEntries is the smallest wordlist run that counts toward a
+// discovery checklist, so a handful of guessed paths cannot close a route space.
+const minDiscoveryEntries = 50
+
+type discoveryChecklist struct {
+	Wordlist         string   `json:"wordlist"`
+	EntriesTested    int      `json:"entries_tested"`
+	NestedPaths      []string `json:"nested_paths"`
+	ParametersTested []string `json:"parameters_tested"`
+	MethodsTested    []string `json:"methods_tested"`
+	StaticReviewed   []string `json:"static_reviewed"`
+}
+
+func (c discoveryChecklist) Missing() []string {
+	var missing []string
+	if strings.TrimSpace(c.Wordlist) == "" || c.EntriesTested < minDiscoveryEntries {
+		missing = append(missing, fmt.Sprintf("wordlist and entries_tested of at least %d (a real wordlist run, such as /opt/wordlists/common.txt)", minDiscoveryEntries))
+	}
+	if len(nonBlank(c.NestedPaths)) == 0 {
+		missing = append(missing, "nested_paths (discovery below the routes found)")
+	}
+	if len(nonBlank(c.ParametersTested)) == 0 {
+		missing = append(missing, "parameters_tested (parameter discovery)")
+	}
+	if len(nonBlank(c.MethodsTested)) == 0 {
+		missing = append(missing, "methods_tested (HTTP method matrix)")
+	}
+	if len(nonBlank(c.StaticReviewed)) == 0 {
+		missing = append(missing, "static_reviewed (static docs and JavaScript reviewed for routes)")
+	}
+	return missing
+}
+
+func (c discoveryChecklist) Summary() string {
+	return fmt.Sprintf("discovery checklist: wordlist %s (%d entries), %d nested paths, %d parameters, methods %s, %d static files",
+		strings.TrimSpace(c.Wordlist), c.EntriesTested, len(nonBlank(c.NestedPaths)), len(nonBlank(c.ParametersTested)),
+		strings.Join(nonBlank(c.MethodsTested), ","), len(nonBlank(c.StaticReviewed)))
+}
+
+func nonBlank(items []string) []string {
+	var out []string
+	for _, s := range items {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// isDiscoveryRiskArea reports whether a coverage risk area is content or route
+// discovery, where no_issue_found or ruled_out claims the route space explored.
+func isDiscoveryRiskArea(riskArea string) bool {
+	r := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(riskArea)))
+	switch r {
+	case "routes", "endpoints", "api_routes", "directories":
+		return true
+	}
+	for _, k := range []string{"content_discovery", "route_discovery", "endpoint_discovery", "surface_discovery", "directory_discovery",
+		"route_enumeration", "endpoint_enumeration", "directory_enumeration"} {
+		if strings.Contains(r, k) {
+			return true
+		}
+	}
+	return false
+}
+
+var discoveryChecklistGuide = fmt.Sprintf("a wordlist run of at least %d entries (wordlist, entries_tested), nested_paths below the routes found, "+
+	"parameters_tested, methods_tested (the HTTP method matrix) and static_reviewed (docs and JavaScript read for routes)", minDiscoveryEntries)
+
 func makeRecordCoverage(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "record_coverage",
 		Category: CategoryAssets,
 		Description: "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), " +
-			"including negative results, so an absent finding is never read as a clean target.",
+			"including negative results, so an absent finding is never read as a clean target. " +
+			"Content and route discovery (risk_area content_discovery, route_discovery, endpoint_discovery and the like) counts as explored " +
+			"only after real discovery: recording it no_issue_found or ruled_out needs discovery_checklist with " + discoveryChecklistGuide + ". " +
+			"ffuf wordlists are in /opt/wordlists in the Docker image (common.txt, api.txt, params.txt, subdomains.txt). " +
+			"A 404 on a few guessed paths is not exhaustive: record needs_follow_up until the checklist is done. " +
+			"If every path answers the same JSON or 404, the host may be a catch-all or a secondary virtual host: find the main host before recording.",
 		Schema: obj(map[string]any{
 			"surface":   str("what was examined: a URL, endpoint, parameter, host or feature"),
-			"risk_area": str("risk class, e.g. sqli, xss, idor"),
+			"risk_area": str("risk class, e.g. sqli, xss, idor, content_discovery"),
 			"outcome":   enm([]string{"reported", "no_issue_found", "ruled_out", "not_applicable", "needs_follow_up"}, "result for this surface and risk class"),
 			"evidence":  str("required for no_issue_found: a fact id, intent id or traffic id that shows the test"),
 			"reason":    str("required for ruled_out and not_applicable: why"),
+			"discovery_checklist": obj(map[string]any{
+				"wordlist":          str("wordlist run against the surface, e.g. /opt/wordlists/common.txt"),
+				"entries_tested":    intp(fmt.Sprintf("entries of that wordlist sent, at least %d", minDiscoveryEntries)),
+				"nested_paths":      arr(map[string]any{"type": "string"}, "paths fuzzed below routes found, e.g. /api/v1/FUZZ"),
+				"parameters_tested": arr(map[string]any{"type": "string"}, "parameter names tried or discovered"),
+				"methods_tested":    arr(map[string]any{"type": "string"}, "HTTP methods tried on the routes found, e.g. GET, POST, PUT, DELETE, OPTIONS"),
+				"static_reviewed":   arr(map[string]any{"type": "string"}, "docs, JavaScript bundles, robots.txt, sitemaps or API specs read for routes"),
+			}),
 			"intent_id": intp("the intent you are working; renews your claim on it"),
 			"owner":     str(renewOwnerArgDesc),
 		}, "surface", "risk_area", "outcome"),
@@ -64,13 +147,31 @@ func makeRecordCoverage(store Store, taskID int64) Tool {
 			}
 			var a struct {
 				CoverageEntry
-				Owner string `json:"owner"`
+				Owner     string              `json:"owner"`
+				Checklist *discoveryChecklist `json:"discovery_checklist"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
 			}
 			e := a.CoverageEntry
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
+			if isDiscoveryRiskArea(e.RiskArea) && (e.Outcome == "no_issue_found" || e.Outcome == "ruled_out") {
+				if a.Checklist == nil {
+					return errResult("recording " + e.RiskArea + " as " + e.Outcome + " says the route space is explored, which needs discovery_checklist: " +
+						discoveryChecklistGuide + ". Record needs_follow_up until those are done."), nil
+				}
+				if missing := a.Checklist.Missing(); len(missing) > 0 {
+					return errResult("discovery_checklist incomplete, missing: " + strings.Join(missing, "; ") +
+						". Record needs_follow_up until those are done."), nil
+				}
+			}
+			if a.Checklist != nil {
+				if strings.TrimSpace(e.Evidence) == "" {
+					e.Evidence = a.Checklist.Summary()
+				} else {
+					e.Evidence = strings.TrimSpace(e.Evidence) + "; " + a.Checklist.Summary()
+				}
+			}
 			if err := store.RecordCoverage(ctx, taskID, e); err != nil {
 				return errResult(err.Error()), nil
 			}
