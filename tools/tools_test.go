@@ -250,6 +250,10 @@ func (m *mockStore) ListCredentials(_ context.Context, _ int64) ([]Credential, e
 	return nil, nil
 }
 
+func (m *mockStore) CredentialPasswords(context.Context, int64) ([]string, int, error) {
+	return nil, 0, nil
+}
+
 func (m *mockStore) RecordCoverage(_ context.Context, _ int64, _ CoverageEntry) error {
 	return nil
 }

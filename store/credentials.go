@@ -91,6 +91,43 @@ func (s *Store) ListCredentials(ctx context.Context, taskID int64) ([]tools.Cred
 	return out, rows.Err()
 }
 
+// CredentialPasswords returns the task's non-empty stored passwords that read
+// back as plaintext. A row that cannot be decrypted, or is encrypted while no
+// credential key is set, is counted in unreadable rather than failing the
+// whole list.
+func (s *Store) CredentialPasswords(ctx context.Context, taskID int64) ([]string, int, error) {
+	rows, err := s.QueryContext(ctx,
+		`SELECT password FROM task_credentials WHERE task_id = $1 AND password <> '' ORDER BY id`, taskID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []string
+	unreadable := 0
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, 0, err
+		}
+		if strings.HasPrefix(p, "enc:") {
+			if s.credentialKey == nil {
+				unreadable++
+				continue
+			}
+			plain, err := aesGCMDecrypt(s.credentialKey, p[4:])
+			if err != nil {
+				unreadable++
+				continue
+			}
+			p = plain
+		}
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out, unreadable, rows.Err()
+}
+
 // assetURLCredential extracts the userinfo NormalizeAssetURL strips from an
 // asset URL, percent-decoded, with the host it belongs to.
 func assetURLCredential(raw string) (domain, username, password string, ok bool) {

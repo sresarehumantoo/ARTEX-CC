@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
@@ -49,6 +50,9 @@ type Server struct {
 	claudeSession string
 	toolCalls     *toolCallAudit
 	stdioOpts     []server.StdioOption
+
+	maskCreds      bool
+	unreadableSeen atomic.Bool
 }
 
 // Option is a functional option for configuring a Server.
@@ -188,6 +192,7 @@ func (s *Server) addTool(t tools.Tool) {
 			defer s.callHook(tools.IdentityName(ctx))()
 		}
 		res, err := handle(ctx, req)
+		res = s.maskCredentials(ctx, t.Name, res)
 		s.releaseIfSessionEnded(ctx)
 		return res, err
 	})

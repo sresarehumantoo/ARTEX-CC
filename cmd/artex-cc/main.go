@@ -628,6 +628,14 @@ func cmdServe(args []string) {
 	if autonomous {
 		slog.Info("graph_overview tells agents to work autonomously")
 	}
+	maskCredentials, err := boolEnv("ARTEX_MCP_MASK_CREDENTIALS", os.Getenv("ARTEX_MCP_MASK_CREDENTIALS"), false)
+	if err != nil {
+		slog.Error("invalid ARTEX_MCP_MASK_CREDENTIALS", "err", err)
+		os.Exit(1)
+	}
+	if maskCredentials {
+		slog.Info("tool results mask stored passwords of the current engagement")
+	}
 	if engCfg.EndTime != nil {
 		tools.EndTime = engCfg.EndTime
 		slog.Info("engagement SOW window end time set", "end_time", engCfg.EndTime.Format(time.RFC3339))
@@ -816,6 +824,7 @@ func cmdServe(args []string) {
 	}
 	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
 	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
+	srvOpts = append(srvOpts, mcpserver.WithMaskCredentials(maskCredentials))
 	if t != nil {
 		srvOpts = append(srvOpts, mcpserver.WithTraffic(t))
 	}

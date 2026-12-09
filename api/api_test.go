@@ -187,6 +187,9 @@ func (m *mockStore) SaveCredential(context.Context, int64, tools.CredentialInput
 func (m *mockStore) ListCredentials(_ context.Context, _ int64) ([]tools.Credential, error) {
 	return m.listCredentials, m.listCredErr
 }
+func (m *mockStore) CredentialPasswords(context.Context, int64) ([]string, int, error) {
+	return nil, 0, nil
+}
 func (m *mockStore) RecordCoverage(context.Context, int64, tools.CoverageEntry) error { return nil }
 func (m *mockStore) ListCoverageGaps(_ context.Context, _ int64, _ int64) (*tools.CoverageGaps, error) {
 	return m.listCoverageGaps, m.listCoverageErr

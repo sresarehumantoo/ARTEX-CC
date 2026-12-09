@@ -1,0 +1,202 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+)
+
+type credStore struct {
+	tools.Store
+	creds      []tools.Credential
+	unreadable int
+	err        error
+	calls      int
+}
+
+func (c *credStore) ListCredentials(context.Context, int64) ([]tools.Credential, error) {
+	return c.creds, nil
+}
+
+func (c *credStore) CredentialPasswords(context.Context, int64) ([]string, int, error) {
+	c.calls++
+	if c.err != nil {
+		return nil, 0, c.err
+	}
+	var out []string
+	for _, cr := range c.creds {
+		out = append(out, cr.Password)
+	}
+	return out, c.unreadable, nil
+}
+
+func (c *credStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
+	return &tools.WrapupRows{Now: time.Now()}, nil
+}
+
+func (c *credStore) ExportEngagementData(context.Context, int64) (*tools.EngagementExport, error) {
+	return &tools.EngagementExport{
+		Version:     1,
+		Credentials: []map[string]any{{"domain": "app.example", "username": "alice", "password": "Tr0ub4dor&3"}},
+		Findings:    []map[string]any{{"evidence": "login as alice / Tr0ub4dor&3 worked"}},
+	}, nil
+}
+
+func callText(t *testing.T, srv *Server, name string) (string, bool) {
+	t.Helper()
+	resp := srv.MCPServer().HandleMessage(context.Background(), json.RawMessage(
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`))
+	b, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Result.Content) == 0 {
+		t.Fatalf("%s: no content in %s", name, b)
+	}
+	return out.Result.Content[0].Text, out.Result.IsError
+}
+
+func echoTool(name, text string, isErr bool) tools.Tool {
+	return tools.Tool{Name: name, Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		return tools.Result{Content: text, IsError: isErr}, nil
+	}}
+}
+
+var testCreds = []tools.Credential{
+	{ID: 1, Domain: "app.example", Username: "alice", Password: "Tr0ub4dor&3"},
+	{ID: 2, Domain: "app.example", Username: "bob", Password: "admin"},
+	{ID: 3, Domain: "app.example", Username: "carol", Password: "changeme"},
+}
+
+func credServer(st tools.Store, opts ...Option) *Server {
+	reg := tools.NewRegistry()
+	tools.RegisterCredentialTools(reg, st, 1)
+	tools.RegisterExportTools(reg, st, 1, 1)
+	reg.Register(echoTool("echo_text", "logged in as alice with Tr0ub4dor&3, then GET /admin as bob, changeme", false))
+	reg.Register(echoTool("echo_json", `{"operating_mode":"m","note":"pw=Tr0ub4dor&3","path":"/admin","other":"xTr0ub4dor&3"}`, false))
+	reg.Register(echoTool("echo_error", "login failed for Tr0ub4dor&3", true))
+	return New(reg, append([]Option{WithEngagement(st, 1, 1)}, opts...)...)
+}
+
+func TestToolResultsUnmaskedByDefault(t *testing.T) {
+	t.Parallel()
+	st := &credStore{creds: testCreds, err: errors.New("must not be called")}
+	srv := credServer(st)
+	if got, isErr := callText(t, srv, "echo_text"); isErr || !strings.Contains(got, "Tr0ub4dor&3") {
+		t.Errorf("echo_text = %q (error %v), want it unchanged", got, isErr)
+	}
+	if st.calls != 0 {
+		t.Errorf("stored passwords were read %d times with masking off", st.calls)
+	}
+}
+
+func TestToolResultsMaskStoredPasswords(t *testing.T) {
+	t.Parallel()
+	srv := credServer(&credStore{creds: testCreds}, WithMaskCredentials(true))
+	cases := []struct {
+		tool, want string
+		isErr      bool
+	}{
+		{"echo_text", "logged in as alice with [REDACTED:credential], then GET /admin as bob, changeme", false},
+		{"echo_json", `{"operating_mode":"m","note":"pw=[REDACTED:credential]","path":"/admin","other":"xTr0ub4dor&3"}`, false},
+		{"echo_error", "login failed for [REDACTED:credential]", true},
+	}
+	for _, tc := range cases {
+		got, isErr := callText(t, srv, tc.tool)
+		if got != tc.want || isErr != tc.isErr {
+			t.Errorf("%s = %q (error %v), want %q (error %v)", tc.tool, got, isErr, tc.want, tc.isErr)
+		}
+	}
+}
+
+func TestCredentialToolsNeverMasked(t *testing.T) {
+	t.Parallel()
+	srv := credServer(&credStore{creds: testCreds}, WithMaskCredentials(true))
+	got, _ := callText(t, srv, "list_task_credentials")
+	if !strings.Contains(got, `"password":"Tr0ub4dor\u00263"`) {
+		t.Errorf("list_task_credentials masked: %s", got)
+	}
+
+	got, _ = callText(t, srv, "export_engagement")
+	if !strings.Contains(got, `"password":"Tr0ub4dor\u00263"`) {
+		t.Errorf("export_engagement credential record masked: %s", got)
+	}
+	if !strings.Contains(got, `"evidence":"login as alice / [REDACTED:credential] worked"`) {
+		t.Errorf("export_engagement finding not masked: %s", got)
+	}
+}
+
+func TestToolResultsMaskReadablePasswordsWhenSomeAreNot(t *testing.T) {
+	t.Parallel()
+	srv := credServer(&credStore{creds: testCreds, unreadable: 2}, WithMaskCredentials(true))
+	got, isErr := callText(t, srv, "echo_error")
+	if got != "login failed for [REDACTED:credential]" || !isErr {
+		t.Errorf("got %q (error %v)", got, isErr)
+	}
+}
+
+func TestToolResultsWithheldWhenPasswordsUnlisted(t *testing.T) {
+	t.Parallel()
+	srv := credServer(&credStore{err: errors.New("db down")}, WithMaskCredentials(true))
+	got, isErr := callText(t, srv, "echo_text")
+	if !isErr || strings.Contains(got, "Tr0ub4dor") || !strings.Contains(got, "[redaction-skipped]") || !strings.Contains(got, "ARTEX_MCP_MASK_CREDENTIALS") {
+		t.Errorf("got %q (error %v), want the result withheld", got, isErr)
+	}
+}
+
+func TestToolResultsMaskJSONEscapedPasswords(t *testing.T) {
+	t.Parallel()
+	creds := []tools.Credential{
+		{ID: 1, Password: "Tr0ub4dor&3"},
+		{ID: 2, Password: "P<ssw0rd>Long"},
+		{ID: 3, Password: `Pa"ss\w0rd99`},
+	}
+	extra, _ := json.Marshal(map[string]any{"resume_note": `logged in with Tr0ub4dor&3 and P<ssw0rd>Long, then Pa"ss\w0rd99`})
+	inner, _ := json.Marshal(map[string]any{"note": `x Tr0ub4dor&3 y`, "q": `Pa"ss\w0rd99`, "h": "P<ssw0rd>Long"})
+	outer, _ := json.Marshal(map[string]any{"body": string(inner)})
+
+	reg := tools.NewRegistry()
+	reg.Register(echoTool("start_intent_like", "intent 7 started\n"+string(extra), false))
+	reg.Register(echoTool("traffic_like", string(outer), false))
+	srv := New(reg, WithEngagement(&credStore{creds: creds}, 1, 1), WithMaskCredentials(true))
+
+	for _, tool := range []string{"start_intent_like", "traffic_like"} {
+		got, _ := callText(t, srv, tool)
+		if strings.Contains(got, "Tr0ub4dor") || strings.Contains(got, "ssw0rd") || strings.Contains(got, "w0rd99") {
+			t.Errorf("%s leaked an escaped password: %s", tool, got)
+		}
+		if n := strings.Count(got, "[REDACTED:credential]"); n != 3 {
+			t.Errorf("%s: %d masks, want 3: %s", tool, n, got)
+		}
+	}
+}
+
+func TestJSONEscaped(t *testing.T) {
+	t.Parallel()
+	html, _ := json.Marshal("a<b&c")
+	if got := jsonEscaped("a<b&c"); len(got) != 1 || `"`+got[0]+`"` != string(html) {
+		t.Errorf("jsonEscaped(a<b&c) = %q, want the HTML-escaped form only", got)
+	}
+	if got := jsonEscaped(`q"\`); len(got) != 1 || got[0] != `q\"\\` {
+		t.Errorf("jsonEscaped(q\"\\) = %q", got)
+	}
+	if got := jsonEscaped("plain123"); len(got) != 0 {
+		t.Errorf("jsonEscaped(plain123) = %q, want none", got)
+	}
+}

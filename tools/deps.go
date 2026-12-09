@@ -70,6 +70,9 @@ type Store interface {
 	// Credentials
 	SaveCredential(ctx context.Context, taskID int64, cred CredentialInput) (int64, error)
 	ListCredentials(ctx context.Context, taskID int64) ([]Credential, error)
+	// CredentialPasswords returns the task's non-empty stored passwords that
+	// read back as plaintext, and how many could not be decrypted.
+	CredentialPasswords(ctx context.Context, taskID int64) (passwords []string, unreadable int, err error)
 
 	// Coverage
 	RecordCoverage(ctx context.Context, taskID int64, entry CoverageEntry) error
