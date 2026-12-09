@@ -342,10 +342,16 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
+	keys := []string{clientAttemptKey(r), globalAttemptKey}
+	if wait := a.authAttempts.take(keys...); wait > 0 {
+		writeTooManyAttempts(w, wait)
+		return
+	}
 	if bcrypt.CompareHashAndPassword([]byte(cfg.PasswordHash), []byte(body.Password)) != nil {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
+	a.authAttempts.refund(keys...)
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
 	latest, ok := a.loadAuth()
@@ -376,14 +382,24 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
-	if _, live := requestSession(r, cfg, time.Now()); a.authRequired && !live {
+	s, live := requestSession(r, cfg, time.Now())
+	if a.authRequired && !live {
 		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	keys := []string{clientAttemptKey(r), globalAttemptKey}
+	if live {
+		keys = append(keys, "session:"+s.Hash)
+	}
+	if wait := a.authAttempts.take(keys...); wait > 0 {
+		writeTooManyAttempts(w, wait)
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(cfg.PasswordHash), []byte(body.CurrentPassword)) != nil {
 		writeError(w, http.StatusUnauthorized, "invalid current password")
 		return
 	}
+	a.authAttempts.refund(keys...)
 	if len(body.NewPassword) < minPasswordLen {
 		writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
 		return

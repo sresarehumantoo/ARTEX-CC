@@ -49,6 +49,7 @@ type API struct {
 	cookieSecure *bool
 	authMu       sync.Mutex
 	setupToken   string
+	authAttempts attemptLimiter
 }
 
 type Option func(*API)
