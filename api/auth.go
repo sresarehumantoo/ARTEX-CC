@@ -367,8 +367,8 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
-	keys := []string{clientAttemptKey(r), globalAttemptKey}
-	if wait := a.authAttempts.take(keys...); wait > 0 {
+	client := clientAttemptKey(r)
+	if wait := a.authAttempts.take(client); wait > 0 {
 		writeTooManyAttempts(w, wait)
 		return
 	}
@@ -383,7 +383,7 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
-	a.authAttempts.refund(keys...)
+	a.authAttempts.refund(client)
 	if err := a.startSession(w, r, latest); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -412,11 +412,12 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-	keys := []string{clientAttemptKey(r), globalAttemptKey}
+	client := clientAttemptKey(r)
+	var others []string
 	if live {
-		keys = append(keys, "session:"+s.Hash)
+		others = append(others, "session:"+s.Hash)
 	}
-	if wait := a.authAttempts.take(keys...); wait > 0 {
+	if wait := a.authAttempts.take(client, others...); wait > 0 {
 		writeTooManyAttempts(w, wait)
 		return
 	}
@@ -424,7 +425,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid current password")
 		return
 	}
-	a.authAttempts.refund(keys...)
+	a.authAttempts.refund(client, others...)
 	if len(body.NewPassword) < minPasswordLen {
 		writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
 		return

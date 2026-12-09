@@ -110,18 +110,78 @@ func TestAttemptLimiterGlobalCap(t *testing.T) {
 	now := time.Now()
 	l := attemptLimiter{now: func() time.Time { return now }}
 	for i := range authAttemptsGlobal {
-		if wait := l.take("ip:"+strconv.Itoa(i), globalAttemptKey); wait != 0 {
+		if wait := l.take("ip:" + strconv.Itoa(i)); wait != 0 {
 			t.Fatalf("attempt %d refused", i)
 		}
 	}
-	if wait := l.take("ip:fresh", globalAttemptKey); wait <= 0 || wait > authAttemptWindow {
+	if wait := l.take("ip:fresh"); wait <= 0 || wait > authAttemptWindow {
 		t.Fatalf("global cap not applied: %v", wait)
 	}
 	if _, counted := l.windows["ip:fresh"]; counted {
 		t.Fatal("refused attempt was counted")
 	}
 	now = now.Add(authAttemptWindow)
-	if wait := l.take("ip:fresh", globalAttemptKey); wait != 0 {
+	if wait := l.take("ip:fresh"); wait != 0 {
 		t.Fatalf("global cap after the window: %v", wait)
+	}
+}
+
+func TestAttemptLimiterTrustedClientSkipsGlobalCap(t *testing.T) {
+	now := time.Now()
+	l := attemptLimiter{now: func() time.Time { return now }}
+	const operator = "ip:operator"
+	if wait := l.take(operator); wait != 0 {
+		t.Fatalf("first attempt: %v", wait)
+	}
+	l.refund(operator)
+	flood := func() {
+		t.Helper()
+		for i := range authAttemptsGlobal {
+			if wait := l.take("ip:" + strconv.Itoa(i)); wait != 0 {
+				t.Fatalf("flood attempt %d refused", i)
+			}
+		}
+	}
+	flood()
+	if wait := l.take("ip:stranger"); wait == 0 {
+		t.Fatal("untrusted client passed the global cap")
+	}
+	if wait := l.take(operator); wait != 0 {
+		t.Fatalf("trusted client held by the global cap: %v", wait)
+	}
+	if got := l.windows[globalAttemptKey].attempts; got != authAttemptsGlobal+1 {
+		t.Fatalf("trusted attempt not counted globally: %d", got)
+	}
+	for i := 1; i < authAttemptsPerKey; i++ {
+		if wait := l.take(operator); wait != 0 {
+			t.Fatalf("trusted attempt %d refused", i)
+		}
+	}
+	if wait := l.take(operator); wait == 0 {
+		t.Fatal("trusted client passed its own cap")
+	}
+
+	now = now.Add(sessionMaxLifetime)
+	flood()
+	if wait := l.take(operator); wait == 0 {
+		t.Fatal("trust outlived sessionMaxLifetime")
+	}
+}
+
+func TestAttemptLimiterTrustedBound(t *testing.T) {
+	now := time.Now()
+	l := attemptLimiter{now: func() time.Time { return now }}
+	for i := range maxTrustedClients + 10 {
+		now = now.Add(time.Second)
+		l.refund("ip:" + strconv.Itoa(i))
+	}
+	if len(l.trusted) != maxTrustedClients {
+		t.Fatalf("trusted: %d, want %d", len(l.trusted), maxTrustedClients)
+	}
+	if _, ok := l.trusted["ip:0"]; ok {
+		t.Fatal("oldest trusted client kept")
+	}
+	if _, ok := l.trusted["ip:"+strconv.Itoa(maxTrustedClients+9)]; !ok {
+		t.Fatal("newest trusted client dropped")
 	}
 }
