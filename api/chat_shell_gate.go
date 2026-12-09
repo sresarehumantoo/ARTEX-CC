@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/user"
@@ -21,8 +23,8 @@ import (
 // Workspace is where a Bash command runs: relative paths resolve against
 // Cwd, and the gate reads scripts only below Root. The zero value resolves
 // against the server's own directory and reads no scripts. With Drop, the
-// gate opens files only as the conversation's executor, UID and GID, and
-// opens none when it has no executor ids.
+// gate opens, stats and lists files only as the conversation's executor, UID
+// and GID, and does none of these when it has no executor ids.
 type Workspace struct {
 	Root     string
 	Cwd      string
@@ -1581,20 +1583,40 @@ func (s *hostScan) defaultConfigs() {
 		if h == "" {
 			continue
 		}
-		if p := filepath.Join(h, ".ssh", "config"); exists(p) {
+		if p := filepath.Join(h, ".ssh", "config"); exists(p, s.ws) {
 			s.config(p, 0)
 		}
 	}
-	if exists(sshSystemConfig) {
+	if exists(sshSystemConfig, s.ws) {
 		s.system = true
 		s.config(sshSystemConfig, 0)
 		s.system = false
 	}
 }
 
-func exists(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
+// exists reports whether p exists as the command sees it. With ws.Drop, a
+// path the executor cannot reach counts as missing, since its tool could not
+// read it either, and any other failure as present, so the read that follows
+// fails closed.
+func exists(p string, ws Workspace) bool {
+	_, err := statAs(ws, p, os.Lstat)
+	if !ws.Drop {
+		return err == nil
+	}
+	return err == nil || !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, fs.ErrPermission)
+}
+
+// statAs is stat of path, run as the executor with ws.Drop.
+func statAs(ws Workspace, path string, stat func(string) (fs.FileInfo, error)) (fs.FileInfo, error) {
+	if !ws.Drop {
+		return stat(path)
+	}
+	var fi fs.FileInfo
+	err := asExecutor(ws.UID, ws.GID, func() (err error) {
+		fi, err = stat(path)
+		return err
+	})
+	return fi, err
 }
 
 // canonicalHosts calls add for the names ssh canonicalizes a destination
@@ -1748,7 +1770,17 @@ func (s *hostScan) include(pattern string, depth int) {
 		s.limited = true
 		return
 	}
-	matches, err := filepath.Glob(pattern)
+	// As the executor, so the read cap never counts files it cannot list.
+	var matches []string
+	var err error
+	if s.ws.Drop {
+		err = asExecutor(s.ws.UID, s.ws.GID, func() (err error) {
+			matches, err = filepath.Glob(pattern)
+			return err
+		})
+	} else {
+		matches, err = filepath.Glob(pattern)
+	}
 	if err != nil {
 		return
 	}
@@ -1887,7 +1919,10 @@ func readGateFile(path string, ws Workspace, confine bool) ([]byte, bool) {
 	}
 	var f *os.File
 	if ws.Drop {
-		f, err = openAsExecutor(path, ws.UID, ws.GID)
+		err = asExecutor(ws.UID, ws.GID, func() (err error) {
+			f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // checked above, and again on the open file
+			return err
+		})
 	} else {
 		f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // checked above, and again on the open file
 	}

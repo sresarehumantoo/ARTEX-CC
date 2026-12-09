@@ -752,7 +752,9 @@ func TestSSHDefaultConfigReads(t *testing.T) {
 		return nil, false
 	}}
 	s.command("ssh x.htb")
-	if want := []string{filepath.Join(root, ".ssh", "config")}; !slices.Equal(reads, want) {
+	// With no executor ids nothing can be checked as the executor, so the
+	// missing system config counts as present and is tried too.
+	if want := []string{filepath.Join(root, ".ssh", "config"), sshSystemConfig}; !slices.Equal(reads, want) {
 		t.Errorf("under Drop read %v, want %v", reads, want)
 	}
 	for i := range maxSSHConfigFiles {
@@ -1045,6 +1047,95 @@ func TestReadGateFileAsExecutor(t *testing.T) {
 		}
 		if _, err := os.ReadFile(secret); err != nil { //nolint:gosec // test file
 			t.Fatalf("the server lost its credentials: %v", err)
+		}
+	}
+}
+
+// TestGateExistsAsExecutor needs root on Linux, like
+// TestReadGateFileAsExecutor.
+func TestGateExistsAsExecutor(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("needs root on Linux")
+	}
+	const uid, gid = 10008, 20008
+	t.Setenv("HOME", t.TempDir())
+	top := t.TempDir()
+	for _, d := range []string{filepath.Dir(top), top} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kubeconfig := []byte("clusters:\n- cluster:\n    server: https://secret.example.com\n")
+	closed := filepath.Join(top, "closed")
+	for _, d := range []string{filepath.Join(closed, "d"), filepath.Join(top, "open")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxSSHConfigFiles + 1 {
+		if err := os.WriteFile(filepath.Join(closed, fmt.Sprintf("%d.conf", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hidden := filepath.Join(closed, "config")
+	unreadable := filepath.Join(top, "open", "root-only")
+	readable := filepath.Join(top, "open", "config")
+	for path, mode := range map[string]os.FileMode{hidden: 0o644, unreadable: 0o600, readable: 0o644} {
+		if err := os.WriteFile(path, kubeconfig, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drop := Workspace{Root: top, Cwd: top, Drop: true, UID: uid, GID: gid}
+	server := Workspace{Root: top, Cwd: top}
+	for _, c := range []struct {
+		cmd     string
+		ws      Workspace
+		want    []string
+		blocked string
+		limited bool
+	}{
+		{"kubectl --kubeconfig " + hidden + " get pods", drop, nil, "", false},
+		{"KUBECONFIG=" + hidden + " kubectl get pods", drop, nil, "", false},
+		{"kubectl --kubeconfig " + filepath.Join(hidden, "x") + " get pods", drop, nil, "", false},
+		{"kubectl --kubeconfig " + unreadable + " get pods", drop, nil, unreadable, false},
+		{"kubectl --kubeconfig " + readable + " get pods", drop, []string{"secret.example.com"}, "", false},
+		{"cp f " + filepath.Join(closed, "d") + " && KUBECONFIG=" + filepath.Join(closed, "d", "config") + " kubectl get pods", drop, nil, "", false},
+		{"ssh -o 'Include " + filepath.Join(closed, "*.conf") + "' x.htb", drop, []string{"x.htb"}, "", false},
+		{"kubectl --kubeconfig " + hidden + " get pods", server, []string{"secret.example.com"}, "", false},
+		{"cp f " + filepath.Join(closed, "d") + " && KUBECONFIG=" + filepath.Join(closed, "d", "config") + " kubectl get pods", server, nil, filepath.Join(closed, "d", "config"), false},
+		{"ssh -o 'Include " + filepath.Join(closed, "*.conf") + "' x.htb", server, []string{"x.htb"}, "", true},
+	} {
+		sc := newShellCommand(c.cmd, c.ws)
+		if got := sc.targets(); !slices.Equal(got, c.want) || sc.cfgUnreadable != c.blocked || sc.hostsLimited != c.limited {
+			t.Errorf("%q, drop %v: got %v, unreadable %q, limited %v, want %v, %q, %v", c.cmd, c.ws.Drop, got, sc.cfgUnreadable, sc.hostsLimited, c.want, c.blocked, c.limited)
+		}
+	}
+}
+
+func TestGateExistsAsServer(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := Workspace{Root: dir, Cwd: dir}
+	for _, c := range []struct {
+		path               string
+		exists, unreadable bool
+	}{
+		{file, true, true},
+		{dir, true, false},
+		{filepath.Join(dir, "missing"), false, false},
+		{filepath.Join(file, "x"), false, false},
+	} {
+		if got := exists(c.path, ws); got != c.exists {
+			t.Errorf("exists(%s) = %v, want %v", c.path, got, c.exists)
+		}
+		if got := unreadableConfig(c.path, ws); got != c.unreadable {
+			t.Errorf("unreadableConfig(%s) = %v, want %v", c.path, got, c.unreadable)
 		}
 	}
 }

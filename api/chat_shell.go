@@ -1196,7 +1196,7 @@ func (s *configScan) writes(seg segment) {
 // below each of dirs, and the directories the writedir values name or a
 // write value names that exists as one, any file below which the command
 // may write.
-func (s *configScan) written(homes, dirs []string) (files map[string]bool, into []string) {
+func (s *configScan) written(homes, dirs []string, ws Workspace) (files map[string]bool, into []string) {
 	files = map[string]bool{}
 	for _, v := range s.values {
 		if v.name != "write" && v.name != "writedir" {
@@ -1206,7 +1206,7 @@ func (s *configScan) written(homes, dirs []string) (files map[string]bool, into 
 		for _, p := range paths {
 			p = filepath.Clean(p)
 			files[p] = true
-			if fi, err := os.Stat(p); v.name == "writedir" || err == nil && fi.IsDir() {
+			if fi, err := statAs(ws, p, os.Stat); v.name == "writedir" || err == nil && fi.IsDir() {
 				into = append(into, p)
 			}
 		}
@@ -1643,7 +1643,7 @@ func (c *shellCommand) configFileTargets() []string {
 		if seen[path] {
 			return
 		}
-		if !exists(path) {
+		if !exists(path, c.ws) {
 			// The command may write it before the tool reads it.
 			clean := filepath.Clean(path)
 			if written[clean] || slices.ContainsFunc(writtenDirs, func(d string) bool { return strings.HasPrefix(clean, d+string(filepath.Separator)) }) {
@@ -1665,7 +1665,7 @@ func (c *shellCommand) configFileTargets() []string {
 			}
 		}
 		if !f.ok {
-			if !c.tooManyReads && unreadableConfig(path) {
+			if !c.tooManyReads && unreadableConfig(path, c.ws) {
 				block(path)
 			}
 			return
@@ -1731,7 +1731,7 @@ func (c *shellCommand) configFileTargets() []string {
 		scanned = len(texts)
 		dirs = s.dirs(start, c.defaultHomes(), block)
 		homes = s.homes(c.defaultHomes(), dirs, block)
-		written, writtenDirs = s.written(homes, dirs)
+		written, writtenDirs = s.written(homes, dirs, c.ws)
 		switch {
 		case s.tools["kube"] && !done["kube"]:
 			done["kube"] = true
@@ -1883,7 +1883,7 @@ func (c *shellCommand) configScripts(line, dir string, seen map[string]bool) []s
 				paths = append(paths, c.scriptPaths(filepath.Join(dir, script))...)
 			}
 			for _, p := range paths {
-				if seen[p] || !exists(p) {
+				if seen[p] || !exists(p, c.ws) {
 					continue
 				}
 				seen[p] = true
@@ -1921,10 +1921,12 @@ func (c *shellCommand) defaultHomes() []string {
 // unreadableConfig reports whether path, which the gate failed to read,
 // is a file a tool can still read. A path that does not exist, a
 // directory and /dev/null hold no config; a link to /dev/null, such as
-// /dev/stdin, may be another file in the tool's process.
-func unreadableConfig(path string) bool {
-	fi, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+// /dev/stdin, may be another file in the tool's process. With ws.Drop the
+// path is checked as the executor, and one it cannot reach holds no config,
+// so a block never tells the agent a path it could not see exists.
+func unreadableConfig(path string, ws Workspace) bool {
+	fi, err := statAs(ws, path, os.Stat)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || ws.Drop && errors.Is(err, fs.ErrPermission) {
 		return false
 	}
 	if err != nil {
