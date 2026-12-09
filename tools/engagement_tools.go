@@ -350,4 +350,3 @@ func makeListCoverageGaps(store Store, taskID, explorationID int64) Tool {
 		},
 	}
 }
-

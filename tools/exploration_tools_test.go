@@ -1134,7 +1134,7 @@ func TestProveGoalWarnsUnrestoredChanges(t *testing.T) {
 	t.Parallel()
 	ms := &proveGoalChangesStore{
 		explorationMockStore: *newExplorationMockStore(),
-		changes: []TargetChange{{ID: 7, Target: "srv", Resource: "/etc/shadow"}},
+		changes:              []TargetChange{{ID: 7, Target: "srv", Resource: "/etc/shadow"}},
 	}
 	goalNode := &Node{ID: 1, Kind: KindGoal, State: "open", Payload: map[string]any{"text": "pwn"}}
 	findingNode := &Node{ID: 2, Kind: KindFinding, State: "done", Payload: map[string]any{}}

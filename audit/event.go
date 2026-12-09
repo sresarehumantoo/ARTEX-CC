@@ -93,7 +93,7 @@ var reservedKeys = map[string]bool{
 	"service.name": true, "service.namespace": true,
 	"service.version": true, "service.instance.id": true,
 	"deployment.environment": true,
-	"artex.engagement_id": true,
+	"artex.engagement_id":    true,
 }
 
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
