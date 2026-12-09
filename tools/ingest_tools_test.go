@@ -15,6 +15,7 @@ type ingestMockStore struct {
 	addFindID   int64
 	addFindErr  error
 	insertCount int
+	facts       []map[string]any
 }
 
 func (m *ingestMockStore) InsertAsset(_ context.Context, _ int64, _ AssetInput) (int64, error) {
@@ -23,6 +24,11 @@ func (m *ingestMockStore) InsertAsset(_ context.Context, _ int64, _ AssetInput) 
 	}
 	m.insertCount++
 	return m.insertedID, nil
+}
+
+func (m *ingestMockStore) AddFact(_ context.Context, _, _ int64, payload map[string]any, _ []int64) (int64, error) {
+	m.facts = append(m.facts, payload)
+	return int64(len(m.facts)), nil
 }
 
 func (m *ingestMockStore) AddFinding(_ context.Context, _ FindingInput) (int64, int64, error) {
@@ -416,6 +422,7 @@ func TestIngestScannerOutputNmapHostStatus(t *testing.T) {
 		FilteredPorts     int      `json:"filtered_ports"`
 		FilteredReasons   []string `json:"filtered_reasons"`
 		InconclusiveCount int      `json:"inconclusive_count"`
+		FactsCreated      int      `json:"facts_created"`
 		InconclusiveHosts []struct {
 			IP              string   `json:"ip"`
 			FilteredPorts   int      `json:"filtered_ports"`
@@ -438,5 +445,13 @@ func TestIngestScannerOutputNmapHostStatus(t *testing.T) {
 		out.InconclusiveHosts[0].FilteredPorts != 1000 ||
 		strings.Join(out.InconclusiveHosts[0].FilteredReasons, ",") != "host-unreach" {
 		t.Errorf("inconclusive_hosts = %+v", out.InconclusiveHosts)
+	}
+	if out.FactsCreated != 1 || len(ms.facts) != 1 {
+		t.Fatalf("facts_created = %d (recorded %d), want 1", out.FactsCreated, len(ms.facts))
+	}
+	f := ms.facts[0]
+	if f["ip"] != "10.0.0.3" || f["filtered_ports"] != 1000 || f["source"] != "tool_output" ||
+		f["summary"] != "nmap: host 10.0.0.3 scan inconclusive (0 open ports; 1000 filtered: host-unreach)" {
+		t.Errorf("fact payload = %v", f)
 	}
 }
