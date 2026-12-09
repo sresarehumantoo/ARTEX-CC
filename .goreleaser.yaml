@@ -30,6 +30,7 @@ archives:
       - NOTICE
       - README.md
       - CHANGELOG.md
+      - wordlists/*.txt
     format_overrides:
       - goos: darwin
         formats:

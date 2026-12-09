@@ -536,6 +536,14 @@ your context fills up:
 You never lose work. Facts, findings, and assets are persisted the moment they
 are recorded.
 
+## Content discovery
+
+Wordlists for ffuf ship with ARTEX: in /opt/wordlists in the Docker image, and
+in wordlists/ of a release archive or checkout. Use common.txt for paths
+(/FUZZ), api.txt for API path segments (/api/FUZZ), subdomains.txt for virtual
+hosts (-H "Host: FUZZ.target") and params.txt for parameter names (?FUZZ=1).
+Run ffuf with -of json and pass the output to ingest_scanner_output.
+
 ## When to stop
 
 Call prove_goal when a finding or fact proves a goal met. A fact proves a goal

@@ -138,6 +138,8 @@ To add [Claude accounts](/docs/configuration/#claude-accounts) by signing in fro
 
 To test a lab running on the Docker host itself, agents in the container can reach it as `host.docker.internal`, which the compose file maps to the host on Linux too. Add that name (or the host's address) to the engagement scope first, or tools refuse it like any other out-of-scope target.
 
+The image includes `nmap`, `nuclei`, `ffuf` and other pentest tools, and four small ffuf wordlists in `/opt/wordlists`: `common.txt` for paths, `api.txt` for API path segments, `subdomains.txt` for virtual hosts and `params.txt` for parameter names, a few hundred entries each. They are a fast first pass, not a replacement for [SecLists](https://github.com/danielmiessler/SecLists) on a deep engagement. Release archives carry the same lists in `wordlists/`.
+
 On an SELinux host (Fedora, RHEL), the container cannot read the bind-mounted `~/.claude` until it is relabeled. Add the overlay that does it:
 
 ```sh

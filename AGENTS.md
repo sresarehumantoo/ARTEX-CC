@@ -43,6 +43,7 @@ egress/            Per-host pacing (ARTEX_NOISE_PROFILE) for proxy traffic and t
 enrich/            DNS and HTTP enrichment logic
 ingest/            Scanner output parsers (nmap, nuclei, httpx, ffuf, masscan)
 internal/fsperm/   Restricts files written by earlier versions to their owner
+wordlists/         ffuf wordlists, installed in /opt/wordlists in the Docker image
 eval/              Evaluation harness
 ```
 
