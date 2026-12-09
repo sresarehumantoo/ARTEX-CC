@@ -169,6 +169,10 @@ func (a *API) handleWorkspaceWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NONBLOCK, 0o600)
+	if errors.Is(err, syscall.ENXIO) {
+		writeError(w, http.StatusBadRequest, "not a regular file")
+		return
+	}
 	if err != nil {
 		workspaceError(w, err)
 		return
