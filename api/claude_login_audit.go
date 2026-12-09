@@ -95,7 +95,7 @@ func (a *claudeLoginAuditor) removed(acct ClaudeAccount) {
 // watchCompletion polls the login status until the sign-in finishes, then
 // emits the completion event. It runs as a goroutine started by the API
 // handlers.
-func (a *claudeLoginAuditor) watchCompletion(logins ClaudeLogins, loginID, method string, start time.Time) {
+func (a *claudeLoginAuditor) watchCompletion(ctx context.Context, logins ClaudeLogins, loginID, method string, start time.Time) {
 	if a == nil || a.emit == nil {
 		return
 	}
@@ -105,7 +105,7 @@ func (a *claudeLoginAuditor) watchCompletion(logins ClaudeLogins, loginID, metho
 	for {
 		select {
 		case <-ticker.C:
-			st, err := logins.Status(context.Background())
+			st, err := logins.Status(ctx)
 			if err != nil || st.ID != loginID {
 				return
 			}

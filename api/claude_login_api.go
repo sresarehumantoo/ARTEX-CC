@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -55,7 +56,7 @@ func (a *API) handleStartClaudeLogin(w http.ResponseWriter, r *http.Request) {
 	st, err := a.logins.Start(r.Context(), req)
 	if err == nil && st.Active() {
 		a.loginAudit.started(st, req.Method)
-		go a.loginAudit.watchCompletion(a.logins, st.ID, req.Method, start)
+		go a.loginAudit.watchCompletion(context.WithoutCancel(r.Context()), a.logins, st.ID, req.Method, start)
 	}
 	writeClaudeLogin(w, http.StatusCreated, st, err)
 }
