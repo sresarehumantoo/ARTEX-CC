@@ -751,7 +751,8 @@ func shellQuote(s string) string {
 
 var (
 	urlTarget      = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s'"<>|;&()]+`)
-	ipv4Target     = regexp.MustCompile(`(?:^|[^\w.])(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2})|-(\d{1,3}))?`)
+	ipv4Target     = regexp.MustCompile(`(?:^|[^\w.])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){3})(?:/(\d{1,2})|-(\d{1,3}))?`)
+	ipv4PortTarget = regexp.MustCompile(`(?:^|[^\w.:/\\-])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){0,2}):(\d{1,5})`)
 	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]):(\d{1,5})\b`)
 )
 
@@ -843,8 +844,10 @@ func newShellCommand(cmd string, ws Workspace) shellCommand {
 }
 
 // targets lists the distinct network targets a shell command names: the
-// host of each URL, IPv4 addresses, both ends of IPv4 CIDRs and of last-octet
-// ranges (10.0.0.1-50), the host of host:port, the bare host names given
+// host of each URL, IPv4 addresses in any form inet_aton reads, both ends
+// of IPv4 CIDRs and of last-octet ranges (10.0.0.1-50), the host of
+// host:port, an unspecified address a client connects to as loopback, the
+// bare host names given
 // to network tools such as nmap, dig and ssh, the remote operands of scp,
 // sftp and rsync, and the hosts in the ssh config files they load, in the
 // command and in the workspace scripts it runs. A bare word elsewhere is not
@@ -861,6 +864,9 @@ func (c *shellCommand) findTargets() []string {
 	seen := map[string]bool{}
 	add := func(t string) {
 		t = strings.ToLower(strings.TrimSuffix(t, "."))
+		if a, ok := parseIPv4(t); ok {
+			t = a.String()
+		}
 		if t == "" || seen[t] || len(out) > maxScopeTargets {
 			return
 		}
@@ -870,7 +876,7 @@ func (c *shellCommand) findTargets() []string {
 		seen[t] = true
 		out = append(out, t)
 	}
-	hosts := hostScan{ws: c.ws, add: add, read: func(path string) ([]byte, bool) {
+	hosts := hostScan{ws: c.ws, add: func(t string) { add(connectHost(t)) }, read: func(path string) ([]byte, bool) {
 		return c.readFile(path, false)
 	}}
 	for _, l := range c.lines {
@@ -901,7 +907,7 @@ func (c *shellCommand) findTargets() []string {
 func extractTargets(s string, add func(string)) {
 	for _, m := range urlTarget.FindAllString(s, -1) {
 		if u, err := url.Parse(m); err == nil {
-			add(u.Hostname())
+			add(connectHost(u.Hostname()))
 		}
 	}
 	for _, loc := range ipv4Target.FindAllStringSubmatchIndex(s, -1) {
@@ -914,8 +920,8 @@ func extractTargets(s string, add func(string)) {
 				m[i] = s[loc[2*i]:loc[2*i+1]]
 			}
 		}
-		a, err := netip.ParseAddr(m[1])
-		if err != nil {
+		a, ok := parseIPv4(m[1])
+		if !ok {
 			continue
 		}
 		switch {
@@ -940,11 +946,76 @@ func extractTargets(s string, add func(string)) {
 			add(a.String())
 		}
 	}
+	for _, loc := range ipv4PortTarget.FindAllStringSubmatchIndex(s, -1) {
+		if end := loc[1]; end < len(s) && (s[end] == '.' || s[end] == ':' || s[end] == '_' || isAlnum(s[end])) {
+			continue
+		}
+		a, ok := parseIPv4(s[loc[2]:loc[3]])
+		port, _ := strconv.Atoi(s[loc[4]:loc[5]])
+		if !ok || a.As4()[0] == 0 || port == 0 || port > 65535 {
+			continue
+		}
+		add(a.String())
+	}
 	for _, m := range hostPortTarget.FindAllStringSubmatch(s, -1) {
 		if port, err := strconv.Atoi(m[2]); err == nil && port > 0 && port <= 65535 {
 			add(m[1])
 		}
 	}
+}
+
+// parseIPv4 reads s as inet_aton does: one to four parts, each decimal,
+// octal after a leading 0 or hex after 0x, the last one filling the bytes
+// the others leave, so 127.1, 2130706433, 0x7f.1 and 0177.0.0.1 are all
+// 127.0.0.1.
+func parseIPv4(s string) (netip.Addr, bool) {
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	var v uint64
+	for i, p := range parts {
+		base := 10
+		switch {
+		case len(p) > 2 && (p[:2] == "0x" || p[:2] == "0X"):
+			p, base = p[2:], 16
+		case len(p) > 1 && p[0] == '0':
+			p, base = p[1:], 8
+		}
+		x, err := strconv.ParseUint(p, base, 32)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		bits := 8
+		if i == len(parts)-1 {
+			bits = 8 * (5 - len(parts))
+		}
+		if x >= 1<<bits {
+			return netip.Addr{}, false
+		}
+		v = v<<bits | x
+	}
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), true
+}
+
+// connectHost is the host a client given h connects to: an unspecified
+// address reaches this host, so it is checked as loopback.
+func connectHost(h string) string {
+	a, ok := parseIPv4(h)
+	if !ok {
+		p, err := netip.ParseAddr(h)
+		if err != nil {
+			return h
+		}
+		a = p.Unmap()
+	}
+	switch {
+	case !a.IsUnspecified():
+		return h
+	case a.Is4():
+		return "127.0.0.1"
+	}
+	return "::1"
 }
 
 func isAlnum(c byte) bool {
@@ -2260,7 +2331,7 @@ func kubeServerHost(v string) (string, bool) {
 		}
 	}
 	h := u.Hostname()
-	return h, h != ""
+	return connectHost(h), h != ""
 }
 
 // SetUserConfig makes conversations load the user-level Claude Code

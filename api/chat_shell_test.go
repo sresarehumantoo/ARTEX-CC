@@ -66,6 +66,160 @@ func TestCommandTargets(t *testing.T) {
 	}
 }
 
+func TestParseIPv4(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+	}{
+		{"127.0.0.1", "127.0.0.1"},
+		{"2130706433", "127.0.0.1"},
+		{"0x7f000001", "127.0.0.1"},
+		{"017700000001", "127.0.0.1"},
+		{"127.1", "127.0.0.1"},
+		{"127.0.1", "127.0.0.1"},
+		{"0x7f.1", "127.0.0.1"},
+		{"0X7F.0.0.0X1", "127.0.0.1"},
+		{"0177.0.0.1", "127.0.0.1"},
+		{"0177.1", "127.0.0.1"},
+		{"169.254.43518", "169.254.169.254"},
+		{"2852039166", "169.254.169.254"},
+		{"10.65535", "10.0.255.255"},
+		{"10.16777215", "10.255.255.255"},
+		{"4294967295", "255.255.255.255"},
+		{"0", "0.0.0.0"},
+		{"0.0.0.0", "0.0.0.0"},
+		{"00", "0.0.0.0"},
+		{"0x0", "0.0.0.0"},
+		{"4294967296", ""},
+		{"256.1", ""},
+		{"1.2.3.256", ""},
+		{"1.2.65536", ""},
+		{"1.2.3.4.5", ""},
+		{"08.1.1.1", ""},
+		{"0x", ""},
+		{"0xg", ""},
+		{"1..2", ""},
+		{"1.2.", ""},
+		{"", ""},
+		{"+1", ""},
+		{"1_000", ""},
+		{"localhost", ""},
+		{"::1", ""},
+	} {
+		a, ok := parseIPv4(c.in)
+		got := ""
+		if ok {
+			got = a.String()
+		}
+		if got != c.want {
+			t.Errorf("parseIPv4(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestCommandTargetsIPv4Forms(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"curl http://2130706433/", []string{"127.0.0.1"}},
+		{"curl http://127.1/", []string{"127.0.0.1"}},
+		{"curl http://0x7f.1:8080/x", []string{"127.0.0.1"}},
+		{"curl http://0177.0.0.1/", []string{"127.0.0.1"}},
+		{"curl http://2852039166/latest/meta-data/", []string{"169.254.169.254"}},
+		{"curl http://0.0.0.0:5432/", []string{"127.0.0.1"}},
+		{"curl http://0/", []string{"127.0.0.1"}},
+		{"curl http://[::]:80/", []string{"::1"}},
+		{"curl 0177.0.0.1", []string{"127.0.0.1"}},
+		{"curl 0x7f.0.0.1/x", []string{"127.0.0.1"}},
+		{"curl 010.0.0.1", []string{"8.0.0.1"}},
+		{"nmap 0x0a.0.0.0/24", []string{"10.0.0.0", "10.0.0.255"}},
+		{"curl 127.1:8080", []string{"127.0.0.1"}},
+		{"wget -q 2130706433:80/x", []string{"127.0.0.1"}},
+		{"curl user@0x7f.1:443", []string{"127.0.0.1"}},
+		{"nc 2130706433 22", []string{"127.0.0.1"}},
+		{"nc -zv 10.1 80", []string{"10.0.0.1"}},
+		{"ssh 127.1", []string{"127.0.0.1"}},
+		{"ssh root@0x7f000001", []string{"127.0.0.1"}},
+		{"ssh -J 0177.1 box.htb", []string{"127.0.0.1", "box.htb"}},
+		{"scp f 2130706433:/tmp", []string{"127.0.0.1"}},
+		{"ping -c1 0", []string{"127.0.0.1"}},
+		{"dig @0x7f.1 example.com", []string{"127.0.0.1", "example.com"}},
+		{"nc 0.0.0.0 5432", []string{"127.0.0.1"}},
+		{"ncat --proxy 127.1:3128 app.example.com 80", []string{"127.0.0.1", "app.example.com"}},
+		{"exec 3<>/dev/tcp/2130706433/80", []string{"127.0.0.1"}},
+		{"bash -i >& /dev/tcp/127.1/4444 0>&1", []string{"127.0.0.1"}},
+		{"cat < /dev/udp/0/53", []string{"127.0.0.1"}},
+		{"exec 3<>/dev/tcp/0.0.0.0/80", []string{"127.0.0.1"}},
+		{"nc -lvnp 4444 0.0.0.0", nil},
+		{"nc -l 0 4444", nil},
+		{"ncat --listen 0.0.0.0 4444", nil},
+		{"nc 0.0.0.0 4444 -l", nil},
+		{"nc -lv 10.1 4444", []string{"10.0.0.1"}},
+		{"python3 -m http.server --bind 0.0.0.0 8000", nil},
+		{"python3 -m http.server --bind 0 8000", nil},
+		{"socat TCP-LISTEN:8080,bind=0x0.0.0.0 -", nil},
+		{"nc -zv db.corp 22", []string{"db.corp"}},
+		{"traceroute -n edge.example.co.uk 60", []string{"edge.example.co.uk"}},
+		{"nc db.corp 5432 1234", []string{"db.corp"}},
+		{"sleep 3600", nil},
+		{"head -n 2130706433 file.txt", nil},
+		{"echo 1.2.3", nil},
+		{"pip install requests==2.31.0", nil},
+		{"go install golang.org/x/tools/gopls@v0.14.2", nil},
+		{"python3 -c 'print(1.5/3)'", nil},
+		{"docker run -p 8080:80 nginx", nil},
+		{"docker run -p 127.1:8080:80 nginx", nil},
+		{"date +%H:%M; echo 12:30", nil},
+		{"docker pull redis:7.2", nil},
+		{"tar -czf app-1.2:80.tgz src", nil},
+		{"cat /var/log/1.2:3", nil},
+		{"awk '{print $1}' 2130706433", nil},
+		{"ssh 1.2.3", []string{"1.2.0.3"}},
+		{"ping 22", nil},
+	} {
+		if got := newShellCommand(c.cmd, Workspace{}).targets(); !slices.Equal(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestCheckCommandIPv4Forms(t *testing.T) {
+	for _, c := range []struct {
+		cmd     string
+		inScope []string
+		blocked bool
+	}{
+		{"curl http://2130706433/", nil, true},
+		{"curl http://2130706433/", []string{"127.0.0.1"}, false},
+		{"curl http://127.1/", nil, true},
+		{"curl http://0x7f.1/", []string{"127.0.0.1"}, false},
+		{"curl http://0177.0.0.1/", nil, true},
+		{"curl http://0.0.0.0:5432/", nil, true},
+		{"curl http://0.0.0.0:5432/", []string{"127.0.0.1"}, false},
+		{"curl http://0:8080/", nil, true},
+		{"nc 2130706433 22", nil, true},
+		{"ssh 127.1", nil, true},
+		{"ssh 127.1", []string{"127.0.0.1"}, false},
+		{"exec 3<>/dev/tcp/2130706433/80", nil, true},
+		{"curl http://10.5/", []string{"10.0.0.5"}, false},
+		{"curl http://10.5/", []string{"10.5"}, true},
+		{"curl 2852039166:80/latest/meta-data/", []string{"10.0.0.5"}, true},
+		{"nc -lvnp 4444 0.0.0.0", nil, false},
+		{"python3 -m http.server --bind 0.0.0.0 8000", nil, false},
+		{"docker run -p 8080:80 nginx", nil, false},
+		{"echo 1.2.3 && sleep 3600", nil, false},
+	} {
+		store := &mockStore{inScope: c.inScope}
+		msg, _, err := checkCommand(context.Background(), store, 1, c.cmd, Workspace{})
+		if err != nil {
+			t.Fatalf("%q: %v", c.cmd, err)
+		}
+		if blocked := msg != ""; blocked != c.blocked {
+			t.Errorf("%q with scope %v: blocked %v (%q), want %v", c.cmd, c.inScope, blocked, msg, c.blocked)
+		}
+	}
+}
+
 func TestCommandTargetsBareHosts(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "notes.io"), nil, 0o600); err != nil {

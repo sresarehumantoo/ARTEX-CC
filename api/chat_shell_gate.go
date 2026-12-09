@@ -1296,12 +1296,15 @@ func printfText(format string, args []string) (string, bool) {
 // -F an ssh_config file, whose hosts are read too. With sshConfig, the tool
 // connects over ssh, which reads the default user and system config unless
 // -F is given. programFlags take a local program the tool runs in place of
-// ssh, which is read like a script.
+// ssh, which is read like a script. With one of listenFlags, a positional
+// address is one the tool binds, so an unspecified one is not this host's
+// loopback.
 type hostTool struct {
 	hostFlags    []string
 	valueFlags   []string
 	shellFlags   []string
 	programFlags []string
+	listenFlags  []string
 	positional   bool
 	firstOnly    bool
 	remotePaths  bool
@@ -1314,7 +1317,7 @@ var (
 	pingTool  = hostTool{positional: true, bundled: true, valueFlags: []string{"-c", "-i", "-I", "-s", "-t", "-W", "-w", "-l", "-p", "-Q", "-M", "-m"}}
 	traceTool = hostTool{positional: true, bundled: true, valueFlags: []string{"-f", "-m", "-p", "-q", "-w", "-s", "-i", "-z", "-N", "-t", "-g", "-c", "-l", "-P", "-o"}}
 	mtrTool   = hostTool{positional: true, bundled: true, valueFlags: []string{"-F", "-I", "-a", "-f", "-m", "-U", "-P", "-L", "-s", "-B", "-i", "-G", "-Q", "-Z", "-M", "-c", "-o", "-y"}}
-	ncTool    = hostTool{positional: true, bundled: true, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
+	ncTool    = hostTool{positional: true, bundled: true, listenFlags: []string{"-l", "--listen"}, hostFlags: []string{"-x", "--proxy"}, valueFlags: []string{"-p", "-s", "-w", "-i", "-q", "-X", "-e", "-c", "-o", "-O", "-T", "-V", "--sh-exec", "--lua-exec", "--exec", "--output", "--append-output", "--hex-dump", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--max-conns", "--allow", "--allowfile", "--deny", "--denyfile"}}
 	// scp's and sftp's options are OpenSSH 9.9's.
 	scpTool  = hostTool{positional: true, remotePaths: true, bundled: true, sshOptions: true, sshConfig: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, programFlags: []string{"-S"}, valueFlags: []string{"-c", "-F", "-i", "-l", "-o", "-P", "-S", "-X"}}
 	sftpTool = hostTool{positional: true, firstOnly: true, remotePaths: true, bundled: true, sshOptions: true, sshConfig: true, hostFlags: []string{"-J"}, shellFlags: []string{"-D"}, programFlags: []string{"-S"}, valueFlags: []string{"-B", "-b", "-c", "-F", "-i", "-l", "-o", "-P", "-R", "-S", "-s", "-X"}}
@@ -1473,6 +1476,21 @@ func (s *hostScan) command(cmd string) {
 // toolArgs calls add for the hosts a network tool's arguments name.
 func (s *hostScan) toolArgs(tool hostTool, args []string) {
 	defaults, connects := tool.sshConfig, false
+	add := s.add
+	for _, a := range args {
+		f, _, _ := strings.Cut(a, "=")
+		if tool.bundled && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
+			f, _, _ = shortFlag(a, tool.listenFlags, tool.hostFlags, tool.valueFlags, tool.shellFlags)
+		}
+		if slices.Contains(tool.listenFlags, f) {
+			add = func(t string) {
+				if a, err := netip.ParseAddr(t); err != nil || !a.IsUnspecified() {
+					s.add(t)
+				}
+			}
+			break
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.HasPrefix(a, "-") {
@@ -1528,7 +1546,7 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 			connects = true
 			s.dest(strings.TrimPrefix(a, "@"))
 		} else {
-			hostWord(strings.TrimPrefix(a, "@"), s.add)
+			hostWord(strings.TrimPrefix(a, "@"), add)
 		}
 		if tool.firstOnly {
 			break
@@ -1856,7 +1874,7 @@ func shortFlag(a string, flags ...[]string) (string, string, bool) {
 }
 
 // hostWord adds w, minus a user@ prefix and a :port suffix, when it is an IP
-// address or a name that ends in a public suffix or a lab TLD.
+// address, in any form inet_aton reads, or a name that ends in a public suffix or a lab TLD.
 func hostWord(w string, add func(string)) {
 	if strings.Contains(w, "://") {
 		return
@@ -1877,6 +1895,15 @@ func hostWord(w string, add func(string)) {
 	}
 	if h, _, ok := strings.Cut(w, ":"); ok {
 		w = h
+	}
+	if a, ok := parseIPv4(w); ok {
+		// A bare port or count, such as nc's 22, reads as 0.0.0.22; nothing
+		// listens in 0.0.0.0/8 but 0.0.0.0 itself, which is this host.
+		if a.As4()[0] == 0 && !a.IsUnspecified() {
+			return
+		}
+		add(a.String())
+		return
 	}
 	h := strings.ToLower(strings.TrimSuffix(w, "."))
 	if !hostName.MatchString(h) {
