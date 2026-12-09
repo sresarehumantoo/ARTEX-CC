@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -119,7 +120,7 @@ func (a *API) handleWorkspaceRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		workspaceError(w, err)
 		return
@@ -132,6 +133,10 @@ func (a *API) handleWorkspaceRead(w http.ResponseWriter, r *http.Request) {
 	}
 	if info.IsDir() {
 		writeError(w, http.StatusBadRequest, "path is a directory")
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file")
 		return
 	}
 	switch strings.ToLower(filepath.Ext(rel)) {
@@ -159,9 +164,22 @@ func (a *API) handleWorkspaceWrite(w http.ResponseWriter, r *http.Request) {
 		workspaceError(w, err)
 		return
 	}
-	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if info, err := root.Stat(rel); err == nil && !info.Mode().IsRegular() {
+		writeError(w, http.StatusBadRequest, "not a regular file")
+		return
+	}
+	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		workspaceError(w, err)
+		return
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		if err != nil {
+			workspaceError(w, err)
+		} else {
+			writeError(w, http.StatusBadRequest, "not a regular file")
+		}
 		return
 	}
 	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, maxWorkspaceUploadBytes))
