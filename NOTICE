@@ -32,9 +32,11 @@ modified by SREsAreHumanToo starting 2026-11-21:
   web/src/index.css
 
 The wordlists in wordlists/ (common.txt, api.txt, subdomains.txt and
-params.txt) are copied unchanged from ARTEX's wordlists/ directory, where they
-were curated for ARTEX and are licensed under the GNU Affero General Public
-License, version 3. The Docker image installs them in /opt/wordlists.
+params.txt) are copied unchanged from ARTEX's wordlists/ directory at commit
+a716692ebb05c378462e8f13d9b5ce77b7514846, where they were curated for ARTEX and
+are licensed under the GNU Affero General Public License, version 3. The Docker
+image installs them in /opt/wordlists and the .deb in
+/usr/share/artex-cc/wordlists.
 
 The rest of the program is original work by SREsAreHumanToo. As part of this
 combined work it is distributed under the same license.

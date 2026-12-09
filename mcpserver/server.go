@@ -538,14 +538,16 @@ are recorded.
 
 ## Content discovery
 
-Wordlists for ffuf ship with ARTEX: in /opt/wordlists in the Docker image, and
-in wordlists/ of a release archive or checkout. Use common.txt for paths
+Wordlists for ffuf ship with ARTEX: in /opt/wordlists in the Docker image, in
+/usr/share/artex-cc/wordlists from the .deb, and in wordlists/ of a release
+archive or checkout. Use common.txt for paths
 (/FUZZ), api.txt for API path segments (/api/FUZZ), subdomains.txt for virtual
 hosts (-H "Host: FUZZ.target") and params.txt for parameter names (?FUZZ=1).
 Run ffuf with -of json and pass the output to ingest_scanner_output.
 record_coverage records a discovery risk area such as content_discovery as
 no_issue_found or ruled_out only with a complete discovery_checklist (see its
-description); record needs_follow_up until then.
+description); until then record needs_follow_up, or not_applicable with a
+reason when discovery is out of scope or not permitted.
 
 ## When to stop
 
