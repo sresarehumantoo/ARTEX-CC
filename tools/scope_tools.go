@@ -77,12 +77,6 @@ func (c discoveryChecklist) Missing() []string {
 	return missing
 }
 
-func (c discoveryChecklist) Summary() string {
-	return fmt.Sprintf("discovery checklist: wordlist %s (%d entries), %d nested paths, %d parameters, methods %s, %d static files",
-		strings.TrimSpace(c.Wordlist), c.EntriesTested, len(nonBlank(c.NestedPaths)), len(nonBlank(c.ParametersTested)),
-		strings.Join(nonBlank(c.MethodsTested), ","), len(nonBlank(c.StaticReviewed)))
-}
-
 func nonBlank(items []string) []string {
 	var out []string
 	for _, s := range items {
@@ -98,11 +92,11 @@ func nonBlank(items []string) []string {
 func isDiscoveryRiskArea(riskArea string) bool {
 	r := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(riskArea)))
 	switch r {
-	case "routes", "endpoints", "api_routes", "directories":
+	case "routes", "endpoints", "api_routes", "directories", "forced_browsing":
 		return true
 	}
 	for _, k := range []string{"content_discovery", "route_discovery", "endpoint_discovery", "surface_discovery", "directory_discovery",
-		"route_enumeration", "endpoint_enumeration", "directory_enumeration"} {
+		"path_discovery", "api_discovery", "route_enumeration", "endpoint_enumeration", "directory_enumeration", "directory_bruteforce", "dir_bruteforce", "path_bruteforce"} {
 		if strings.Contains(r, k) {
 			return true
 		}
@@ -113,6 +107,8 @@ func isDiscoveryRiskArea(riskArea string) bool {
 var discoveryChecklistGuide = fmt.Sprintf("a wordlist run of at least %d entries (wordlist, entries_tested), nested_paths below the routes found, "+
 	"parameters_tested, methods_tested (the HTTP method matrix) and static_reviewed (docs and JavaScript read for routes)", minDiscoveryEntries)
 
+const discoveryFallback = "Until those are done, record needs_follow_up, or not_applicable with a reason when discovery is out of scope or not permitted."
+
 func makeRecordCoverage(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "record_coverage",
@@ -121,8 +117,8 @@ func makeRecordCoverage(store Store, taskID int64) Tool {
 			"including negative results, so an absent finding is never read as a clean target. " +
 			"Content and route discovery (risk_area content_discovery, route_discovery, endpoint_discovery and the like) counts as explored " +
 			"only after real discovery: recording it no_issue_found or ruled_out needs discovery_checklist with " + discoveryChecklistGuide + ". " +
-			"ffuf wordlists are in /opt/wordlists in the Docker image (common.txt, api.txt, params.txt, subdomains.txt). " +
-			"A 404 on a few guessed paths is not exhaustive: record needs_follow_up until the checklist is done. " +
+			"ffuf wordlists (common.txt, api.txt, params.txt, subdomains.txt) are in /opt/wordlists in the Docker image and /usr/share/artex-cc/wordlists from the .deb. " +
+			"A 404 on a few guessed paths is not exhaustive. " + discoveryFallback + " " +
 			"If every path answers the same JSON or 404, the host may be a catch-all or a secondary virtual host: find the main host before recording.",
 		Schema: obj(map[string]any{
 			"surface":   str("what was examined: a URL, endpoint, parameter, host or feature"),
@@ -158,18 +154,10 @@ func makeRecordCoverage(store Store, taskID int64) Tool {
 			if isDiscoveryRiskArea(e.RiskArea) && (e.Outcome == "no_issue_found" || e.Outcome == "ruled_out") {
 				if a.Checklist == nil {
 					return errResult("recording " + e.RiskArea + " as " + e.Outcome + " says the route space is explored, which needs discovery_checklist: " +
-						discoveryChecklistGuide + ". Record needs_follow_up until those are done."), nil
+						discoveryChecklistGuide + ". " + discoveryFallback), nil
 				}
 				if missing := a.Checklist.Missing(); len(missing) > 0 {
-					return errResult("discovery_checklist incomplete, missing: " + strings.Join(missing, "; ") +
-						". Record needs_follow_up until those are done."), nil
-				}
-			}
-			if a.Checklist != nil {
-				if strings.TrimSpace(e.Evidence) == "" {
-					e.Evidence = a.Checklist.Summary()
-				} else {
-					e.Evidence = strings.TrimSpace(e.Evidence) + "; " + a.Checklist.Summary()
+					return errResult("discovery_checklist incomplete, missing: " + strings.Join(missing, "; ") + ". " + discoveryFallback), nil
 				}
 			}
 			if err := store.RecordCoverage(ctx, taskID, e); err != nil {

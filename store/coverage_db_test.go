@@ -199,3 +199,45 @@ func TestCoverageStatsMissingReason(t *testing.T) {
 		t.Error("expected missing_reason gap")
 	}
 }
+
+func TestDiscoveryChecklistKeepsMissingEvidenceGap(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	reg := tools.NewRegistry()
+	tools.RegisterScopeTools(reg, s, 1)
+	tool, _ := reg.Lookup("record_coverage")
+
+	mock.ExpectBegin()
+	mock.ExpectExec("SELECT 1 FROM tasks").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT EXISTS").
+		WillReturnRows(sqlmock.NewRows([]string{"exists", "count"}).AddRow(false, 0))
+	mock.ExpectExec("INSERT INTO coverage_ledger_history").
+		WithArgs(int64(1), "https://t.example", "content_discovery", OutcomeNoIssueFound, "", "", "").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO coverage_ledger").
+		WithArgs(int64(1), "https://t.example", "content_discovery", OutcomeNoIssueFound, "", "", "").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	r, err := tool.Run(context.Background(), []byte(`{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found",
+		"discovery_checklist":{"wordlist":"/opt/wordlists/common.txt","entries_tested":391,"nested_paths":["/api/FUZZ"],
+		"parameters_tested":["id"],"methods_tested":["GET","POST"],"static_reviewed":["/app.js"]}}`))
+	if err != nil || r.IsError {
+		t.Fatalf("record_coverage: %v %s", err, r.Content)
+	}
+
+	mock.ExpectQuery("SELECT surface, risk_area, outcome").
+		WillReturnRows(sqlmock.NewRows([]string{"surface", "risk_area", "outcome", "evidence", "reason", "worker", "updated_at"}).
+			AddRow("https://t.example", "content_discovery", OutcomeNoIssueFound, "", "", "", time.Now()))
+	mock.ExpectQuery("SELECT DISTINCT").WillReturnRows(sqlmock.NewRows([]string{"vulnclass"}))
+	stats, err := s.CoverageStats(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Gaps) != 1 || stats.Gaps[0].Kind != GapMissingEvidence {
+		t.Fatalf("gaps = %v, want one missing_evidence", stats.Gaps)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

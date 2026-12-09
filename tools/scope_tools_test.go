@@ -159,6 +159,14 @@ func TestIsDiscoveryRiskArea(t *testing.T) {
 		"api_endpoint_discovery": true,
 		"routes":                 true,
 		"directory_enumeration":  true,
+		"forced_browsing":        true,
+		"forced browsing":        true,
+		"path_discovery":         true,
+		"api_discovery":          true,
+		"directory_bruteforce":   true,
+		"dir-bruteforce":         true,
+		"login_bruteforce":       false,
+		"password_bruteforce":    false,
 		"sqli":                   false,
 		"idor":                   false,
 		"discovery":              false,
@@ -178,13 +186,13 @@ func TestRecordCoverageDiscoveryChecklist(t *testing.T) {
 		name     string
 		in       string
 		wantErr  []string
-		wantEvid []string
+		wantEvid string
 		recorded bool
 	}{
 		{
 			name:    "no checklist",
 			in:      `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found","evidence":"traffic:4"}`,
-			wantErr: []string{"needs discovery_checklist", "at least 50 entries", "methods_tested", "needs_follow_up"},
+			wantErr: []string{"needs discovery_checklist", "at least 50 entries", "methods_tested", "needs_follow_up", "not_applicable with a reason"},
 		},
 		{
 			name:    "ruled out without checklist",
@@ -195,18 +203,22 @@ func TestRecordCoverageDiscoveryChecklist(t *testing.T) {
 			name: "short wordlist and missing checks",
 			in: `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found",` +
 				`"discovery_checklist":{"wordlist":"mine","entries_tested":12,"methods_tested":["GET"," "]}}`,
-			wantErr: []string{"discovery_checklist incomplete", "entries_tested of at least 50", "nested_paths", "parameters_tested", "static_reviewed"},
+			wantErr: []string{"discovery_checklist incomplete", "entries_tested of at least 50", "nested_paths", "parameters_tested", "static_reviewed", "needs_follow_up", "not_applicable with a reason"},
 		},
 		{
 			name:     "complete",
 			in:       `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found","evidence":"traffic:4","discovery_checklist":` + complete + `}`,
-			wantEvid: []string{"traffic:4; discovery checklist: wordlist /opt/wordlists/common.txt (391 entries)", "1 nested paths", "2 parameters", "methods GET,POST,OPTIONS", "1 static files"},
+			wantEvid: "traffic:4",
 			recorded: true,
 		},
 		{
-			name:     "complete without evidence",
+			name:     "complete without evidence keeps evidence empty",
+			in:       `{"surface":"https://t.example","risk_area":"content_discovery","outcome":"no_issue_found","discovery_checklist":` + complete + `}`,
+			recorded: true,
+		},
+		{
+			name:     "complete ruled out",
 			in:       `{"surface":"https://t.example","risk_area":"route_discovery","outcome":"ruled_out","reason":"done","discovery_checklist":` + complete + `}`,
-			wantEvid: []string{"discovery checklist: wordlist /opt/wordlists/common.txt"},
 			recorded: true,
 		},
 		{
@@ -222,7 +234,7 @@ func TestRecordCoverageDiscoveryChecklist(t *testing.T) {
 		{
 			name:     "other risk areas unchanged",
 			in:       `{"surface":"/login","risk_area":"sqli","outcome":"no_issue_found","evidence":"fact-42"}`,
-			wantEvid: []string{"fact-42"},
+			wantEvid: "fact-42",
 			recorded: true,
 		},
 	}
@@ -241,10 +253,8 @@ func TestRecordCoverageDiscoveryChecklist(t *testing.T) {
 				if r.IsError || len(ms.got) != 1 {
 					t.Fatalf("want recorded, got %q (%d entries)", r.Content, len(ms.got))
 				}
-				for _, w := range tc.wantEvid {
-					if !strings.Contains(ms.got[0].Evidence, w) {
-						t.Errorf("evidence %q lacks %q", ms.got[0].Evidence, w)
-					}
+				if ms.got[0].Evidence != tc.wantEvid {
+					t.Errorf("evidence = %q, want %q", ms.got[0].Evidence, tc.wantEvid)
 				}
 				return
 			}
@@ -265,6 +275,11 @@ func TestRecordCoverageDescriptionNamesShippedWordlists(t *testing.T) {
 	reg := NewRegistry()
 	RegisterScopeTools(reg, &mockStore{}, 1)
 	tool, _ := reg.Lookup("record_coverage")
+	for _, w := range []string{"/opt/wordlists", "/usr/share/artex-cc/wordlists", "not_applicable with a reason"} {
+		if !strings.Contains(tool.Description, w) {
+			t.Errorf("description does not mention %s", w)
+		}
+	}
 	for _, n := range []string{"common.txt", "api.txt", "params.txt", "subdomains.txt"} {
 		if !strings.Contains(tool.Description, n) {
 			t.Errorf("description does not name %s", n)
