@@ -136,6 +136,10 @@ func (a *API) flushChanges() {
 	}
 }
 
+// sseKeepaliveEvery is how often event streams send a keepalive and recheck
+// that the session they were opened with is still live.
+var sseKeepaliveEvery = 15 * time.Second
+
 func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -153,7 +157,7 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(": connected\n\n"))
 	flusher.Flush()
 
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(sseKeepaliveEvery)
 	defer ticker.Stop()
 
 	for {
@@ -166,6 +170,9 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte("\n\n"))
 			flusher.Flush()
 		case <-ticker.C:
+			if !a.sessionLive(r) {
+				return
+			}
 			w.Write([]byte(": keepalive\n\n"))
 			flusher.Flush()
 		}

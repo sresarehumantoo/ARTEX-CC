@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -22,8 +23,11 @@ const (
 	sessionMaxLifetime = 30 * 24 * time.Hour
 	// sessionRenewEvery keeps renewal from rewriting auth.json on every request.
 	sessionRenewEvery = time.Hour
+	maxSessions       = 32
 	minPasswordLen    = 8
 )
+
+type sessionHashKey struct{}
 
 type AuthConfig struct {
 	PasswordHash string        `json:"password_hash"`
@@ -119,7 +123,12 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfi
 	if err != nil {
 		return err
 	}
-	cfg.Sessions = append(pruneSessions(cfg.Sessions, now), s)
+	cfg.Sessions = pruneSessions(cfg.Sessions, now)
+	slices.SortFunc(cfg.Sessions, func(x, y authSession) int { return x.Created.Compare(y.Created) })
+	if n := len(cfg.Sessions) - (maxSessions - 1); n > 0 {
+		cfg.Sessions = cfg.Sessions[n:]
+	}
+	cfg.Sessions = append(cfg.Sessions, s)
 	if err := a.files.WriteJSON(authFile, cfg); err != nil {
 		return err
 	}
@@ -203,8 +212,24 @@ func (a *API) authMiddleware(next http.Handler) http.Handler {
 		if sessionExpiry(s.Created, now).Sub(s.Expires) >= sessionRenewEvery {
 			a.renewSession(w, r)
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionHashKey{}, s.Hash)))
 	})
+}
+
+// sessionLive reports whether the session a request was authenticated with
+// is still live, for streams that outlast the request's own check. Without
+// auth there is no session to end.
+func (a *API) sessionLive(r *http.Request) bool {
+	hash, ok := r.Context().Value(sessionHashKey{}).(string)
+	if !ok {
+		return true
+	}
+	cfg, ok := a.loadAuth()
+	if !ok {
+		return false
+	}
+	now := time.Now()
+	return slices.ContainsFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == hash && s.live(now) })
 }
 
 func (a *API) registerAuthRoutes(mux *http.ServeMux) {
@@ -351,7 +376,6 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
-	a.authAttempts.refund(keys...)
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
 	latest, ok := a.loadAuth()
@@ -359,6 +383,7 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid password")
 		return
 	}
+	a.authAttempts.refund(keys...)
 	if err := a.startSession(w, r, latest); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
