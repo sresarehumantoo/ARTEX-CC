@@ -396,7 +396,7 @@ func score(ctx context.Context, s *store.Store, explorationID, taskID int64, sc 
 		return nil, fmt.Errorf("list findings: %w", err)
 	}
 
-	assets, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, Limit: 1000})
+	_, assetCount, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, Limit: 1})
 	if err != nil {
 		return nil, fmt.Errorf("list assets: %w", err)
 	}
@@ -422,12 +422,12 @@ func score(ctx context.Context, s *store.Store, explorationID, taskID int64, sc 
 
 	assetScore := 0.0
 	if sc.Assets.MinCount > 0 {
-		ratio := float64(len(assets)) / float64(sc.Assets.MinCount)
+		ratio := float64(assetCount) / float64(sc.Assets.MinCount)
 		if ratio > 1 {
 			ratio = 1
 		}
 		assetScore = ratio
-	} else if len(assets) > 0 {
+	} else if assetCount > 0 {
 		assetScore = 1.0
 	}
 
@@ -451,7 +451,7 @@ func score(ctx context.Context, s *store.Store, explorationID, taskID int64, sc 
 		FindingsTotal:   len(findings),
 		FindingsMatched: matched,
 		FindingsMissed:  missed,
-		AssetsTotal:     len(assets),
+		AssetsTotal:     assetCount,
 		CoverageRecords: coverageCount,
 		GoalsSet:        len(overview.Goals),
 		IntentsCreated:  totalIntents,

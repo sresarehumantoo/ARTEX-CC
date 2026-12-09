@@ -22,12 +22,23 @@ export function hintStatus(h: Hint): string {
   return h.state
 }
 
-const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'] as const
+const SEVERITY_ORDER: readonly string[] = ['critical', 'high', 'medium', 'low', 'info']
 
-function sortBySeverity(findings: Finding[]): Finding[] {
-  return [...findings].sort(
-    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity),
-  )
+export function severityRank(severity: string): number {
+  const i = SEVERITY_ORDER.indexOf(severity)
+  return i < 0 ? SEVERITY_ORDER.length : i
+}
+
+// An unknown severity sorts last in either direction.
+export function compareSeverity(a: string, b: string, dir: 1 | -1 = 1): number {
+  const ra = severityRank(a)
+  const rb = severityRank(b)
+  if (ra === SEVERITY_ORDER.length || rb === SEVERITY_ORDER.length) return ra - rb
+  return dir * (ra - rb)
+}
+
+export function sortBySeverity(findings: Finding[]): Finding[] {
+  return [...findings].sort((a, b) => compareSeverity(a.severity, b.severity))
 }
 
 export function generateReport(findings: Finding[], engagementData?: EngagementData): string {

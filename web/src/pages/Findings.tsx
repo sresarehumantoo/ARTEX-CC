@@ -16,7 +16,7 @@ import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { useFindingDetail, useFindings } from '../hooks/useFindings'
 import { toast } from 'sonner'
 import { exportCSV, exportJSON } from '../lib/export'
-import { generateReport } from '../lib/report'
+import { compareSeverity, generateReport } from '../lib/report'
 import type { Finding, Severity } from '../lib/types'
 import { timeAgo } from '../lib/format'
 import { cn } from '../lib/utils'
@@ -172,7 +172,7 @@ export default function Findings() {
     }
     const dir = sortDir === 'asc' ? 1 : -1
     return [...list].sort((a, b) => {
-      if (sortField === 'severity') return dir * (SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+      if (sortField === 'severity') return compareSeverity(a.severity, b.severity, dir)
       return dir * (a.id - b.id)
     })
   }, [findings, severityFilter, statusFilter, search, sortField, sortDir])

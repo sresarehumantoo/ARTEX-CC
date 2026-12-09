@@ -904,6 +904,7 @@ func inlineCommand(prog string, args []string) (string, bool) {
 		{[]string{"script"}, scriptCommand},
 		{[]string{"find"}, findCommand},
 		{[]string{"parallel"}, parallelCommand},
+		{[]string{"socat"}, socatCommand},
 		{shells, shellCommandLine},
 	} {
 		if hasName(prog, r.names...) {
@@ -990,6 +991,21 @@ func optionCommand(args, values, longs []string, names ...string) (string, bool)
 		}
 	}
 	return line, found
+}
+
+// socatCommand is the command lines socat's EXEC: and SYSTEM: addresses
+// run, each read both as socat 1.7.4 and later pass it on, without its
+// quotes and escapes, and as written, as older versions pass it.
+func socatCommand(args []string) (string, bool) {
+	var lines []string
+	for _, a := range args {
+		typ, rest, ok := strings.Cut(a, ":")
+		if t := strings.ToUpper(typ); ok && (t == "EXEC" || t == "SYSTEM") {
+			raw, plain := socatParams(rest)
+			lines = append(lines, plain, raw)
+		}
+	}
+	return strings.Join(lines, " ; "), len(lines) > 0
 }
 
 // watchCommand is the command line watch runs through sh -c, its words
@@ -1469,24 +1485,30 @@ func printfText(format string, args []string) (string, bool) {
 // with longs takes a unique prefix of a long option, as getopt_long and
 // optparse do; longs holds its long options the other lists leave out.
 // routeFlags take HOST:PORT:ADDRESS, as curl's --resolve and --connect-to
-// do, sending traffic for HOST to ADDRESS.
+// do, sending traffic for HOST to ADDRESS. optionalFlags are short options
+// whose value, if any, is joined to them, as mysql's -p, so they end a
+// bundle and never take the next word. hosts, when set, reads the hosts in
+// a positional argument (flag "") or a valueFlags value, such as a libpq
+// connection string, in place of reading a positional argument as one.
 type hostTool struct {
-	hostFlags    []string
-	valueFlags   []string
-	shellFlags   []string
-	programFlags []string
-	listenFlags  []string
-	settingFlags []string
-	urls         bool
-	globs        bool
-	positional   bool
-	firstOnly    bool
-	remotePaths  bool
-	bundled      bool
-	sshOptions   bool
-	sshConfig    bool
-	longs        []string
-	routeFlags   []string
+	hostFlags     []string
+	valueFlags    []string
+	shellFlags    []string
+	programFlags  []string
+	listenFlags   []string
+	settingFlags  []string
+	urls          bool
+	globs         bool
+	positional    bool
+	firstOnly     bool
+	remotePaths   bool
+	bundled       bool
+	sshOptions    bool
+	sshConfig     bool
+	longs         []string
+	routeFlags    []string
+	optionalFlags []string
+	hosts         func(flag, val string) []string
 }
 
 var (
@@ -1625,6 +1647,161 @@ var hostTools = map[string]hostTool{
 	"pip":        pipHostTool,
 	"pip3":       pipHostTool,
 	"sqlmap":     {hostFlags: []string{"--proxy"}},
+	"psql":       {positional: true, bundled: true, hosts: pgHosts, hostFlags: []string{"-h", "--host"}, valueFlags: []string{"-c", "-d", "-f", "-v", "-L", "-o", "-F", "-P", "-R", "-T", "-p", "-U", "--command", "--dbname", "--file", "--set", "--variable", "--log-file", "--output", "--field-separator", "--pset", "--record-separator", "--table-attr", "--port", "--username"}},
+	"pg_dump": {positional: true, bundled: true, hosts: pgHosts, hostFlags: []string{"-h", "--host"}, valueFlags: []string{
+		"-d", "-E", "-f", "-F", "-j", "-n", "-N", "-p", "-S", "-t", "-T", "-U", "-Z", "-e",
+		"--dbname", "--encoding", "--file", "--format", "--jobs", "--schema", "--exclude-schema", "--port", "--superuser",
+		"--table", "--exclude-table", "--username", "--compress", "--extension", "--exclude-extension", "--role",
+		"--lock-wait-timeout", "--exclude-table-data", "--section", "--snapshot", "--filter", "--table-and-children",
+		"--exclude-table-and-children", "--exclude-table-data-and-children", "--rows-per-insert", "--extra-float-digits",
+	}},
+	"pg_dumpall": {positional: true, bundled: true, hosts: pgHosts, hostFlags: []string{"-h", "--host"}, valueFlags: []string{"-f", "-d", "-E", "-l", "-p", "-S", "-U", "--file", "--dbname", "--encoding", "--database", "--port", "--superuser", "--username", "--role", "--lock-wait-timeout", "--exclude-database", "--extra-float-digits", "--rows-per-insert", "--filter"}},
+	"pg_restore": {positional: true, bundled: true, hosts: pgHosts, hostFlags: []string{"-h", "--host"}, valueFlags: []string{
+		"-d", "-f", "-F", "-I", "-j", "-L", "-n", "-N", "-P", "-p", "-S", "-t", "-T", "-U", "-e",
+		"--dbname", "--file", "--format", "--index", "--jobs", "--use-list", "--schema", "--exclude-schema", "--function",
+		"--port", "--superuser", "--table", "--trigger", "--username", "--role", "--section", "--filter",
+	}},
+	"mysql":      mysqlTool,
+	"mariadb":    mysqlTool,
+	"redis-cli":  redisTool,
+	"valkey-cli": redisTool,
+	"mongosh":    mongoTool,
+	"mongo":      mongoTool,
+	"socat":      {positional: true, hosts: socatHosts, valueFlags: []string{"-b", "-t", "-T", "-L", "-W", "-lf", "-lp"}},
+}
+
+// mysql's -p takes a password only when joined to it, as -psecret, and -P
+// is the port.
+var mysqlTool = hostTool{bundled: true, hostFlags: []string{"-h", "--host"}, optionalFlags: []string{"-p", "-#"}, valueFlags: []string{
+	"-D", "-e", "-P", "-S", "-u",
+	"--database", "--execute", "--port", "--socket", "--user", "--defaults-file", "--defaults-extra-file",
+	"--defaults-group-suffix", "--login-path", "--init-command", "--default-character-set", "--character-sets-dir",
+	"--protocol", "--ssl-ca", "--ssl-capath", "--ssl-cert", "--ssl-cipher", "--ssl-key", "--ssl-crl", "--ssl-crlpath",
+	"--ssl-mode", "--tls-version", "--tls-ciphersuites", "--plugin-dir", "--default-auth", "--server-public-key-path",
+	"--max-allowed-packet", "--net-buffer-length", "--connect-timeout", "--max-join-size", "--select-limit",
+	"--delimiter", "--prompt", "--tee", "--bind-address", "--load-data-local-dir",
+}}
+
+// redis-cli does not bundle short options; -p is its port.
+var redisTool = hostTool{hostFlags: []string{"-h"}, valueFlags: []string{
+	"-p", "-s", "-a", "-u", "-n", "-r", "-i", "-d", "-D", "-t",
+	"--user", "--pass", "--sni", "--cacert", "--cacertdir", "--cert", "--key", "--tls-ciphers", "--tls-ciphersuites",
+	"--rdb", "--functions-rdb", "--pipe-timeout", "--eval", "--pattern", "--quoted-pattern", "--count", "--memkeys-samples",
+}}
+
+var mongoTool = hostTool{positional: true, hosts: mongoHosts, valueFlags: []string{
+	"--host", "--port", "-u", "-p", "-f", "--username", "--password", "--authenticationDatabase", "--authenticationMechanism",
+	"--eval", "--file", "--tlsCAFile", "--tlsCertificateKeyFile", "--tlsCertificateKeyFilePassword", "--tlsCRLFile",
+	"--tlsDisabledProtocols", "--apiVersion", "--awsAccessKeyId", "--awsSecretAccessKey", "--awsSessionToken",
+	"--gssapiServiceName", "--sspiHostnameCanonicalization", "--sspiRealmOverride", "--keyVaultNamespace", "--kmsURL",
+	"--cryptSharedLibPath", "--oidcRedirectUri", "--oidcFlows", "--browser", "--jsContext",
+}}
+
+var conninfoEquals = regexp.MustCompile(`\s*=\s*`)
+
+// pgHosts reads the hosts of a libpq connection string given as the
+// database: the host and hostaddr of a conninfo string, such as psql
+// 'host=db.corp dbname=x', and of a postgres:// or postgresql:// URL's
+// query, and each host of the URL's own host list.
+func pgHosts(flag, val string) []string {
+	if flag != "" && flag != "-d" && flag != "--dbname" {
+		return nil
+	}
+	var out []string
+	if strings.HasPrefix(val, "postgres://") || strings.HasPrefix(val, "postgresql://") {
+		u, err := url.Parse(val)
+		if err != nil {
+			return nil
+		}
+		out = strings.Split(u.Host, ",")
+		for _, k := range []string{"host", "hostaddr"} {
+			for _, v := range u.Query()[k] {
+				out = append(out, strings.Split(v, ",")...)
+			}
+		}
+		return out
+	}
+	for _, f := range strings.Fields(conninfoEquals.ReplaceAllString(val, "=")) {
+		if k, v, ok := strings.Cut(f, "="); ok && (k == "host" || k == "hostaddr") {
+			out = append(out, strings.Split(strings.Trim(v, "'"), ",")...)
+		}
+	}
+	return out
+}
+
+// mongoHosts reads the host of an address, such as 127.1/db, and each host
+// of --host, which may name a replica set as set/host:port,....
+func mongoHosts(flag, val string) []string {
+	switch flag {
+	case "":
+		return []string{val}
+	case "--host":
+		if i := strings.LastIndexByte(val, '/'); i >= 0 {
+			val = val[i+1:]
+		}
+		return strings.Split(val, ",")
+	}
+	return nil
+}
+
+// socatHosts reads the host of a socat address that connects, such as
+// TCP:host:port or OPENSSL:host:port, and the proxy and host of a SOCKS or
+// PROXY address, proxy:host:port.
+func socatHosts(flag, val string) []string {
+	typ, rest, ok := strings.Cut(val, ":")
+	if flag != "" || !ok {
+		return nil
+	}
+	_, rest = socatParams(rest)
+	switch strings.ToUpper(typ) {
+	case "TCP", "TCP4", "TCP6", "TCP-CONNECT", "TCP4-CONNECT", "TCP6-CONNECT",
+		"UDP", "UDP4", "UDP6", "UDP-CONNECT", "UDP4-CONNECT", "UDP6-CONNECT", "UDP-SENDTO", "UDP4-SENDTO", "UDP6-SENDTO",
+		"UDP-DATAGRAM", "UDP4-DATAGRAM", "UDP6-DATAGRAM", "IP-SENDTO", "IP4-SENDTO", "IP6-SENDTO", "IP-DATAGRAM", "IP4-DATAGRAM", "IP6-DATAGRAM",
+		"SCTP", "SCTP4", "SCTP6", "SCTP-CONNECT", "SCTP4-CONNECT", "SCTP6-CONNECT", "DCCP-CONNECT", "DCCP4-CONNECT", "DCCP6-CONNECT",
+		"OPENSSL", "OPENSSL-CONNECT", "SSL", "OPENSSL-DTLS-CLIENT":
+		return []string{rest}
+	case "SOCKS", "SOCKS4", "SOCKS4A", "SOCKS5", "SOCKS5-CONNECT", "PROXY", "PROXY-CONNECT":
+		proxy, target, _ := strings.Cut(rest, ":")
+		return []string{proxy, target}
+	}
+	return nil
+}
+
+// socatParams is s, what follows a socat address's type, up to the comma
+// that starts its options, which socat finds outside quotes, brackets and
+// \ escapes: as written, and with those quotes and escapes removed, as
+// socat 1.7.4 and later read it.
+func socatParams(s string) (raw, plain string) {
+	var b strings.Builder
+	var quote byte
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && i+1 < len(s):
+			i++
+			b.WriteByte(s[i])
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				b.WriteByte(c)
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ',' && depth == 0:
+			return s[:i], b.String()
+		default:
+			switch c {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				depth = max(0, depth-1)
+			}
+			b.WriteByte(c)
+		}
+	}
+	return s, b.String()
 }
 
 // labTLDs are names outside the public suffix list that labs and internal
@@ -1756,7 +1933,7 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 	for _, a := range args {
 		f, _, _ := strings.Cut(a, "=")
 		if tool.bundled && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
-			f, _, _ = shortFlag(a, tool.listenFlags, tool.hostFlags, tool.valueFlags, tool.shellFlags)
+			f, _, _ = shortFlag(a, tool.listenFlags, tool.optionalFlags, tool.hostFlags, tool.valueFlags, tool.shellFlags)
 		}
 		if slices.Contains(tool.listenFlags, f) {
 			add = func(t string) {
@@ -1776,7 +1953,7 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 			}
 			flag, val, hasVal := strings.Cut(a, "=")
 			if tool.bundled && !strings.HasPrefix(a, "--") {
-				flag, val, hasVal = shortFlag(a, tool.hostFlags, tool.valueFlags, tool.shellFlags, tool.settingFlags)
+				flag, val, hasVal = shortFlag(a, tool.optionalFlags, tool.hostFlags, tool.valueFlags, tool.shellFlags, tool.settingFlags)
 			}
 			ssh := tool.sshOptions && (flag == "-o" || flag == "-F")
 			host := slices.Contains(tool.hostFlags, flag)
@@ -1821,6 +1998,10 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 				s.proxySetting(val)
 			case route:
 				s.route(val)
+			case tool.hosts != nil:
+				for _, h := range tool.hosts(flag, val) {
+					s.host(h, nil)
+				}
 			}
 			continue
 		}
@@ -1840,6 +2021,10 @@ func (s *hostScan) toolArgs(tool hostTool, args []string) {
 			s.dest(a)
 		case tool.globs:
 			s.curlURL(a)
+		case tool.hosts != nil:
+			for _, h := range tool.hosts("", a) {
+				s.host(h, nil)
+			}
 		case tool.urls:
 			s.host(a, nil)
 		default:

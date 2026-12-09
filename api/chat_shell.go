@@ -758,7 +758,18 @@ var (
 	ipv4Target     = regexp.MustCompile(`(?:^|[^\w.])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){3})(?:/(\d{1,2})|-(\d{1,3}))?`)
 	ipv4PortTarget = regexp.MustCompile(`(?:^|[^\w.:/\\-])((?:0[xX][0-9a-fA-F]+|\d+)(?:\.(?:0[xX][0-9a-fA-F]+|\d+)){0,2}):(\d{1,5})`)
 	hostPortTarget = regexp.MustCompile(`(?i)(?:^|[^\w.@/-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]|localhost):(\d{1,5})\b`)
+	portSuffix     = regexp.MustCompile(`^:(\d{1,5})(?:$|[^\w.:])`)
+	socketConnect  = regexp.MustCompile(`\b(?:connect|connect_ex|create_connection)\(\s*\(\s*['"]([^'"\s]+)['"]\s*,`)
 )
+
+// bindFlags are the flags, and words, after which an address names one a
+// server listens on: gunicorn -b, docker -p, mkdocs --dev-addr, ssh -L, -D
+// and -R, php -S and Django's runserver among others.
+var bindFlags = []string{"-b", "--bind", "--bind-address", "-l", "--listen", "--listen-address", "-p", "--publish", "-L", "-D", "-R", "-S", "--dev-addr", "runserver"}
+
+// maxBindFlagLookBack bounds how far before an address unspecifiedConnect
+// looks for a bind flag, so a long run of addresses stays linear.
+const maxBindFlagLookBack = 64
 
 // shellCommand is a Bash command the gate checks, with the command lines
 // nested in it, the workspace scripts it runs, the targets of the config
@@ -995,7 +1006,8 @@ func proxyAt(s string, at int, uses map[proxyUse]bool) bool {
 // it is set, with its offset, since only its place tells a proxy setting
 // from an scp-style host:path such as git@127.0.0.1:8788/repo, which
 // reaches port 22. An unspecified IPv4 address is skipped, since in text it
-// is usually a bind address, as in --bind 0.0.0.0, but as a URL's host it
+// is usually a bind address, as in --bind 0.0.0.0, but as a URL's host, or
+// with a :port where unspecifiedConnect reads one a client connects to, it
 // is loopback, where Linux connects it. An address with a leading-zero part
 // is skipped too: in text it is more often a version or a padded number
 // than an octal address, while hex and the hosts network tools are given
@@ -1055,7 +1067,10 @@ func extractTargets(s string, ws Workspace, add func(string), hold func(s string
 				b[3] = byte(last)
 				add(netip.AddrFrom4(b).String())
 			}
-		case !held(m[1], portPrefix(s[end:]), loc[2]):
+		case held(m[1], portPrefix(s[end:]), loc[2]):
+		case a.IsUnspecified() && unspecifiedConnect(s, loc[2], end):
+			add(connectHost(m[1]))
+		default:
 			add(a.String())
 		}
 	}
@@ -1079,6 +1094,35 @@ func extractTargets(s string, ws Workspace, add func(string), hold func(s string
 			add(h)
 		}
 	}
+	for _, m := range socketConnect.FindAllStringSubmatch(s, -1) {
+		hostWord(m[1], func(h string) { add(connectHost(h)) })
+	}
+}
+
+// unspecifiedConnect reports whether the unspecified address at
+// s[start:end] is one a client connects to, so this host's loopback: one
+// with a :port that ends it, as in 0.0.0.0:5432, rather than part of a
+// longer spec such as docker's 0.0.0.0:8080:80 or curl's
+// --resolve x:80:0.0.0.0, and not the value of one of bindFlags. A bare
+// unspecified address elsewhere is taken as a bind address.
+func unspecifiedConnect(s string, start, end int) bool {
+	if start > 0 && s[start-1] == ':' {
+		return false
+	}
+	m := portSuffix.FindStringSubmatch(s[end:])
+	if m == nil {
+		return false
+	}
+	if port, _ := strconv.Atoi(m[1]); port == 0 || port > 65535 {
+		return false
+	}
+	lo := max(0, start-maxBindFlagLookBack)
+	before := strings.TrimRight(s[lo:start], " \t'\"=")
+	i := strings.LastIndexAny(before, " \t'\"")
+	if i < 0 && lo > 0 {
+		return true
+	}
+	return !slices.Contains(bindFlags, before[i+1:])
 }
 
 // inSpans reports whether each offset it is given, in increasing order,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { generateFullReport, generateReport, goalLabel } from '../report'
+import { compareSeverity, generateFullReport, generateReport, goalLabel, sortBySeverity } from '../report'
 import type { Activity, EngagementData, Finding } from '../types'
 
 describe('generateFullReport', () => {
@@ -84,5 +84,26 @@ describe('generateReport', () => {
     const md = generateReport(findings)
     expect(md).toContain('Reflected XSS')
     expect(md.match(/\*\*Superseded:\*\* intent #7 was reopened for a redo/g)).toHaveLength(1)
+  })
+})
+
+describe('severity sorting', () => {
+  const finding = (id: number, severity: string): Finding =>
+    ({ id, node_id: id, vulnclass: 'x', severity, summary: '', state: 'confirmed', status: 'confirmed', merged_into: 0, dismissed: false, dismiss_reason: '' }) as Finding
+
+  it('ranks an unknown severity last', () => {
+    const sorted = sortBySeverity([finding(1, 'bogus'), finding(2, 'low'), finding(3, 'critical')])
+    expect(sorted.map(f => f.id)).toEqual([3, 2, 1])
+  })
+
+  it('keeps an unknown severity last when sorting descending', () => {
+    const list = [finding(1, 'bogus'), finding(2, 'low'), finding(3, 'critical'), finding(4, 'info')]
+    const sorted = [...list].sort((a, b) => compareSeverity(a.severity, b.severity, -1))
+    expect(sorted.map(f => f.id)).toEqual([4, 2, 3, 1])
+  })
+
+  it('never compares NaN', () => {
+    expect(compareSeverity('bogus', 'nope')).toBe(0)
+    expect(compareSeverity('', 'info')).toBeGreaterThan(0)
   })
 })

@@ -5,18 +5,20 @@ import { Button } from '../components/ui/button'
 import { Badge, severityVariant } from '../components/ui/badge'
 
 import { getEngagement, getFindings, getAssets, getActivity, getHints } from '../lib/api'
-import { generateFullReport, goalLabel, hintLabel, hintStatus, markdownToHtml, wrapHtmlDocument } from '../lib/report'
+import {
+  generateFullReport,
+  goalLabel,
+  hintLabel,
+  hintStatus,
+  markdownToHtml,
+  sortBySeverity,
+  wrapHtmlDocument,
+} from '../lib/report'
 import { downloadFile } from '../lib/export'
 import { toast } from 'sonner'
 import type { Activity, Asset, EngagementData, Finding } from '../lib/types'
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'] as const
-
-function sortBySeverity(findings: Finding[]): Finding[] {
-  return [...findings].sort(
-    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity),
-  )
-}
 
 function SeverityTable({ findings }: { findings: Finding[] }) {
   const active = findings.filter(f => !f.dismissed && !f.merged_into)
