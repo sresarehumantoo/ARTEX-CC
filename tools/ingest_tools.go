@@ -19,7 +19,10 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 		Name:     "ingest_scanner_output",
 		Category: CategoryEnrichment,
 		Description: "Parse output from common security scanners and import the results as assets and/or findings. " +
-			"Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON).",
+			"Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). " +
+			"nmap hosts reported down are skipped and counted in hosts_down. A host whose ports all came back filtered " +
+			"with unreachable reasons (host-unreach, admin-prohibited, no-route and similar; no-response alone does not count) " +
+			"is not imported but listed in inconclusive_hosts: the scan never reached it, so it is not a host with no open ports.",
 		Schema: obj(map[string]any{
 			"scanner": enm([]string{"nmap", "nuclei", "httpx", "ffuf"}, "scanner that produced the output"),
 			"output":  str("the scanner output to parse"),
@@ -97,10 +100,33 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 			if len(errors) > 0 {
 				out["errors"] = errors
 			}
+			if result.HostsDown > 0 {
+				out["hosts_down"] = result.HostsDown
+			}
+			if result.FilteredPorts > 0 {
+				out["filtered_ports"] = result.FilteredPorts
+				if len(result.FilteredReasons) > 0 {
+					out["filtered_reasons"] = result.FilteredReasons
+				}
+			}
+			if n := len(result.Inconclusive); n > 0 {
+				out["inconclusive_count"] = n
+				var hosts []map[string]any
+				for _, h := range result.Inconclusive[:min(n, maxInconclusiveHosts)] {
+					host := map[string]any{"ip": h.IP, "filtered_ports": h.FilteredPorts}
+					if len(h.FilteredReasons) > 0 {
+						host["filtered_reasons"] = h.FilteredReasons
+					}
+					hosts = append(hosts, host)
+				}
+				out["inconclusive_hosts"] = hosts
+			}
 			return jsonResult(out)
 		},
 	}
 }
+
+const maxInconclusiveHosts = 100
 
 func ingestAssetToInput(a ingest.Asset) AssetInput {
 	input := AssetInput{
