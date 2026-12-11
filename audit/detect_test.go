@@ -179,17 +179,24 @@ func TestAlertCountsDistinctHosts(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
+	capped := false
 	for _, r := range sink.alerts()[2:] {
 		switch r.Body {
 		case "many":
-			if r.Attrs["artex.alert.count"] == int64(2*maxKeyHosts) && r.Attrs["artex.alert.distinct_hosts"] != int64(maxKeyHosts) {
-				t.Errorf("distinct hosts %v, want the cap %d", r.Attrs["artex.alert.distinct_hosts"], maxKeyHosts)
+			if r.Attrs["artex.alert.count"] == int64(2*maxKeyHosts) {
+				capped = true
+				if r.Attrs["artex.alert.distinct_hosts"] != int64(maxKeyHosts) {
+					t.Errorf("distinct hosts %v, want the cap %d", r.Attrs["artex.alert.distinct_hosts"], maxKeyHosts)
+				}
 			}
 		case "no host":
 			if _, ok := r.Attrs["artex.alert.distinct_hosts"]; ok {
 				t.Errorf("an alert without a host counts hosts: %v", r.Attrs)
 			}
 		}
+	}
+	if !capped {
+		t.Error("no summary for the key raised for more hosts than the cap")
 	}
 }
 

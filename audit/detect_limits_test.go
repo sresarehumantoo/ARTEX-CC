@@ -56,7 +56,7 @@ func TestFineKeysFallBackToCoarseVariant(t *testing.T) {
 		raise("ops/a", fmt.Sprintf("flag\x00net%d", i), fmt.Sprintf("10.%d.%d.1", i>>8, i&255))
 	}
 	if n := len(sink.alerts()); n != maxFineKeys+1 {
-		t.Fatalf("%d alerts written, want %d fine keys and one coarse", n, maxFineKeys+1)
+		t.Fatalf("%d alerts written, want %d fine keys and one coarse", n, maxFineKeys)
 	}
 	raise("ops/b", "flag\x00net-new", "10.200.0.1")
 	raise("ops/b", "flag\x00net-new", "10.200.0.2")
