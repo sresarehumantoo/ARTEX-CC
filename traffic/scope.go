@@ -403,9 +403,10 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 // one alert per subnet rather than per address, or a single-label name
 // itself, which names one machine as a registered domain does.
 func hostGroup(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	a, err := netip.ParseAddr(host)
 	if err != nil {
-		return strings.ToLower(strings.TrimSuffix(host, "."))
+		return host
 	}
 	a = a.Unmap().WithZone("")
 	bits := 64

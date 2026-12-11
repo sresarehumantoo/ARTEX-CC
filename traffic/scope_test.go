@@ -713,7 +713,7 @@ func TestScopeOutDedupsAddressesBySubnet(t *testing.T) {
 	for i := 1; i <= 12; i++ {
 		hosts = append(hosts, fmt.Sprintf("203.0.113.%d", i))
 	}
-	hosts = append(hosts, "203.0.113.1", "198.51.100.7", "2001:db8::1", "2001:db8::2", "2001:db8:0:1::1", "::ffff:203.0.113.200", "intranet", "c2", "C2.")
+	hosts = append(hosts, "203.0.113.1", "203.0.113.13.", "198.51.100.7", "2001:db8::1", "2001:db8::2", "2001:db8:0:1::1", "::ffff:203.0.113.200", "intranet", "c2", "C2.")
 	for _, h := range hosts {
 		tr.checkEgress(h, 443, Attribution{})
 	}
@@ -736,7 +736,7 @@ func TestScopeOutDedupsAddressesBySubnet(t *testing.T) {
 		t.Fatalf("%d summaries on close, want 3: %v", len(summaries), summaries)
 	}
 	v4 := summaries["203.0.113.1"]
-	if v4["artex.alert.count"] != int64(14) || v4["artex.alert.distinct_hosts"] != int64(13) || v4["server.address"] != "::ffff:203.0.113.200" ||
+	if v4["artex.alert.count"] != int64(15) || v4["artex.alert.distinct_hosts"] != int64(14) || v4["server.address"] != "::ffff:203.0.113.200" ||
 		!slices.Equal(v4["artex.alert.sample_hosts"].([]string), hosts[:5]) {
 		t.Errorf("203.0.113.0/24 summary %v", v4)
 	}
