@@ -1069,7 +1069,7 @@ func createdNodes(call ToolCall) []createdNode {
 			IntentID json.RawMessage `json:"intent_id"`
 		}
 		_ = json.Unmarshal(call.Input, &a)
-		if json.Unmarshal([]byte(text), &r) != nil || r.NodeID == 0 {
+		if json.Unmarshal([]byte(text), &r) != nil || r.NodeID == 0 || r.FindingID == 0 {
 			return nil
 		}
 		return []createdNode{{r.NodeID, tools.KindFinding, rawID(a.IntentID), r.FindingID}}
