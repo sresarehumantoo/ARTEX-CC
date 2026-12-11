@@ -1,10 +1,12 @@
 package traffic
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -15,22 +17,25 @@ const (
 	// constantCandidates bounds how many routes have their bodies compared.
 	constantCandidates = 100
 	constantMaxRoutes  = 10
+	// constantRowCap is how many of a route's latest exchanges are compared, so
+	// a long fuzz run costs the same as a short one.
+	constantRowCap = 200
+	maxLocationLen = 256
 )
 
 // staticExts are path extensions of static assets, whose identical answer to
 // cache-busting query strings is expected.
-var staticExts = map[string]bool{
-	".css": true, ".js": true, ".mjs": true, ".map": true,
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".svg": true,
-	".ico": true, ".webp": true, ".avif": true, ".bmp": true,
-	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
-	".mp3": true, ".mp4": true, ".webm": true,
+var staticExts = []string{
+	".css", ".js", ".mjs", ".map",
+	".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp",
+	".woff", ".woff2", ".ttf", ".otf", ".eot",
+	".mp3", ".mp4", ".webm",
 }
 
-// ConstantRoute is a route (host, method and url_template) that answered every
-// recorded request with the same status, Location and body although the
-// requests carried distinct inputs (URL, so path parameters and query string,
-// plus request body; headers are not inputs).
+// ConstantRoute is a route (host, method and url_template) whose latest
+// exchanges all got the same status, Location and body although they carried
+// distinct inputs (URL, so path parameters and query string, plus request
+// body; headers are not inputs).
 type ConstantRoute struct {
 	Host       string `json:"host"`
 	Method     string `json:"method"`
@@ -44,46 +49,75 @@ type ConstantRoute struct {
 	SampleID   string `json:"sample_id"`
 }
 
-// constantRoutes finds routes with at least constantMinInputs distinct inputs
-// and a single status, Location and response body. Status and body length are
-// compared in SQL first, so bodies are read only for routes that pass. Legacy
-// exchanges without an exchange_bodies row and stream exchanges are skipped.
+// constantRoutes finds routes whose latest constantRowCap exchanges carry at
+// least constantMinInputs distinct inputs and a single status, Location and
+// response body. Candidates come from one scan of the exchanges table,
+// aggregated here rather than by a GROUP BY, whose sort costs several times
+// the scan: a route qualifies when every exchange has one status and one body
+// length. Routes whose URL or request length ever changed are compared first.
+// Exchanges kept in the legacy on-disk tree (a non-empty path) are left out.
 func (t *Traffic) constantRoutes(host string) ([]ConstantRoute, error) {
-	hostCond := ""
-	args := []any{}
+	q := `SELECT host, method, url_template, url, status, resp_len, req_len FROM exchanges
+WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS')`
+	var args []any
 	if h := strings.TrimSpace(host); h != "" {
-		hostCond = " AND e.host LIKE ?"
+		q += " AND host LIKE ?"
 		args = append(args, "%"+h+"%")
 	}
-	args = append(args, constantMinInputs, constantCandidates)
-	rows, err := t.db.Query(`SELECT e.host, e.method, e.url_template, MIN(e.status), MIN(e.resp_len), COUNT(*),
-  COUNT(DISTINCT COALESCE(e.url, '') || ' ' || COALESCE(b.req_blob, hex(b.req_body), '')) AS inputs
-FROM exchanges e JOIN exchange_bodies b ON b.id = e.id
-WHERE NOT EXISTS (SELECT 1 FROM stream_messages s WHERE s.exchange_id = e.id)`+hostCond+`
-GROUP BY e.host, e.method, e.url_template
-HAVING COUNT(DISTINCT e.status) = 1 AND COUNT(DISTINCT e.resp_len) = 1 AND inputs >= ?
-ORDER BY inputs DESC, COUNT(*) DESC LIMIT ?`, args...)
+	type route struct {
+		ConstantRoute
+		url     string
+		reqLen  int
+		varies  bool
+		unequal bool
+	}
+	type key struct{ host, method, path string }
+	routes := map[key]*route{}
+	rows, err := t.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
-	var candidates []ConstantRoute
 	for rows.Next() {
-		var c ConstantRoute
-		if err := rows.Scan(&c.Host, &c.Method, &c.Path, &c.Status, &c.RespLen, &c.Requests, &c.Inputs); err != nil {
+		var k key
+		var rawURL string
+		var status, respLen, reqLen int
+		if err := rows.Scan(&k.host, &k.method, &k.path, &rawURL, &status, &respLen, &reqLen); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if !staticExts[strings.ToLower(path.Ext(c.Path))] {
-			candidates = append(candidates, c)
+		r := routes[k]
+		if r == nil {
+			routes[k] = &route{ConstantRoute: ConstantRoute{Host: k.host, Method: k.method, Path: k.path, Status: status, RespLen: respLen, Requests: 1}, url: rawURL, reqLen: reqLen}
+			continue
 		}
+		r.Requests++
+		r.unequal = r.unequal || status != r.Status || respLen != r.RespLen
+		r.varies = r.varies || rawURL != r.url || reqLen != r.reqLen
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return nil, err
 	}
+	var candidates []*route
+	for _, r := range routes {
+		if r.unequal || r.Requests < constantMinInputs || r.Status < 200 || r.Status == 204 || r.Status == 304 || isStaticPath(r.Path) {
+			continue
+		}
+		candidates = append(candidates, r)
+	}
+	slices.SortFunc(candidates, func(a, b *route) int {
+		if a.varies != b.varies {
+			if a.varies {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(b.Requests, a.Requests), cmp.Compare(a.Host, b.Host), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Method, b.Method))
+	})
 	var out []ConstantRoute
-	for _, c := range candidates {
+	for _, r := range candidates[:min(len(candidates), constantCandidates)] {
+		c := r.ConstantRoute
 		ok, err := t.constantResponse(&c)
 		if err != nil {
 			return nil, err
@@ -96,53 +130,68 @@ ORDER BY inputs DESC, COUNT(*) DESC LIMIT ?`, args...)
 			break
 		}
 	}
+	slices.SortStableFunc(out, func(a, b ConstantRoute) int { return cmp.Compare(b.Inputs, a.Inputs) })
 	return out, nil
 }
 
-// constantResponse reports whether every exchange of c's route has the same
-// body and Location, filling in the body hash, Location and the most recent
-// exchange's id. It stops at the first difference.
+func isStaticPath(p string) bool {
+	return slices.Contains(staticExts, strings.ToLower(path.Ext(p)))
+}
+
+// constantResponse reads the latest constantRowCap exchanges of c's route and
+// reports whether they all have the same body and Location and at least
+// constantMinInputs distinct inputs, filling in the input count, body hash,
+// Location and the latest exchange's id. A stream exchange (WebSocket or SSE)
+// among them disqualifies the route.
 func (t *Traffic) constantResponse(c *ConstantRoute) (bool, error) {
-	rows, err := t.db.Query(`SELECT e.id, b.resp_head, b.resp_body, b.resp_blob
+	rows, err := t.db.Query(`SELECT e.id, e.url, b.req_body, b.req_blob, b.resp_head, b.resp_body, b.resp_blob,
+  EXISTS (SELECT 1 FROM stream_messages s WHERE s.exchange_id = e.id)
 FROM exchanges e JOIN exchange_bodies b ON b.id = e.id
-WHERE e.host = ? AND e.method = ? AND e.url_template = ?
-  AND NOT EXISTS (SELECT 1 FROM stream_messages s WHERE s.exchange_id = e.id)
-ORDER BY e.ts DESC, e.id DESC`, c.Host, c.Method, c.Path)
+WHERE e.host = ? AND e.method = ? AND e.url_template = ? AND e.path = ''
+ORDER BY e.ts DESC, e.id DESC LIMIT ?`, c.Host, c.Method, c.Path, constantRowCap)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
+	inputs := map[[sha256.Size]byte]bool{}
 	for rows.Next() {
-		var id, head string
-		var body []byte
-		var blob sql.NullString
-		if err := rows.Scan(&id, &head, &body, &blob); err != nil {
+		var id, rawURL, head string
+		var reqBody, respBody []byte
+		var reqBlob, respBlob sql.NullString
+		var stream bool
+		if err := rows.Scan(&id, &rawURL, &reqBody, &reqBlob, &head, &respBody, &respBlob, &stream); err != nil {
 			return false, err
 		}
-		sum := blob.String
-		if !blob.Valid {
-			h := sha256.Sum256(body)
-			sum = hex.EncodeToString(h[:])
-		}
-		loc := headValue(head, "Location")
-		if c.SampleID == "" {
-			c.SampleID, c.BodySHA256, c.Location = id, sum, loc
-			continue
-		}
-		if sum != c.BodySHA256 || loc != c.Location {
+		if stream {
 			return false, nil
 		}
-	}
-	return c.SampleID != "", rows.Err()
-}
-
-// headValue is the first value of header name in a recorded head.
-func headValue(head, name string) string {
-	for _, line := range strings.Split(head, "\n") {
-		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.EqualFold(strings.TrimSpace(k), name) {
-			return strings.TrimSpace(v)
+		sum := respBlob.String
+		if !respBlob.Valid {
+			h := sha256.Sum256(respBody)
+			sum = hex.EncodeToString(h[:])
 		}
+		_, _, headers := parseStoredResponseHead(head)
+		loc := findHeaderValue(headers, "Location")
+		if c.SampleID == "" {
+			c.SampleID, c.BodySHA256, c.Location = id, sum, loc
+		} else if sum != c.BodySHA256 || loc != c.Location {
+			return false, nil
+		}
+		in := sha256.New()
+		in.Write([]byte(rawURL))
+		if reqBlob.Valid {
+			in.Write([]byte{1})
+			in.Write([]byte(reqBlob.String))
+		} else {
+			in.Write([]byte{0})
+			in.Write(reqBody)
+		}
+		inputs[[sha256.Size]byte(in.Sum(nil))] = true
 	}
-	return ""
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	c.Inputs = len(inputs)
+	c.Location = truncateUTF8([]byte(c.Location), maxLocationLen)
+	return c.Inputs >= constantMinInputs, nil
 }

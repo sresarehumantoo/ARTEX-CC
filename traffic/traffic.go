@@ -3035,11 +3035,32 @@ type TrafficPatterns struct {
 	ConstantRoutes []ConstantRoute `json:"constant_routes"`
 }
 
+// Patterns finds constant routes on a second connection while the other
+// queries run, since that search scans every exchange.
 func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
-	p := &TrafficPatterns{}
 	if t == nil || t.db == nil {
-		return p, nil
+		return &TrafficPatterns{}, nil
 	}
+	var constant []ConstantRoute
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		constant, err = t.constantRoutes(host)
+		done <- err
+	}()
+	p, err := t.patterns(host)
+	if cerr := <-done; err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.ConstantRoutes = constant
+	return p, nil
+}
+
+func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
+	p := &TrafficPatterns{}
 	where := ""
 	var args []any
 	if h := strings.TrimSpace(host); h != "" {
@@ -3111,9 +3132,6 @@ func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
 	}
 	for _, h := range errorHostOrder {
 		p.ErrorHosts = append(p.ErrorHosts, *errorHosts[h])
-	}
-	if p.ConstantRoutes, err = t.constantRoutes(host); err != nil {
-		return nil, err
 	}
 	var earliest, latest int64
 	tsQ := `SELECT COALESCE(MIN(ts),0), COALESCE(MAX(ts),0) FROM exchanges` + where

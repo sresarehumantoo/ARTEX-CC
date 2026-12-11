@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -100,5 +101,133 @@ func TestPatternsConstantRouteSameRedirect(t *testing.T) {
 	}
 	if len(p.ConstantRoutes) != 1 || p.ConstantRoutes[0].Location != "/login" || p.ConstantRoutes[0].Inputs != 5 {
 		t.Fatalf("constant routes = %+v, want /admin/{id} redirecting to /login", p.ConstantRoutes)
+	}
+}
+
+func execTest(t *testing.T, tr *Traffic, q string, args ...any) {
+	t.Helper()
+	if _, err := tr.DB().Exec(q, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sweep(host, tmpl string) func(int) string {
+	return func(i int) string { return fmt.Sprintf("https://%s%s?q=%d", host, tmpl, i) }
+}
+
+func TestPatternsConstantRouteExclusions(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		method string
+		status int
+		after  func(t *testing.T, tr *Traffic)
+	}{
+		{name: "HEAD", method: "HEAD", status: 200},
+		{name: "OPTIONS", method: "OPTIONS", status: 200},
+		{name: "upgrade without messages", method: "GET", status: 101},
+		{name: "no content", method: "GET", status: 204},
+		{name: "not modified", method: "GET", status: 304},
+		{name: "stream", method: "GET", status: 200, after: func(t *testing.T, tr *Traffic) {
+			execTest(t, tr, `INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,size,payload) VALUES('r-04',0,1004,'s2c',0,2,'hi')`)
+		}},
+		{name: "spilled bodies differ", method: "GET", status: 200, after: func(t *testing.T, tr *Traffic) {
+			execTest(t, tr, `UPDATE exchange_bodies SET resp_blob = printf('%064d', rowid)`)
+		}},
+		{name: "legacy exchanges only", method: "GET", status: 200, after: func(t *testing.T, tr *Traffic) {
+			execTest(t, tr, `UPDATE exchanges SET path = 'app.test/' || id`)
+			execTest(t, tr, `DELETE FROM exchange_bodies`)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tr := openTestTraffic(t)
+			seedRoute(t, tr, "r", "app.test", tc.method, "/r", 5, sweep("app.test", "/r"), nil,
+				tc.status, fixed(fmt.Sprintf("HTTP %d\n", tc.status)), same("constant"))
+			if tc.after != nil {
+				tc.after(t, tr)
+			}
+			p, err := tr.Patterns("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.ConstantRoutes) != 0 {
+				t.Errorf("constant routes = %+v, want none", p.ConstantRoutes)
+			}
+		})
+	}
+}
+
+func TestPatternsConstantRouteStoredForms(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	blob := fmt.Sprintf("%064x", 7)
+	seedRoute(t, tr, "big", "app.test", "GET", "/big", 5, sweep("app.test", "/big"), nil,
+		200, fixed("HTTP 200\n"), same("preview"))
+	execTest(t, tr, `UPDATE exchange_bodies SET resp_blob = ? WHERE id LIKE 'big-%'`, blob)
+	seedRoute(t, tr, "upload", "app.test", "POST", "/upload", 5, fixed("https://app.test/upload"), same("preview"),
+		200, fixed("HTTP 200\n"), same("rejected"))
+	execTest(t, tr, `UPDATE exchange_bodies SET req_blob = printf('%064d', rowid) WHERE id LIKE 'upload-%'`)
+	seedRoute(t, tr, "old", "app.test", "GET", "/old", 5, sweep("app.test", "/old"), nil,
+		200, fixed("HTTP 200\n"), same("constant"))
+	seedExchangeAt(t, tr, "old-legacy", "app.test", "GET", "/old", "https://app.test/old?q=legacy", 500, "", 0, 0, "", nil, "", nil, 999)
+	execTest(t, tr, `UPDATE exchanges SET path = 'app.test/old' WHERE id = 'old-legacy'`)
+	execTest(t, tr, `DELETE FROM exchange_bodies WHERE id = 'old-legacy'`)
+
+	p, err := tr.Patterns("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]ConstantRoute{}
+	for _, c := range p.ConstantRoutes {
+		got[c.Path] = c
+	}
+	if c := got["/big"]; c.BodySHA256 != blob {
+		t.Errorf("/big = %+v, want body_sha256 %s from the blob", c, blob)
+	}
+	if c := got["/upload"]; c.Inputs != 5 {
+		t.Errorf("/upload = %+v, want 5 distinct inputs from the request blobs", c)
+	}
+	if c := got["/old"]; c.Requests != 5 || c.Inputs != 5 {
+		t.Errorf("/old = %+v, want 5 requests with the legacy exchange left out", c)
+	}
+}
+
+func TestPatternsConstantRouteRowCap(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	n := constantRowCap + 50
+	seedRoute(t, tr, "fuzz", "app.test", "GET", "/fuzz", n, sweep("app.test", "/fuzz"), nil,
+		403, fixed("HTTP 403\n"), func(i int) []byte {
+			if i < n-constantRowCap {
+				return []byte("before")
+			}
+			return []byte("waf-on")
+		})
+	p, err := tr.Patterns("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.ConstantRoutes) != 1 {
+		t.Fatalf("constant routes = %+v, want /fuzz judged on its latest %d exchanges", p.ConstantRoutes, constantRowCap)
+	}
+	if c := p.ConstantRoutes[0]; c.Requests != n || c.Inputs != constantRowCap {
+		t.Errorf("/fuzz = %+v, want %d requests and %d distinct inputs", c, n, constantRowCap)
+	}
+}
+
+func TestPatternsConstantRouteLongLocation(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	loc := "https://app.test/" + strings.Repeat("a", 2*maxLocationLen)
+	seedRoute(t, tr, "loc", "app.test", "GET", "/r", 5, sweep("app.test", "/r"), nil,
+		302, fixed("HTTP 302\nLocation: "+loc+"\n"), same(""))
+	p, err := tr.Patterns("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.ConstantRoutes) != 1 || p.ConstantRoutes[0].Location != loc[:maxLocationLen] {
+		t.Fatalf("constant routes = %+v, want the Location clipped to %d bytes", p.ConstantRoutes, maxLocationLen)
 	}
 }
