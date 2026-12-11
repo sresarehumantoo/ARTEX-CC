@@ -64,6 +64,15 @@ type Alert struct {
 	// Variant joins the dedup key, for an alert whose repeats differ in a
 	// way that matters, such as the action a policy took. It is not written.
 	Variant string
+	// CoarseVariant, when set, is the Variant the alert is keyed on instead
+	// once its rule holds too many keys with a finer one, such as one per
+	// subnet. It is not written.
+	CoarseVariant string
+	// Host is the destination the alert is about. The records of a key whose
+	// alerts set it count its distinct hosts, up to 256, in
+	// artex.alert.distinct_hosts and list the first five in
+	// artex.alert.sample_hosts.
+	Host string
 	// NoDedup writes every occurrence in full, for alerts whose details
 	// matter each time, such as audit.tamper, or that their source already
 	// rate-limits. It is still counted.

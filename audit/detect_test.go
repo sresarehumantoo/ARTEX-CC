@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -143,6 +144,52 @@ func TestAlertVariantSplitsDedup(t *testing.T) {
 	got := sink.alerts()
 	if len(got) != 2 || got[0].Body != "flag" || got[1].Body != "block" || got[1].Attrs["artex.alert.count"] != int64(1) {
 		t.Fatalf("got %d alerts, want one per variant", len(got))
+	}
+}
+
+func TestAlertCountsDistinctHosts(t *testing.T) {
+	l, sink, clock := openDetect(t, Options{})
+	hosts := []string{"10.0.0.1", "10.0.0.2", "10.0.0.1", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.2"}
+	for _, h := range hosts {
+		if err := l.Alert(StreamTarget, Alert{Rule: ruleOut, Severity: AlertWarning, Reason: h, Variant: "10.0.0.0/24", Host: h}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sink.alerts()
+	if len(got) != 1 || got[0].Attrs["artex.alert.distinct_hosts"] != int64(1) || !slices.Equal(got[0].Attrs["artex.alert.sample_hosts"].([]string), []string{"10.0.0.1"}) {
+		t.Fatalf("first record %v", got[0].Attrs)
+	}
+	clock.add(DedupWindow)
+	l.flushAlerts(false)
+	got = sink.alerts()
+	sum := got[len(got)-1].Attrs
+	if len(got) != 2 || sum["artex.alert.count"] != int64(len(hosts)) || sum["artex.alert.distinct_hosts"] != int64(6) ||
+		!slices.Equal(sum["artex.alert.sample_hosts"].([]string), []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"}) {
+		t.Fatalf("%d records, summary %v", len(got), sum)
+	}
+
+	for i := range 2 * maxKeyHosts {
+		if err := l.Alert(StreamTarget, Alert{Rule: ruleOut, Severity: AlertWarning, Reason: "many", Domain: "evil.test", Host: fmt.Sprintf("h%d.evil.test", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Alert(StreamTarget, Alert{Rule: ruleOut, Severity: AlertWarning, Reason: "no host"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range sink.alerts()[2:] {
+		switch r.Body {
+		case "many":
+			if r.Attrs["artex.alert.count"] == int64(2*maxKeyHosts) && r.Attrs["artex.alert.distinct_hosts"] != int64(maxKeyHosts) {
+				t.Errorf("distinct hosts %v, want the cap %d", r.Attrs["artex.alert.distinct_hosts"], maxKeyHosts)
+			}
+		case "no host":
+			if _, ok := r.Attrs["artex.alert.distinct_hosts"]; ok {
+				t.Errorf("an alert without a host counts hosts: %v", r.Attrs)
+			}
+		}
 	}
 }
 
