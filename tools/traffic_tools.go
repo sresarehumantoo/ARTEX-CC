@@ -51,7 +51,7 @@ func makeTrafficPatterns(t *traffic.Traffic) Tool {
 	return Tool{
 		Name:        "traffic_patterns",
 		Category:    CategoryTraffic,
-		Description: "Identify traffic patterns: most-requested paths (by url_template), hosts with the most HTTP errors (4xx/5xx with status breakdown), and endpoints that appeared recently. Optionally filter by host.",
+		Description: "Identify traffic patterns: most-requested paths (by url_template), hosts with the most HTTP errors (4xx/5xx with status breakdown), endpoints that appeared recently, and constant routes: a method and url_template that answered 5 or more distinct inputs (URL and request body; headers do not count) with the same status, Location and response body, which usually means a catch-all, WAF page or unconnected handler rather than input handling, so stop varying inputs there. Static assets are skipped. Optionally filter by host.",
 		ReadOnly:    true,
 		Schema: obj(map[string]any{
 			"host": str("host substring filter (optional; empty analyzes all traffic)"),

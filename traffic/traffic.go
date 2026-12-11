@@ -3029,9 +3029,10 @@ type NewEndpoint struct {
 }
 
 type TrafficPatterns struct {
-	TopPaths     []PathCount   `json:"top_paths"`
-	ErrorHosts   []ErrorHost   `json:"error_hosts"`
-	NewEndpoints []NewEndpoint `json:"new_endpoints"`
+	TopPaths       []PathCount     `json:"top_paths"`
+	ErrorHosts     []ErrorHost     `json:"error_hosts"`
+	NewEndpoints   []NewEndpoint   `json:"new_endpoints"`
+	ConstantRoutes []ConstantRoute `json:"constant_routes"`
 }
 
 func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
@@ -3110,6 +3111,9 @@ func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
 	}
 	for _, h := range errorHostOrder {
 		p.ErrorHosts = append(p.ErrorHosts, *errorHosts[h])
+	}
+	if p.ConstantRoutes, err = t.constantRoutes(host); err != nil {
+		return nil, err
 	}
 	var earliest, latest int64
 	tsQ := `SELECT COALESCE(MIN(ts),0), COALESCE(MAX(ts),0) FROM exchanges` + where

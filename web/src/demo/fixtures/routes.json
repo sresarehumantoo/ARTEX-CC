@@ -3230,7 +3230,7 @@
   },
   {
    "name": "traffic_patterns",
-   "description": "Identify traffic patterns: most-requested paths (by url_template), hosts with the most HTTP errors (4xx/5xx with status breakdown), and endpoints that appeared recently. Optionally filter by host.",
+   "description": "Identify traffic patterns: most-requested paths (by url_template), hosts with the most HTTP errors (4xx/5xx with status breakdown), endpoints that appeared recently, and constant routes: a method and url_template that answered 5 or more distinct inputs (URL and request body; headers do not count) with the same status, Location and response body, which usually means a catch-all, WAF page or unconnected handler rather than input handling, so stop varying inputs there. Static assets are skipped. Optionally filter by host.",
    "read_only": true,
    "category": "traffic",
    "schema": {
