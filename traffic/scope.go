@@ -386,7 +386,7 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 	if v.action == actionBlock {
 		reason += ", blocked"
 	}
-	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Variant: v.action, Host: host, Attrs: attrs}
+	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Variant: v.action, Host: canonicalHost(host), Attrs: attrs}
 	if a.Domain == "" && host != "" {
 		a.Variant, a.CoarseVariant = v.action+"\x00"+hostGroup(host), v.action
 	}
@@ -396,6 +396,17 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 	if err := ref.e.Alert(audit.StreamTarget, a); err != nil && !errors.Is(err, audit.ErrClosed) {
 		slog.Warn("could not record an out-of-scope request in the audit log", "host", host, "err", err)
 	}
+}
+
+// canonicalHost is host as scope.out alerts count it among the distinct
+// hosts of their key: lowercase, without a trailing dot, and an IP address in
+// its canonical form.
+func canonicalHost(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.String()
+	}
+	return host
 }
 
 // hostGroup is what scope.out alerts for host, which has no registered
