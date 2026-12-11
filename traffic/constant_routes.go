@@ -49,13 +49,15 @@ type ConstantRoute struct {
 	SampleID   string `json:"sample_id"`
 }
 
-// constantRoutes finds routes whose latest constantRowCap exchanges carry at
-// least constantMinInputs distinct inputs and a single status, Location and
-// response body. Candidates come from one scan of the exchanges table,
-// aggregated here rather than by a GROUP BY, whose sort costs several times
-// the scan: a route qualifies when every exchange has one status and one body
-// length. Routes whose URL or request length ever changed are compared first.
-// Exchanges kept in the legacy on-disk tree (a non-empty path) are left out.
+// constantRoutes finds routes where every exchange got one status and one body
+// length and whose latest constantRowCap exchanges carry at least
+// constantMinInputs distinct inputs and a single Location and response body,
+// returning the constantMaxRoutes with the most distinct inputs. Candidates
+// come from one scan of the exchanges table, aggregated here rather than by a
+// GROUP BY, whose sort costs several times the scan. Up to constantCandidates
+// of them have their bodies compared, routes whose URL or request length ever
+// changed first. Exchanges kept in the legacy on-disk tree (a non-empty path)
+// are left out.
 func (t *Traffic) constantRoutes(host string) ([]ConstantRoute, error) {
 	q := `SELECT host, method, url_template, url, status, resp_len, req_len FROM exchanges
 WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS')`
@@ -126,12 +128,9 @@ WHERE path = '' AND method NOT IN ('HEAD', 'OPTIONS')`
 			continue
 		}
 		out = append(out, c)
-		if len(out) == constantMaxRoutes {
-			break
-		}
 	}
 	slices.SortStableFunc(out, func(a, b ConstantRoute) int { return cmp.Compare(b.Inputs, a.Inputs) })
-	return out, nil
+	return out[:min(len(out), constantMaxRoutes)], nil
 }
 
 func isStaticPath(p string) bool {

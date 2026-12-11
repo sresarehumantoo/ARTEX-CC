@@ -231,3 +231,39 @@ func TestPatternsConstantRouteLongLocation(t *testing.T) {
 		t.Fatalf("constant routes = %+v, want the Location clipped to %d bytes", p.ConstantRoutes, maxLocationLen)
 	}
 }
+
+func TestPatternsConstantRoutesMostInputsKept(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	seedRoute(t, tr, "busy", "app.test", "GET", "/busy", 60,
+		func(i int) string { return fmt.Sprintf("https://app.test/busy?q=%d", i%constantMinInputs) }, nil,
+		200, fixed("HTTP 200\n"), same("constant"))
+	for r := range constantMaxRoutes {
+		tmpl := fmt.Sprintf("/r%d", r)
+		seedRoute(t, tr, "r"+tmpl, "app.test", "GET", tmpl, constantMinInputs+1+r, sweep("app.test", tmpl), nil,
+			200, fixed("HTTP 200\n"), same("constant"))
+	}
+	p, err := tr.Patterns("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.ConstantRoutes) != constantMaxRoutes {
+		t.Fatalf("got %d constant routes, want %d", len(p.ConstantRoutes), constantMaxRoutes)
+	}
+	for i, c := range p.ConstantRoutes {
+		if want := constantMinInputs + constantMaxRoutes - i; c.Inputs != want {
+			t.Errorf("constant route %d = %s with %d distinct inputs, want %d (busiest route with fewest inputs dropped)", i, c.Path, c.Inputs, want)
+		}
+	}
+}
+
+func TestPatternsConstantRoutesErrorPropagates(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	seedRoute(t, tr, "r", "app.test", "GET", "/r", 5, sweep("app.test", "/r"), nil,
+		200, fixed("HTTP 200\n"), same("constant"))
+	execTest(t, tr, `DROP TABLE stream_messages`)
+	if p, err := tr.Patterns(""); err == nil || !strings.Contains(err.Error(), "stream_messages") {
+		t.Fatalf("Patterns = %+v, %v; want the constant route search's error", p, err)
+	}
+}
