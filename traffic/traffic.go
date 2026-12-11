@@ -3124,7 +3124,7 @@ func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
 	if recentThreshold < earliest {
 		recentThreshold = earliest
 	}
-	newArgs := append(append([]any{}, args...), recentThreshold, recentThreshold)
+	newArgs := append(append(append([]any{}, args...), args...), recentThreshold, recentThreshold)
 	newWhere := where
 	if newWhere == "" {
 		newWhere = " WHERE"
