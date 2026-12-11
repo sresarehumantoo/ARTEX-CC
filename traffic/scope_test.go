@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -666,5 +668,116 @@ func TestEgressWebSocketUpgradeDestination(t *testing.T) {
 	}
 	if !tr.gateRequest(upgrade("ws.example:8080")) {
 		t.Error("an upgrade to a port the allow-list does not name was not blocked")
+	}
+}
+
+type scopeOutSink struct {
+	mu     sync.Mutex
+	alerts []audit.Event
+}
+
+func (s *scopeOutSink) Write(rec *audit.Record) error {
+	if rec.Name == audit.EventAlert {
+		s.mu.Lock()
+		s.alerts = append(s.alerts, rec.Event)
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *scopeOutSink) Close() error { return nil }
+
+func (s *scopeOutSink) written() []audit.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.alerts)
+}
+
+func scopeOutLog(t *testing.T) (*Traffic, *audit.Log, *scopeOutSink) {
+	t.Helper()
+	sink := &scopeOutSink{}
+	log, err := audit.Open(audit.Options{Dir: t.TempDir(), Heartbeat: time.Hour, Sinks: []audit.Sink{sink}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	tr := &Traffic{}
+	tr.SetAudit(log)
+	tr.SetScope(scopeOf())
+	return tr, log, sink
+}
+
+func TestScopeOutDedupsAddressesBySubnet(t *testing.T) {
+	tr, log, sink := scopeOutLog(t)
+	var hosts []string
+	for i := 1; i <= 12; i++ {
+		hosts = append(hosts, fmt.Sprintf("203.0.113.%d", i))
+	}
+	hosts = append(hosts, "203.0.113.1", "198.51.100.7", "2001:db8::1", "2001:db8::2", "2001:db8:0:1::1", "::ffff:203.0.113.200", "intranet", "c2", "C2.")
+	for _, h := range hosts {
+		tr.checkEgress(h, 443, Attribution{})
+	}
+	var first []string
+	for _, ev := range sink.written() {
+		first = append(first, ev.Attrs["server.address"].(string))
+	}
+	want := []string{"203.0.113.1", "198.51.100.7", "2001:db8::1", "2001:db8:0:1::1", "intranet", "c2"}
+	if !slices.Equal(first, want) {
+		t.Fatalf("alerts written at once for %q, want one per subnet or name %q", first, want)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	summaries := map[string]map[string]any{}
+	for _, ev := range sink.written()[len(want):] {
+		summaries[ev.Attrs["artex.alert.sample_hosts"].([]string)[0]] = ev.Attrs
+	}
+	if len(summaries) != 3 {
+		t.Fatalf("%d summaries on close, want 3: %v", len(summaries), summaries)
+	}
+	v4 := summaries["203.0.113.1"]
+	if v4["artex.alert.count"] != int64(14) || v4["artex.alert.distinct_hosts"] != int64(13) || v4["server.address"] != "::ffff:203.0.113.200" ||
+		!slices.Equal(v4["artex.alert.sample_hosts"].([]string), hosts[:5]) {
+		t.Errorf("203.0.113.0/24 summary %v", v4)
+	}
+	if v6 := summaries["2001:db8::1"]; v6["artex.alert.count"] != int64(2) || v6["artex.alert.distinct_hosts"] != int64(2) {
+		t.Errorf("2001:db8::/64 summary %v", v6)
+	}
+	if c2 := summaries["c2"]; c2["artex.alert.count"] != int64(2) || c2["server.address"] != "C2." {
+		t.Errorf("c2 summary %v", c2)
+	}
+}
+
+func TestScopeOutSweepKeepsTheDedupTable(t *testing.T) {
+	tr, _, sink := scopeOutLog(t)
+	sweep := func(second, third int, last byte) {
+		for b := range second {
+			for c := range third {
+				tr.checkEgress(fmt.Sprintf("10.%d.%d.%d", b, c, last), 443, Attribution{})
+			}
+		}
+	}
+	sweep(1, 256, 1)
+	if n := len(sink.written()); n != 256 {
+		t.Fatalf("a /16 sweep wrote %d alerts, want one per /24", n)
+	}
+	sweep(1, 256, 2)
+	if n := len(sink.written()); n != 256 {
+		t.Fatalf("a second pass over the /16 wrote %d more alerts", n-256)
+	}
+
+	sweep(64, 256, 1)
+	swept := len(sink.written())
+	if swept != 1025 {
+		t.Fatalf("a /10 sweep wrote %d alerts, want 1024 subnets and one for the rest", swept)
+	}
+	valid := true
+	tr.checkEgress("192.0.2.1", 443, Attribution{Identity: "chat/other", TagValid: &valid})
+	for range 2 {
+		tr.checkEgress("paste.evil.test", 443, Attribution{})
+	}
+	tr.checkEgress("10.0.7.9", 443, Attribution{})
+	if n := len(sink.written()) - swept; n != 2 {
+		t.Errorf("after the sweep, another identity, a new domain twice and a known /24 wrote %d alerts, want 2", n)
 	}
 }

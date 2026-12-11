@@ -27,6 +27,10 @@ func TestScopeRecordsMatchSchema(t *testing.T) {
 	tr.checkEgress("paste.evil.test", 443, tagged)
 	tr.SetEgressPolicy(EgressBlock, nil)
 	tr.checkEgress("203.0.113.9", 80, Attribution{ClientAddr: "127.0.0.1"})
-	lines := schematest.ReadLines(t, path, 5)[3:]
+	tr.checkEgress("203.0.113.77", 80, Attribution{ClientAddr: "127.0.0.1"})
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lines := schematest.ReadLines(t, path, 6)[3:]
 	schematest.Check(t, audit.EventAlert+".scope.out", lines)
 }

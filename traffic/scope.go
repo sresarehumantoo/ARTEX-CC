@@ -367,8 +367,9 @@ func sameAuthority(hostport, host string, port int) bool {
 }
 
 // alertScope writes a scope.out alert to the target stream. The audit log
-// deduplicates it per identity, registered domain and policy action, so a
-// busy host outside the scope raises one record an hour with a count.
+// deduplicates it per identity, policy action and registered domain, or for
+// a host without one, its hostGroup, so a busy host outside the scope raises
+// one record an hour with a count and the distinct hosts it stands for.
 func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attribution) {
 	ref := t.auditor.Load()
 	if ref == nil {
@@ -385,11 +386,32 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 	if v.action == actionBlock {
 		reason += ", blocked"
 	}
-	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Variant: v.action, Attrs: attrs}
+	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Variant: v.action, Host: host, Attrs: attrs}
+	if a.Domain == "" && host != "" {
+		a.Variant, a.CoarseVariant = v.action+"\x00"+hostGroup(host), v.action
+	}
 	if attr.TagValid != nil && *attr.TagValid {
 		a.Identity = attr.Identity
 	}
 	if err := ref.e.Alert(audit.StreamTarget, a); err != nil && !errors.Is(err, audit.ErrClosed) {
 		slog.Warn("could not record an out-of-scope request in the audit log", "host", host, "err", err)
 	}
+}
+
+// hostGroup is what scope.out alerts for host, which has no registered
+// domain, are deduplicated on: its /24, or /64 for IPv6, so a sweep raises
+// one alert per subnet rather than per address, or a single-label name
+// itself, which names one machine as a registered domain does.
+func hostGroup(host string) string {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return strings.ToLower(strings.TrimSuffix(host, "."))
+	}
+	a = a.Unmap().WithZone("")
+	bits := 64
+	if a.Is4() {
+		bits = 24
+	}
+	p, _ := a.Prefix(bits)
+	return p.String()
 }
