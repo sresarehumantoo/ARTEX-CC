@@ -76,9 +76,14 @@ func (a *API) handleTrafficDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "exchange not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":       id,
-		"request":  req,
-		"response": resp,
-	})
+	meta, err := a.traffic.Meta(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		traffic.ExchangeMeta
+		Request  string `json:"request"`
+		Response string `json:"response"`
+	}{meta, req, resp})
 }
