@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -71,14 +73,18 @@ func (a *API) handleTrafficDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing exchange id")
 		return
 	}
-	req, resp, err := a.traffic.Get(id)
-	if err != nil {
+	meta, err := a.traffic.Meta(id)
+	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "exchange not found")
 		return
 	}
-	meta, err := a.traffic.Meta(id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	req, resp, err := a.traffic.Get(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "exchange not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
