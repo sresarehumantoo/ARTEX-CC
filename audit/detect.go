@@ -104,11 +104,15 @@ func newDetections(opts Options) *detections {
 
 // Alert writes a to stream as an artex.alert record, after correlation and
 // deduplication: a repeat of its (signal, identity and its trust, registered
-// domain) key within DedupWindow is counted but not written, unless
+// domain, Variant) key within DedupWindow is counted but not written, unless
 // correlation or the detector raised its severity above the last one written,
-// or a.NoDedup is set. Written records carry artex.alert.count, .first_seen
-// and .last_seen. An alert with a severity other than the five levels is
-// rejected, and after Close every alert returns ErrClosed.
+// or a.NoDedup is set. A new key whose Variant is finer than its
+// CoarseVariant, such as scope.out's per subnet or single-label name, is
+// keyed on the CoarseVariant instead while the rule holds maxFineKeys such
+// keys. Written records carry artex.alert.count, .first_seen and .last_seen,
+// and for alerts with a Host, .distinct_hosts and .sample_hosts. An alert
+// with a severity other than the five levels is rejected, and after Close
+// every alert returns ErrClosed.
 func (l *Log) Alert(stream Stream, a Alert) error {
 	if a.Severity.rank() < 0 {
 		return fmt.Errorf("audit alert %s: unknown severity %q", a.Rule.Name, a.Severity)

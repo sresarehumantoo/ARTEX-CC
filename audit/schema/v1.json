@@ -136,7 +136,7 @@
     "artex.alert.severity": { "enum": ["info", "notice", "warning", "high", "critical"] },
     "artex.subject_event_id": { "description": "log.record.uid of the record that raised the alert.", "$ref": "#/$defs/ulid" },
     "artex.alert.count": {
-      "description": "Times the alert's dedup key (signal, identity or anon, registered domain) has been raised in its current run, this one included.",
+      "description": "Times the alert's dedup key has been raised in its current run, this one included. The key is the signal, the identity and its trust (or anon), the registered domain and, for some signals, a variant: scope.out adds the policy action and, for a host without a registered domain, its /24 (IPv6 /64) subnet or its single-label name. While 1024 such subnet and name keys are tracked, a new one falls back to a single key per identity and policy action for every host without a registered domain.",
       "type": "integer",
       "minimum": 1
     },
@@ -149,7 +149,7 @@
       "items": { "$ref": "#/$defs/ulid" }
     },
     "artex.alert.distinct_hosts": {
-      "description": "Distinct hosts the alert's dedup key has been raised for in its current run, counted up to 256: subdomains of one registered domain, or addresses of one subnet.",
+      "description": "Distinct hosts the alert's dedup key has been raised for in its current run, counted up to 256: the subdomains of one registered domain, the addresses of one subnet, one single-label name, or, for the fallback key past the subnet and name key cap, every host without a registered domain.",
       "type": "integer",
       "minimum": 1
     },
