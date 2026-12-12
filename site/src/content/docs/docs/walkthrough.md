@@ -572,6 +572,8 @@ Claude calls report_finding({
   summary: "The /api/v2/users/{id} endpoint returns full user profiles including email, phone, and address without requiring authentication. Any user ID can be enumerated sequentially.",
   intent_id: 14,
   asset_ids: [7],
+  method: "GET",
+  path: "/api/v2/users/{id}",
   evidence: "GET /api/v2/users/1 with no auth header returns 200 with full PII (email, phone, address). Verified by requesting /api/v2/users/2, which returned a different user's data."
 })
 ```
@@ -579,6 +581,11 @@ Claude calls report_finding({
 ```json
 {"finding_id": 1, "node_id": 18}
 ```
+
+`method` and `path` (with `parameter` when one input carries the issue) let
+the server recognize an exact duplicate: if another subagent later reports
+`idor` on asset 7 at `GET /api/v2/users/{id}`, nothing new is filed and it gets
+`duplicate_of: 1` with this finding's summary and evidence.
 
 Claude binds the captured traffic as proof:
 
@@ -631,6 +638,8 @@ Claude calls report_finding({
   severity: "critical",
   summary: "admin.example.com:8080 exposes an administrative panel that accepts default credentials admin:admin. The panel provides access to user management, system configuration, and application logs.",
   intent_id: 15,
+  method: "POST",
+  path: "/login",
   evidence: "POST /login with body username=admin&password=admin returns 302 to /dashboard. The dashboard shows 'System Administration' with links to User Management, Configuration, and Logs."
 })
 ```
@@ -651,6 +660,8 @@ Claude calls report_finding({
   summary: "The /auth/login endpoint on app.example.com accepts unlimited authentication attempts with no throttling, lockout, or CAPTCHA. An attacker can brute-force credentials.",
   intent_id: 16,
   asset_ids: [6],
+  method: "POST",
+  path: "/auth/login",
   evidence: "Sent 50 sequential POST /auth/login requests with invalid credentials in under 10 seconds; all returned 401 with identical response times (~45ms). No 429, no CAPTCHA challenge, no account lockout."
 })
 ```

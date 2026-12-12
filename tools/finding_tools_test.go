@@ -25,9 +25,11 @@ type findingMockStore struct {
 	trafficCount     int
 	trafficCountFn   func(int64) (int, error)
 	boundSnapshot    string
+	added            FindingInput
 }
 
-func (m *findingMockStore) AddFinding(_ context.Context, _ FindingInput) (int64, int64, error) {
+func (m *findingMockStore) AddFinding(_ context.Context, f FindingInput) (int64, int64, error) {
+	m.added = f
 	return m.addFindingID, m.addFindingNodeID, m.addFindingErr
 }
 
@@ -141,6 +143,117 @@ func TestReportFindingNotesSupersededDuplicate(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, `"superseded_by_reopen":12`) || !strings.Contains(r.Content, "reopened for a redo") {
 		t.Errorf("want the superseded match marked and noted, got: %s", r.Content)
+	}
+}
+
+func TestReportFindingFingerprintsStructuredFieldsOnly(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{addFindingID: 9}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("report_finding")
+	run := func(in string) FindingInput {
+		t.Helper()
+		if r, _ := tool.Run(context.Background(), json.RawMessage(in)); r.IsError {
+			t.Fatalf("report_finding: %s", r.Content)
+		}
+		return ms.added
+	}
+
+	first := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "q on /search reflects script", "asset_ids": [5],
+		"method": "get", "path": "https://shop.test/Search?q=<svg>", "parameter": "Q"}`)
+	if first.Location != (FindingLocation{Method: "GET", Path: "/search", Parameter: "q"}) {
+		t.Errorf("stored location %+v, want it normalized", first.Location)
+	}
+	if want := FindingFingerprint("reflected xss", []int64{5}, FindingLocation{Method: "GET", Path: "/search", Parameter: "q"}); first.Fingerprint != want || want == "" {
+		t.Errorf("fingerprint %q, want %q", first.Fingerprint, want)
+	}
+
+	reworded := run(`{"vulnclass": "reflected-xss", "severity": "high", "name": "XSS", "summary": "Script injection through the lang parameter of /search?q=x&lang=en and /about",
+		"evidence": "GET /other?id=1", "asset_ids": [5], "method": "GET", "path": "/search", "parameter": "q"}`)
+	if reworded.Fingerprint != first.Fingerprint {
+		t.Error("the name, summary and evidence changed the fingerprint")
+	}
+
+	other := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "q on /search reflects script", "asset_ids": [5],
+		"method": "GET", "path": "/search", "parameter": "lang"}`)
+	if other.Fingerprint == first.Fingerprint {
+		t.Error("another parameter got the same fingerprint")
+	}
+
+	prose := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "Reflected XSS in the q parameter of GET /search", "asset_ids": [5]}`)
+	if prose.Fingerprint != "" {
+		t.Errorf("a finding without method and path got fingerprint %q", prose.Fingerprint)
+	}
+
+	distinct := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "s", "asset_ids": [5],
+		"method": "GET", "path": "/search", "parameter": "q", "distinct": true}`)
+	if distinct.Fingerprint != "" || distinct.Location.Path != "/search" {
+		t.Errorf("distinct: true should keep the location without a fingerprint, got %+v", distinct)
+	}
+
+	redirect := run(`{"vulnclass": "open redirect", "severity": "low", "summary": "s", "asset_ids": [5],
+		"method": "GET", "path": "https://app.test/r/https://evil.test", "parameter": "next"}`)
+	if redirect.Location.Path != "/r/https://evil.test" || redirect.Fingerprint != FindingFingerprint("open redirect", []int64{5}, redirect.Location) {
+		t.Errorf("an embedded URL was cut: %+v", redirect)
+	}
+}
+
+func TestReportFindingExactDuplicate(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{
+		addFindingErr: &DuplicateFindingError{
+			Existing: Finding{ID: 4, NodeID: 41, VulnClass: "IDOR", Severity: "high", Summary: "first", Status: "pending"},
+			Name:     "Profile IDOR", Evidence: "GET /api/users/2 returned bob",
+		},
+		dupes: []Finding{{ID: 4, VulnClass: "IDOR", Severity: "high", Summary: "first"}},
+	}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+
+	tool, _ := reg.Lookup("report_finding")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"vulnclass": "Insecure Direct Object Reference", "severity": "high", "summary": "IDOR on /api/users/3",
+		"asset_ids": [7, 5, 7], "method": "GET", "path": "/api/users/3"}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.IsError {
+		t.Fatalf("an exact duplicate should point to the existing finding, got error: %s", r.Content)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["duplicate_of"] != float64(4) || out["node_id"] != float64(41) {
+		t.Errorf("want duplicate_of 4 and node_id 41, got: %s", r.Content)
+	}
+	for _, k := range []string{"finding_id", "possible_duplicates"} {
+		if _, ok := out[k]; ok {
+			t.Errorf("a refused finding has no %s: %s", k, r.Content)
+		}
+	}
+	matched, _ := json.Marshal(out["matched_on"])
+	if want := `{"asset_ids":[5,7],"method":"GET","operation":"","parameter":"","path":"/api/users/{id}","vulnclass":"idor"}`; string(matched) != want {
+		t.Errorf("matched_on = %s, want %s", matched, want)
+	}
+	existing, _ := out["existing"].(map[string]any)
+	if existing["name"] != "Profile IDOR" || existing["summary"] != "first" || existing["evidence_excerpt"] != "GET /api/users/2 returned bob" {
+		t.Errorf("existing should carry name, summary and evidence, got: %v", out["existing"])
+	}
+	if !strings.Contains(r.Content, "distinct: true") {
+		t.Errorf("note should say how to record a different issue: %s", r.Content)
+	}
+}
+
+func TestReportFindingLocationTooLong(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterFindingTools(reg, &findingMockStore{addFindingID: 1}, 1, 1)
+	tool, _ := reg.Lookup("report_finding")
+	in, _ := json.Marshal(map[string]any{"vulnclass": "xss", "severity": "low", "summary": "x", "path": "/" + strings.Repeat("a", maxTextLen)})
+	r, _ := tool.Run(context.Background(), in)
+	if !r.IsError || !strings.Contains(r.Content, "path exceeds maximum length") {
+		t.Errorf("want a path length error, got: %s", r.Content)
 	}
 }
 

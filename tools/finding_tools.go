@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,7 +26,13 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			"Before reporting, especially when other agents work the same engagement, call list_findings (or list_changes) and check for " +
 			"an existing finding with the same vulnclass on the same asset; if it is the same issue, add to it instead of filing a new one. " +
 			"Pass asset_ids so duplicates can be detected. If the response has possible_duplicates, compare them and call merge_findings for " +
-			"any that are the same issue rather than leaving both.",
+			"any that are the same issue rather than leaving both.\n" +
+			"Say where the issue is: method and path of the vulnerable request as sent (ids in the path are folded to {id} for you), parameter (the one input, " +
+			"header or cookie that carries it) and, on a GraphQL or RPC endpoint, operation. File one finding per vulnerable parameter, and use a vulnclass " +
+			"that names the specific weakness (stored-xss, jwt-none-alg, cookie-missing-httponly) rather than a broad class. With asset_ids, method and path set, " +
+			"a finding whose vulnclass, asset_ids, method, path, parameter and operation all equal a live finding's is not recorded: the response has duplicate_of " +
+			"with that finding's id and node_id instead of finding_id, what matched (matched_on) and the existing finding's name, summary and evidence. " +
+			"If it is the same issue, build on that finding. If it is a different one, report again with distinct: true.",
 		Schema: obj(map[string]any{
 			"vulnclass": str("vulnerability class"),
 			"name":      str("vulnerability name"),
@@ -34,6 +42,11 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			"asset_ids": arr(map[string]any{"type": "integer"}, "affected asset ids"),
 			"evidence":  str("evidence/PoC text"),
 			"owner":     str(renewOwnerArgDesc),
+			"method":    str("HTTP method of the vulnerable request, e.g. GET"),
+			"path":      str("path of the vulnerable request as sent, e.g. /api/users/12; a full URL is reduced to its path, which is lowercased, and numeric, UUID, hex (16+ characters) and digit-bearing token (24+ characters) segments count as {id}, as do placeholders such as {id} in a traffic_patterns url_template"),
+			"parameter": str("the one input the issue is in: a query or body parameter, header or cookie name, e.g. q, id, Authorization"),
+			"operation": str("GraphQL operation or field, or RPC method, when one endpoint serves several, e.g. user"),
+			"distinct":  map[string]any{"type": "boolean", "description": "record even though a live finding has the same vulnclass, asset_ids and endpoint (only after a duplicate_of response, for a different issue)"},
 		}, "vulnclass", "severity", "summary"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
@@ -45,6 +58,8 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 				IntentID  json.RawMessage   `json:"intent_id"`
 				AssetIDs  []json.RawMessage `json:"asset_ids"`
 				Owner     string            `json:"owner"`
+				Distinct  bool              `json:"distinct"`
+				FindingLocation
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
@@ -69,6 +84,11 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			if err := validateTextLen("evidence", a.Evidence); err != nil {
 				return errResult(err.Error()), nil
 			}
+			for _, f := range [][2]string{{"method", a.Method}, {"path", a.Path}, {"parameter", a.Parameter}, {"operation", a.Operation}} {
+				if err := validateTextLen(f[0], f[1]); err != nil {
+					return errResult(err.Error()), nil
+				}
+			}
 
 			if id := pid(a.IntentID); id > 0 {
 				node, err := store.NodeDetail(ctx, id)
@@ -87,11 +107,36 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 				Summary:       a.Summary,
 				Evidence:      a.Evidence,
 				AssetIDs:      pidList(a.AssetIDs),
+				Location:      a.Normalized(),
+			}
+			if !a.Distinct {
+				input.Fingerprint = FindingFingerprint(input.VulnClass, input.AssetIDs, input.Location)
 			}
 
 			dupes, _ := store.FindPotentialDuplicates(ctx, explorationID, input.VulnClass, input.Severity, input.AssetIDs)
 
 			findingID, nodeID, err := store.AddFinding(ctx, input)
+			var dup *DuplicateFindingError
+			if errors.As(err, &dup) {
+				renewHeldIntents(ctx, store, a.Owner, []int64{input.IntentID})
+				assets := slices.Compact(slices.Sorted(slices.Values(input.AssetIDs)))
+				return jsonResult(map[string]any{
+					"duplicate_of": dup.Existing.ID,
+					"node_id":      dup.Existing.NodeID,
+					"matched_on": map[string]any{
+						"vulnclass": fingerprintVulnClass(input.VulnClass), "asset_ids": assets, "method": input.Location.Method,
+						"path": input.Location.Path, "parameter": input.Location.Parameter, "operation": input.Location.Operation,
+					},
+					"existing": map[string]any{
+						"id": dup.Existing.ID, "node_id": dup.Existing.NodeID, "vulnclass": dup.Existing.VulnClass,
+						"name": dup.Name, "severity": dup.Existing.Severity, "summary": dup.Existing.Summary,
+						"status": dup.Existing.Status, "evidence_excerpt": dup.Evidence,
+					},
+					"duplicate_note": fmt.Sprintf("Not recorded: finding %d has the same vulnclass, asset_ids and endpoint (matched_on). "+
+						"If it is the same issue, build on it: use node_id %d as evidence_id for prove_goal, and bind_finding_traffic where the traffic tools are registered. "+
+						"If its summary and evidence show a different issue, call report_finding again with distinct: true.", dup.Existing.ID, dup.Existing.NodeID),
+				})
+			}
 			if err != nil {
 				return errResult(err.Error()), nil
 			}

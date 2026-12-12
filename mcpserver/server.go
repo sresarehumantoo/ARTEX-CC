@@ -461,7 +461,11 @@ same engagement, coordinate through the graph:
   list_changes) for the same vulnclass on the same asset. If another session
   already reported it, add to that finding instead of filing a new one. If
   report_finding returns possible_duplicates and one is the same issue, call
-  merge_findings right away.
+  merge_findings right away. Pass method, path and parameter (and operation
+  on GraphQL or RPC) with asset_ids: report_finding then refuses a finding
+  whose vulnclass and endpoint equal a live one's and returns duplicate_of.
+  Build on that finding if it is the same issue; report again with
+  distinct: true only if it is a different one.
 - When every open intent is claimed by another session, do not wait or run
   sleep. Poll list_changes once more and take any new, reopened or released
   intent; if there is none, add intents for untested directions, or finish:
