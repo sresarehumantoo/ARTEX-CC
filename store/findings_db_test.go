@@ -21,7 +21,7 @@ func TestAddFindingMock(t *testing.T) {
 		WithArgs(int64(3), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"kind"}).AddRow(KindIntent))
 	mock.ExpectQuery(`INSERT INTO findings`).
-		WithArgs(int64(1), "xss", "Reflected XSS", "high", "XSS in search", "evidence", "worker1", "[]", FindingStatusPending).
+		WithArgs(int64(1), "xss", "Reflected XSS", "high", "XSS in search", "evidence", "worker1", "[]", FindingStatusPending, "", "", "", "", "").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
 		WithArgs(int64(7), KindFinding, sqlmock.AnyArg()).
@@ -63,7 +63,7 @@ func TestAddFindingWithAssetIDsMock(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`INSERT INTO findings`).
-		WithArgs(int64(1), "sqli", "SQL Injection", "critical", "SQLi found", "", "", "[10,20]", FindingStatusPending).
+		WithArgs(int64(1), "sqli", "SQL Injection", "critical", "SQLi found", "", "", "[10,20]", FindingStatusPending, "", "", "", "", "").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(99))
 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
 		WithArgs(int64(7), KindFinding, sqlmock.AnyArg()).

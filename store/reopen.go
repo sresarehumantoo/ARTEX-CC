@@ -145,7 +145,9 @@ func reopenIntentTx(ctx context.Context, tx *sql.Tx, res *tools.ReopenResult, by
 	}
 	slices.Sort(superseded)
 	res.Superseded = superseded
-	if _, err := tx.ExecContext(ctx, `UPDATE findings SET updated_at = now() WHERE id = ANY($1)`, findings); err != nil {
+	// A superseded finding gives up its fingerprint so the redo can report
+	// the same issue again.
+	if _, err := tx.ExecContext(ctx, `UPDATE findings SET updated_at = now(), fingerprint = NULL WHERE id = ANY($1)`, findings); err != nil {
 		return fmt.Errorf("touch findings of intent %d: %w", res.ID, err)
 	}
 

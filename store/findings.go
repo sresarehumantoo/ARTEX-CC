@@ -67,13 +67,21 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 		}
 	}
 
-	if err = tx.QueryRowContext(ctx, `
-		INSERT INTO findings (task_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '')
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO findings (task_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report,
+		                      method, path, parameter, operation, fingerprint)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', $10, $11, $12, $13, NULLIF($14, ''))
+		ON CONFLICT (task_id, fingerprint) WHERE fingerprint IS NOT NULL AND merged_into IS NULL AND dismissed = false
+		DO NOTHING
 		RETURNING id`,
 		nullID(f.TaskID), f.VulnClass, f.Name, f.Severity, f.Summary,
 		f.Evidence, f.Worker, assetIDs, FindingStatusPending,
-	).Scan(&findingID); err != nil {
+		f.Location.Method, f.Location.Path, f.Location.Parameter, f.Location.Operation, f.Fingerprint,
+	).Scan(&findingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, liveFingerprintHolder(ctx, tx, f.TaskID, f.Fingerprint)
+	}
+	if err != nil {
 		return 0, 0, err
 	}
 
@@ -115,6 +123,30 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 		return 0, 0, err
 	}
 	return findingID, nodeID, nil
+}
+
+const duplicateEvidenceExcerpt = 500
+
+// liveFingerprintHolder is the error for an insert the fingerprint index
+// refused. The insert waited for the holder to commit, so this statement sees
+// it, unless it was merged or dismissed in between.
+func liveFingerprintHolder(ctx context.Context, tx *sql.Tx, taskID int64, fingerprint string) error {
+	var dup tools.DuplicateFindingError
+	f := &dup.Existing
+	var nodeID sql.NullInt64
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, node_id, vulnclass, name, severity, summary, left(evidence, $3), status FROM findings
+		WHERE task_id = $1 AND fingerprint = $2 AND merged_into IS NULL AND dismissed = false`,
+		taskID, fingerprint, duplicateEvidenceExcerpt,
+	).Scan(&f.ID, &nodeID, &f.VulnClass, &dup.Name, &f.Severity, &f.Summary, &dup.Evidence, &f.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("the finding this duplicates was merged or dismissed meanwhile; report it again")
+	}
+	if err != nil {
+		return err
+	}
+	f.NodeID = nodeID.Int64
+	return &dup
 }
 
 func (s *Store) ListFindings(ctx context.Context, explorationID int64) ([]tools.Finding, error) {

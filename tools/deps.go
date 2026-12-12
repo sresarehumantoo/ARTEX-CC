@@ -241,16 +241,34 @@ type ScopeEntry struct {
 
 // FindingInput holds the parameters for creating a finding.
 type FindingInput struct {
-	TaskID        int64   `json:"task_id"`
-	ExplorationID int64   `json:"exploration_id"`
-	IntentID      int64   `json:"intent_id,omitempty"`
-	VulnClass     string  `json:"vulnclass"`
-	Name          string  `json:"name,omitempty"`
-	Severity      string  `json:"severity"`
-	Summary       string  `json:"summary"`
-	Evidence      string  `json:"evidence,omitempty"`
-	AssetIDs      []int64 `json:"asset_ids,omitempty"`
-	Worker        string  `json:"worker,omitempty"`
+	TaskID        int64           `json:"task_id"`
+	ExplorationID int64           `json:"exploration_id"`
+	IntentID      int64           `json:"intent_id,omitempty"`
+	VulnClass     string          `json:"vulnclass"`
+	Name          string          `json:"name,omitempty"`
+	Severity      string          `json:"severity"`
+	Summary       string          `json:"summary"`
+	Evidence      string          `json:"evidence,omitempty"`
+	AssetIDs      []int64         `json:"asset_ids,omitempty"`
+	Worker        string          `json:"worker,omitempty"`
+	Location      FindingLocation `json:"location,omitzero"`
+	// Fingerprint, when set, is stored with the finding, and AddFinding
+	// returns a *DuplicateFindingError instead when a live finding of the
+	// engagement already holds it.
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// DuplicateFindingError is AddFinding refusing a finding whose fingerprint a
+// live finding of the engagement already holds. Existing is that finding,
+// with its name and the start of its evidence.
+type DuplicateFindingError struct {
+	Existing Finding
+	Name     string
+	Evidence string
+}
+
+func (e *DuplicateFindingError) Error() string {
+	return fmt.Sprintf("finding %d already reports this issue", e.Existing.ID)
 }
 
 // Finding is a stored vulnerability finding.
