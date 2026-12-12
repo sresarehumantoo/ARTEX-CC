@@ -169,6 +169,10 @@ func TestImportEngagementData(t *testing.T) {
 	mock.ExpectQuery("INSERT INTO exploration_nodes").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(200)))
 
+	mock.ExpectQuery("SELECT f.id, f.vulnclass, f.asset_ids").
+		WithArgs(int64(50)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "vulnclass", "asset_ids", "method", "path", "parameter", "operation"}))
+
 	mock.ExpectCommit()
 
 	taskID, expID, err := s.ImportEngagementData(ctx(), data)

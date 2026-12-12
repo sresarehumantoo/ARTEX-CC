@@ -305,7 +305,7 @@ func (s *Store) exportAssets(ctx context.Context, taskID int64) ([]map[string]an
 func (s *Store) exportFindings(ctx context.Context, taskID int64) ([]map[string]any, error) {
 	rows, err := s.QueryContext(ctx,
 		`SELECT id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status,
-		        merged_into, dismissed, dismiss_reason
+		        merged_into, dismissed, dismiss_reason, method, path, parameter, operation
 		 FROM findings WHERE task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -319,8 +319,10 @@ func (s *Store) exportFindings(ctx context.Context, taskID int64) ([]map[string]
 		var vulnclass, name, severity, summary, evidence, worker, status, dismissReason string
 		var assetIDs json.RawMessage
 		var dismissed bool
+		var loc tools.FindingLocation
 		if err := rows.Scan(&id, &nodeID, &vulnclass, &name, &severity, &summary, &evidence, &worker,
-			&assetIDs, &status, &mergedInto, &dismissed, &dismissReason); err != nil {
+			&assetIDs, &status, &mergedInto, &dismissed, &dismissReason,
+			&loc.Method, &loc.Path, &loc.Parameter, &loc.Operation); err != nil {
 			return nil, err
 		}
 		m := map[string]any{
@@ -354,6 +356,11 @@ func (s *Store) exportFindings(ctx context.Context, taskID int64) ([]map[string]
 		if dismissed {
 			m["dismissed"] = true
 			m["dismiss_reason"] = dismissReason
+		}
+		for k, v := range map[string]string{"method": loc.Method, "path": loc.Path, "parameter": loc.Parameter, "operation": loc.Operation} {
+			if v != "" {
+				m[k] = v
+			}
 		}
 		out = append(out, m)
 	}
@@ -787,16 +794,23 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			return 0, 0, fmt.Errorf("import finding (old id %d): severity %q is not valid (use critical/high/medium/low)", exportMapInt64(f, "id"), exportMapString(f, "severity"))
 		}
 
+		loc := tools.FindingLocation{
+			Method: exportMapString(f, "method"), Path: exportMapString(f, "path"),
+			Parameter: exportMapString(f, "parameter"), Operation: exportMapString(f, "operation"),
+		}.Normalized()
+
 		var newID int64
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, dismissed, dismiss_reason)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '', $11, $12) RETURNING id`,
+			`INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, dismissed, dismiss_reason,
+			                      method, path, parameter, operation)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '', $11, $12, $13, $14, $15, $16) RETURNING id`,
 			taskID, nullID(newNodeID),
 			exportMapString(f, "vulnclass"), exportMapString(f, "name"),
 			severity, exportMapString(f, "summary"),
 			exportMapString(f, "evidence"), exportMapString(f, "worker"),
 			assetIDsJSON, exportMapString(f, "status"),
 			dismissed, exportMapString(f, "dismiss_reason"),
+			loc.Method, loc.Path, loc.Parameter, loc.Operation,
 		).Scan(&newID); err != nil {
 			return 0, 0, fmt.Errorf("import finding: %w", err)
 		}
@@ -824,6 +838,9 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			`UPDATE findings SET merged_into = $1 WHERE id = $2`, newTarget, newID); err != nil {
 			return 0, 0, fmt.Errorf("import finding merge: %w", err)
 		}
+	}
+	if err := fingerprintImportedFindings(ctx, tx, taskID); err != nil {
+		return 0, 0, fmt.Errorf("import finding fingerprints: %w", err)
 	}
 
 	for _, c := range data.Credentials {
@@ -1056,6 +1073,48 @@ func exportToStringSlice(v any) []string {
 		return out
 	case []string:
 		return s
+	}
+	return nil
+}
+
+// fingerprintImportedFindings gives the live findings of a newly imported
+// engagement their fingerprints. Where several share one, the oldest gets it,
+// as it did when the later ones were reported with distinct: true, and
+// findings superseded by a reopen get none, as reopening cleared theirs.
+func fingerprintImportedFindings(ctx context.Context, tx *sql.Tx, taskID int64) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT f.id, f.vulnclass, f.asset_ids, f.method, f.path, f.parameter, f.operation
+		FROM findings f
+		WHERE f.task_id = $1 AND f.merged_into IS NULL AND f.dismissed = false AND f.path <> ''
+		  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = f.node_id AND n.payload ? 'superseded_by_reopen')
+		ORDER BY f.id`, taskID)
+	if err != nil {
+		return err
+	}
+	holders := map[string]int64{}
+	for rows.Next() {
+		var id int64
+		var vulnclass string
+		var rawAssets []byte
+		var loc tools.FindingLocation
+		if err := rows.Scan(&id, &vulnclass, &rawAssets, &loc.Method, &loc.Path, &loc.Parameter, &loc.Operation); err != nil {
+			rows.Close()
+			return err
+		}
+		var assets []int64
+		_ = json.Unmarshal(rawAssets, &assets)
+		if fp := tools.FindingFingerprint(vulnclass, assets, loc); fp != "" && holders[fp] == 0 {
+			holders[fp] = id
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for fp, id := range holders {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET fingerprint = $2 WHERE id = $1`, id, fp); err != nil {
+			return err
+		}
 	}
 	return nil
 }
