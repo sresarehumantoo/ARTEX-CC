@@ -521,6 +521,26 @@ func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs
 		}
 	}
 
+	// A primary without an endpoint of its own takes over the fingerprint of
+	// the lowest merged id of its engagement that has one, so the merge does
+	// not let the same issue be filed again. A primary superseded by a reopen
+	// does not, as reopening cleared its fingerprint for the redo.
+	if len(merging) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE findings p SET fingerprint = s.fingerprint, method = s.method, path = s.path,
+			       parameter = s.parameter, operation = s.operation
+			FROM (SELECT fingerprint, method, path, parameter, operation FROM findings
+			      WHERE id = ANY($2) AND fingerprint IS NOT NULL
+			        AND task_id = (SELECT task_id FROM findings WHERE id = $1)
+			      ORDER BY id LIMIT 1) s
+			WHERE p.id = $1 AND p.fingerprint IS NULL
+			  AND p.method = '' AND p.path = '' AND p.parameter = '' AND p.operation = ''
+			  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = p.node_id AND n.payload ? 'superseded_by_reopen')`,
+			rootID, merging); err != nil {
+			return nil, fmt.Errorf("move fingerprint to primary: %w", err)
+		}
+	}
+
 	mergedAssetJSON, _ := json.Marshal(primaryAssets)
 	mergedEvidence := strings.Join(evidenceParts, "\n\n")
 

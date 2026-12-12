@@ -466,6 +466,9 @@ func TestMergeFindingsMock(t *testing.T) {
 		WithArgs(int64(20), RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
+	mock.ExpectExec(`UPDATE findings p SET fingerprint`).
+		WithArgs(int64(10), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE findings SET asset_ids`).
 		WithArgs("[1,2]", "primary evidence\n\n[merged from #20]\nsecondary evidence", int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
