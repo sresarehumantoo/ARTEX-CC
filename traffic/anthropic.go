@@ -453,7 +453,7 @@ func (a *anthropicStream) event(id string, x anthropicExchange, now time.Time) a
 		body += " " + full
 		attrs["url.full"] = full
 		attrs["url.scheme"] = u.Scheme
-		attrs["url.template"] = templatePath(u.EscapedPath())
+		attrs["url.template"] = TemplatePath(u.EscapedPath())
 		serverAttrs(attrs, u.Hostname(), portOf(u))
 		if x.method == http.MethodPost && strings.HasSuffix(u.Path, "/v1/messages") {
 			attrs["gen_ai.operation.name"] = "chat"

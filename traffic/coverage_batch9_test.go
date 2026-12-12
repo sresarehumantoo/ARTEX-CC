@@ -40,9 +40,9 @@ func TestTemplatePath(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			got := templatePath(tc.path)
+			got := TemplatePath(tc.path)
 			if got != tc.want {
-				t.Fatalf("templatePath(%q) = %q, want %q", tc.path, got, tc.want)
+				t.Fatalf("TemplatePath(%q) = %q, want %q", tc.path, got, tc.want)
 			}
 		})
 	}

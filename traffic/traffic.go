@@ -48,7 +48,9 @@ var (
 	reLong    = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
 )
 
-func templatePath(path string) string {
+// TemplatePath replaces the path segments that look like ids, UUIDs, hex
+// digests or tokens with placeholders, giving the route's url_template.
+func TemplatePath(path string) string {
 	if path == "" {
 		return "/"
 	}
@@ -1001,7 +1003,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	var host, tmpl, url, uri string
 	if rq.url != nil {
 		host = rq.url.Hostname()
-		tmpl = templatePath(rq.url.EscapedPath())
+		tmpl = TemplatePath(rq.url.EscapedPath())
 		url = rq.url.String()
 		uri = rq.url.RequestURI()
 	}
@@ -1124,7 +1126,7 @@ func redactedURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	s := u.Scheme + "://" + u.Host + templatePath(u.EscapedPath())
+	s := u.Scheme + "://" + u.Host + TemplatePath(u.EscapedPath())
 	if u.RawQuery == "" {
 		return s
 	}

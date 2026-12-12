@@ -417,7 +417,7 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 		ts:          ts,
 		host:        u.Hostname(),
 		method:      method,
-		urlTemplate: templatePath(u.EscapedPath()),
+		urlTemplate: TemplatePath(u.EscapedPath()),
 		rawURL:      canonicalURL,
 		status:      entry.Response.Status,
 		reqCT:       reqCT,

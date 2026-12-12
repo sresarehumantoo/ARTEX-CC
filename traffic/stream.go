@@ -300,7 +300,7 @@ func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, d
 			u.Scheme = "wss"
 		}
 	}
-	return method, u.String(), templatePath(reqURL.EscapedPath())
+	return method, u.String(), TemplatePath(reqURL.EscapedPath())
 }
 
 // recordStreamStart writes the stream's exchange: metadata, request head and
