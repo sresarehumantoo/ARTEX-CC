@@ -166,11 +166,16 @@ func persistResults(ctx context.Context, registry *tools.Registry, r Result) str
 		}
 		attempted++
 		res, err := runTool(ctx, registry, "report_finding", f)
+		var dup struct {
+			DuplicateOf int64 `json:"duplicate_of"`
+		}
 		switch {
 		case err != nil:
 			notes = append(notes, fmt.Sprintf("failed finding %d: %v", i, err))
 		case res.IsError:
 			notes = append(notes, fmt.Sprintf("failed finding %d: %s", i, res.Content))
+		case json.Unmarshal([]byte(res.Content), &dup) == nil && dup.DuplicateOf > 0:
+			notes = append(notes, fmt.Sprintf("skipped finding %d: duplicate of finding %d", i, dup.DuplicateOf))
 		default:
 			findings++
 		}

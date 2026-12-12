@@ -122,7 +122,7 @@ The plugin writes a single JSON object to stdout and exits 0:
 | `isError` | Set to `true` when the tool failed in a way Claude should see (bad input, target unreachable). Defaults to `false`. |
 | `assets` | Optional. Each item has the shape of one element of `insert_assets`' `assets` array: `type` plus the fields that type requires, such as `domain` for `subdomain`, `ip` for `ip`, `url` for an HTTP `service`. |
 | `facts` | Optional. Each item has the shape of one element of `record_fact`'s `facts` array: `summary` is required; `detail`, `evidence`, `confidence`, `source`, `intent_id` and `asset_ids` are optional. |
-| `findings` | Optional. Each item is a full `report_finding` input: `vulnclass`, `severity` (`critical`, `high`, `medium` or `low`) and `summary` are required. |
+| `findings` | Optional. Each item is a full `report_finding` input: `vulnclass`, `severity` (`critical`, `high`, `medium` or `low`) and `summary` are required. Set `asset_ids`, `method`, `path` and, when one input carries the issue, `parameter` (or `operation` on a GraphQL or RPC endpoint) so a finding the engagement already holds is not filed again. |
 
 See the [tool reference](/docs/tools/) for every field these three tools accept.
 
@@ -130,7 +130,7 @@ A non-zero exit, a timeout, more than 8 MiB on stdout or output that is not vali
 
 ### How structured items are persisted
 
-After a successful run (`isError` not set), ARTEX writes each asset, fact and finding through the same `insert_assets`, `record_fact` and `report_finding` tools Claude would call. They go to the engagement that was active when the call started, which is the same one the plugin received in `config.engagement` and whose scope it received in `config.in_scope`. If `switch_engagement` runs while the plugin is still working, its results still land in the engagement it was told about; the next call follows the switch. Scope checks and validation apply exactly as they would to Claude. Items go in one at a time, so one bad item never blocks the others, and a bad item never fails the call.
+After a successful run (`isError` not set), ARTEX writes each asset, fact and finding through the same `insert_assets`, `record_fact` and `report_finding` tools Claude would call. They go to the engagement that was active when the call started, which is the same one the plugin received in `config.engagement` and whose scope it received in `config.in_scope`. If `switch_engagement` runs while the plugin is still working, its results still land in the engagement it was told about; the next call follows the switch. Scope checks and validation apply exactly as they would to Claude. Items go in one at a time, so one bad item never blocks the others, and a bad item never fails the call. A finding `report_finding` refuses because a live finding has the same vulnclass, `asset_ids`, `method`, `path`, `parameter` and `operation` is listed as skipped with that finding's id (`skipped finding 1: duplicate of finding 4`); a plugin that knows its finding is a different issue can set `distinct: true` on it.
 
 A summary line and one line per problem (up to 20, then a count of the rest) are appended to the plugin's own text:
 

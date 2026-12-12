@@ -194,6 +194,11 @@ func (s *graphStore) FindPotentialDuplicates(context.Context, int64, string, str
 }
 
 func (s *graphStore) AddFinding(_ context.Context, f tools.FindingInput) (int64, int64, error) {
+	for i, prev := range s.findings {
+		if f.Fingerprint != "" && prev.Fingerprint == f.Fingerprint {
+			return 0, 0, &tools.DuplicateFindingError{Existing: tools.Finding{ID: int64(i + 1), NodeID: 200}}
+		}
+	}
 	s.findings = append(s.findings, f)
 	return int64(len(s.findings)), 200, nil
 }
@@ -279,6 +284,27 @@ func TestDiscoverAndRegister_InvalidItemsReported(t *testing.T) {
 	}
 	if len(store.assets) != 0 || len(store.facts) != 0 || len(store.findings) != 1 {
 		t.Errorf("persisted %d assets, %d facts, %d findings", len(store.assets), len(store.facts), len(store.findings))
+	}
+}
+
+func TestDiscoverAndRegister_DuplicateFindingSkipped(t *testing.T) {
+	store := &graphStore{}
+	tool := registerWithStore(t, store, "dupes", `{"content":[{"type":"text","text":"ok"}],
+"findings":[{"vulnclass":"xss","severity":"low","summary":"q reflected","asset_ids":[4],"method":"GET","path":"/search","parameter":"q"},
+{"vulnclass":"XSS","severity":"medium","summary":"XSS via q","asset_ids":[4],"method":"get","path":"/search?q=y","parameter":"q"},
+{"vulnclass":"xss","severity":"low","summary":"lang reflected","asset_ids":[4],"method":"GET","path":"/search","parameter":"lang"}]}`)
+
+	result, err := tool.Run(t.Context(), json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"inserted 0 assets, 0 facts, 2 findings", "skipped finding 1: duplicate of finding 1"} {
+		if !strings.Contains(result.Content, s) {
+			t.Errorf("content missing %q:\n%s", s, result.Content)
+		}
+	}
+	if len(store.findings) != 2 {
+		t.Errorf("persisted %d findings, want 2", len(store.findings))
 	}
 }
 
