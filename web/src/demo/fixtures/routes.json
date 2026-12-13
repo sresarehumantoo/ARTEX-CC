@@ -2075,7 +2075,7 @@
       "type": "integer"
      },
      "method": {
-      "description": "HTTP method of the vulnerable request, e.g. GET",
+      "description": "HTTP method of the vulnerable request: an HTTP method token such as GET or POST, up to 32 characters",
       "type": "string"
      },
      "name": {

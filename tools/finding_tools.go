@@ -42,7 +42,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			"asset_ids": arr(map[string]any{"type": "integer"}, "affected asset ids"),
 			"evidence":  str("evidence/PoC text"),
 			"owner":     str(renewOwnerArgDesc),
-			"method":    str("HTTP method of the vulnerable request, e.g. GET"),
+			"method":    str("HTTP method of the vulnerable request: an HTTP method token such as GET or POST, up to 32 characters"),
 			"path":      str("path of the vulnerable request as sent, e.g. /api/users/12; a full URL is reduced to its path, which is lowercased, and numeric, UUID, hex (16+ characters) and digit-bearing token (24+ characters) segments count as {id}, as do placeholders such as {id} in a traffic_patterns url_template"),
 			"parameter": str("the one input the issue is in: a query or body parameter, header or cookie name, e.g. q, id, Authorization"),
 			"operation": str("GraphQL operation or field, or RPC method, when one endpoint serves several, e.g. user"),
