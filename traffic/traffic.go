@@ -616,7 +616,7 @@ const indexDataVersion = 1
 // a migrated index never waits on another writer, and again under BEGIN
 // IMMEDIATE, which takes the lock before reading so another process opening
 // the same index waits instead of failing to upgrade.
-func retemplateTokenRows(ctx context.Context, conn *sql.Conn) (err error) {
+func retemplateTokenRows(ctx context.Context, conn *sql.Conn) error {
 	var version int
 	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return err
@@ -627,28 +627,41 @@ func retemplateTokenRows(ctx context.Context, conn *sql.Conn) (err error) {
 	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return err
 	}
+	// Rolls back on a panic too: a transaction left open would hold the
+	// index's write lock while initIndex's conn.Close waits on it.
+	committed := false
 	defer func() {
-		if err != nil {
+		if !committed {
 			conn.ExecContext(ctx, `ROLLBACK`) //nolint:errcheck
 		}
 	}()
 	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version >= indexDataVersion {
-		_, err = conn.ExecContext(ctx, `COMMIT`)
+	if version < indexDataVersion {
+		slog.Info("checking recorded exchanges for url_template values to recompute")
+		if err := retemplateRows(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
 		return err
 	}
+	committed = true
+	return nil
+}
+
+func retemplateRows(ctx context.Context, conn *sql.Conn) error {
 	rows, err := conn.QueryContext(ctx, `SELECT id, url_template, COALESCE(url, '') FROM exchanges WHERE url_template LIKE '%{token}%'`)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
 	type change struct{ id, tmpl string }
 	var changes []change
 	for rows.Next() {
 		var id, tmpl, rawURL string
 		if err := rows.Scan(&id, &tmpl, &rawURL); err != nil {
-			rows.Close()
 			return err
 		}
 		if next := retemplate(tmpl, rawURL); next != tmpl {
@@ -667,10 +680,7 @@ func retemplateTokenRows(ctx context.Context, conn *sql.Conn) (err error) {
 			return err
 		}
 	}
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, indexDataVersion)); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, `COMMIT`)
+	_, err = conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, indexDataVersion))
 	return err
 }
 
