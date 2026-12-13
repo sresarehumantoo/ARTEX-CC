@@ -77,6 +77,29 @@ func TestMarkdownShowsEndpoint(t *testing.T) {
 	}
 }
 
+func TestInlineCode(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"GET /search":                 "`GET /search`",
+		"GET /a`b":                    "``GET /a`b``",
+		"GET /a``b":                   "```GET /a``b```",
+		"`q":                          "`` `q ``",
+		"q`":                          "`` q` ``",
+		" GET\n\n## injected\t /y \r": "`GET ## injected /y`",
+	} {
+		if got := inlineCode(in); got != want {
+			t.Errorf("inlineCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings:    []ReportFinding{{ID: 1, Name: "XSS", Severity: "high", Endpoint: "GET /x (parameter q\n\n## injected)"}},
+	})
+	if strings.Contains(out, "\n## injected") {
+		t.Errorf("a newline in the endpoint started a heading:\n%s", out)
+	}
+}
+
 func TestEmptyReport(t *testing.T) {
 	t.Parallel()
 	in := Input{
