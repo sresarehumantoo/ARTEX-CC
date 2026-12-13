@@ -31,6 +31,7 @@ func TestHostCertSANs(t *testing.T) {
 		dns  []string
 	}{
 		{host: "10.0.0.5", ips: []net.IP{net.ParseIP("10.0.0.5")}},
+		{host: "127.0.0.1", ips: []net.IP{net.ParseIP("127.0.0.1")}},
 		{host: "::1", ips: []net.IP{net.IPv6loopback}},
 		{host: "Target.Example", dns: []string{"Target.Example"}},
 	} {
@@ -117,6 +118,18 @@ func TestProxyInterceptsIPLiteralTargets(t *testing.T) {
 			res.Body.Close()
 			if res.StatusCode != http.StatusOK || string(body) != "ok" {
 				t.Fatalf("status %d, body %q", res.StatusCode, body)
+			}
+			host, _, _ := net.SplitHostPort(hostPort)
+			ip := net.ParseIP(host)
+			if ip == nil {
+				return
+			}
+			leaf := res.TLS.PeerCertificates[0]
+			if len(leaf.DNSNames) != 0 {
+				t.Errorf("DNS SANs = %q, want none", leaf.DNSNames)
+			}
+			if !slices.EqualFunc(leaf.IPAddresses, []net.IP{ip}, net.IP.Equal) {
+				t.Errorf("IP SANs = %v, want [%v]", leaf.IPAddresses, ip)
 			}
 		})
 		t.Run(hostPort+"/curl", func(t *testing.T) {
