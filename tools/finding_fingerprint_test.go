@@ -251,3 +251,23 @@ func TestFingerprintVulnClass(t *testing.T) {
 		}
 	}
 }
+
+func TestFindingLocationString(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		loc  FindingLocation
+		want string
+	}{
+		{FindingLocation{}, ""},
+		{get("/api/users/{id}", "id"), "GET /api/users/{id} (parameter id)"},
+		{get("/search", ""), "GET /search"},
+		{FindingLocation{Method: "POST", Path: "/graphql", Operation: "user", Parameter: "id"}, "POST /graphql (operation user, parameter id)"},
+		{FindingLocation{Path: "/login"}, "/login"},
+		{FindingLocation{Parameter: "authorization"}, "parameter authorization"},
+	}
+	for _, c := range cases {
+		if got := c.loc.String(); got != c.want {
+			t.Errorf("%+v.String() = %q, want %q", c.loc, got, c.want)
+		}
+	}
+}

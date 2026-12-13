@@ -43,6 +43,27 @@ func (l FindingLocation) Normalized() FindingLocation {
 	}
 }
 
+// String renders the location on one line, as in
+// "GET /api/users/{id} (parameter id)", or "" when it is empty.
+func (l FindingLocation) String() string {
+	endpoint := strings.TrimSpace(l.Method + " " + l.Path)
+	var details []string
+	if l.Operation != "" {
+		details = append(details, "operation "+l.Operation)
+	}
+	if l.Parameter != "" {
+		details = append(details, "parameter "+l.Parameter)
+	}
+	detail := strings.Join(details, ", ")
+	switch {
+	case endpoint == "":
+		return detail
+	case detail == "":
+		return endpoint
+	}
+	return endpoint + " (" + detail + ")"
+}
+
 func normalizeFindingPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
