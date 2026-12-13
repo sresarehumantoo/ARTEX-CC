@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
 
 func RegisterActivityTools(reg *Registry, store Store, explorationID int64) {
@@ -139,6 +141,7 @@ func activityToCSV(entries []Activity) string {
 }
 
 func csvQuote(s string) string {
+	s = report.CSVCell(s)
 	if strings.ContainsAny(s, ",\"\n\r") {
 		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 	}
