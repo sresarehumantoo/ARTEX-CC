@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -398,17 +399,42 @@ func TestCommandTargetsSocatCommands(t *testing.T) {
 	}
 }
 
-func TestExtractTargetsUnspecifiedRunIsLinear(t *testing.T) {
-	s := "echo " + strings.Repeat("0.0.0.0:1,", 100000)
-	start := time.Now()
-	n := 0
-	extractTargets(s, Workspace{}, func(string) { n++ }, nil)
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("1 MB of 0.0.0.0:1 took %v", d)
+// assertLinear fails if run takes more than 8 times as long on the input
+// build makes for 4n bytes as on the one for n, where quadratic time takes
+// about 16. It times one run on the large input against four on the small
+// one, so that on a loaded machine both spans are preempted alike, in turn
+// for up to five rounds, keeping each one's fastest, and passes as soon as
+// the large run is under twice the four small ones.
+func assertLinear[T any](t *testing.T, what string, n int, build func(size int) T, run func(T)) {
+	t.Helper()
+	timed := func(in T, times int) time.Duration {
+		start := time.Now()
+		for range times {
+			run(in)
+		}
+		return time.Since(start)
 	}
+	smallIn, largeIn := build(n), build(4*n)
+	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range 5 {
+		small = min(small, timed(smallIn, 4))
+		large = min(large, timed(largeIn, 1))
+		if large <= 2*small {
+			return
+		}
+	}
+	t.Errorf("%s: %d bytes took %v, %.1f times the %v for %d bytes", what, 4*n, large, 4*float64(large)/float64(small), small/4, n)
+}
+
+func TestExtractTargetsUnspecifiedRunIsLinear(t *testing.T) {
+	n := 0
+	extractTargets("echo "+strings.Repeat("0.0.0.0:1,", 1000), Workspace{}, func(string) { n++ }, nil)
 	if n == 0 {
 		t.Error("no target found")
 	}
+	assertLinear(t, "0.0.0.0:1", 128<<10,
+		func(size int) string { return "echo " + strings.Repeat("0.0.0.0:1,", size/10) },
+		func(s string) { extractTargets(s, Workspace{}, func(string) {}, nil) })
 	var got []string
 	extractTargets("gunicorn "+strings.Repeat("x", 100)+" --bind 0.0.0.0:8000", Workspace{}, func(h string) { got = append(got, h) }, nil)
 	if slices.Contains(got, "127.0.0.1") {
