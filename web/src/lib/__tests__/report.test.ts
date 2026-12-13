@@ -85,6 +85,21 @@ describe('generateReport', () => {
     expect(md).toContain('Reflected XSS')
     expect(md.match(/\*\*Superseded:\*\* intent #7 was reopened for a redo/g)).toHaveLength(1)
   })
+
+  it('shows the endpoint of a finding that has one', () => {
+    const findings: Finding[] = [
+      { id: 1, node_id: 11, vulnclass: 'idor', severity: 'high', summary: 'IDOR', state: 'confirmed', status: 'pending', merged_into: 0, dismissed: false, dismiss_reason: '', location: { method: 'GET', path: '/api/users/{id}', parameter: 'id' } },
+      { id: 2, node_id: 12, vulnclass: 'xss', severity: 'low', summary: 'XSS', state: 'confirmed', status: 'pending', merged_into: 0, dismissed: false, dismiss_reason: '' },
+    ]
+    const engagement = {
+      goals: [], open_intents: [], running_intents: [], recent_done_intents: [], finding_list: [], recent_facts: [],
+      task_credentials: [], coverage: {}, done_intents_total: 0, hints: [],
+    } as unknown as EngagementData
+    for (const md of [generateReport(findings), generateFullReport(engagement, findings, [], [])]) {
+      expect(md.match(/- \*\*Endpoint:\*\* `GET \/api\/users\/\{id\} \(parameter id\)`\n/g)).toHaveLength(1)
+      expect(md.match(/Endpoint/g)).toHaveLength(1)
+    }
+  })
 })
 
 describe('severity sorting', () => {

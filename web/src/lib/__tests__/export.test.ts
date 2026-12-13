@@ -82,9 +82,22 @@ describe('exportCSV', () => {
 
     const csv = spy.mock.calls[0][0] as string
     const lines = csv.split('\n')
-    expect(lines[0]).toBe('ID,Severity,Vuln Class,Summary,Status,Dismissed,Node ID,Merged Into')
-    expect(lines[1]).toContain('sqli')
-    expect(lines[1]).toContain('"SQL injection in login"')
+    expect(lines[0]).toBe('ID,Severity,Vuln Class,Endpoint,Summary,Status,Dismissed,Node ID,Merged Into')
+    expect(lines[1]).toContain('sqli,"","SQL injection in login"')
+  })
+
+  it('writes the endpoint of a finding that has one', () => {
+    const findings = [makeFinding({ location: { method: 'POST', path: '/graphql', operation: 'user', parameter: 'id' } })]
+    const spy = vi.fn()
+    vi.stubGlobal('Blob', class {
+      parts: string[]
+      constructor(parts: string[]) { this.parts = parts; spy(parts[0]) }
+    })
+
+    exportCSV(findings, 'findings.csv')
+
+    const csv = spy.mock.calls[0][0] as string
+    expect(csv.split('\n')[1]).toContain('sqli,"POST /graphql (operation user, parameter id)","SQL injection in login"')
   })
 
   it('escapes double quotes in summary', () => {

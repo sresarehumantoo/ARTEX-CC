@@ -1,3 +1,4 @@
+import { formatLocation } from './format'
 import type { Finding, TrafficExchange } from './types'
 
 export function downloadFile(content: string, filename: string, mimeType: string) {
@@ -11,11 +12,12 @@ export function downloadFile(content: string, filename: string, mimeType: string
 }
 
 export function exportCSV(findings: Finding[], filename: string) {
-  const headers = ['ID', 'Severity', 'Vuln Class', 'Summary', 'Status', 'Dismissed', 'Node ID', 'Merged Into']
+  const headers = ['ID', 'Severity', 'Vuln Class', 'Endpoint', 'Summary', 'Status', 'Dismissed', 'Node ID', 'Merged Into']
   const rows = findings.map(f => [
     f.id,
     f.severity,
     f.vulnclass,
+    `"${formatLocation(f.location).replace(/"/g, '""')}"`,
     `"${f.summary.replace(/"/g, '""')}"`,
     f.status,
     f.dismissed,

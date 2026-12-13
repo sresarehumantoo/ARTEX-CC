@@ -1,3 +1,4 @@
+import { formatLocation } from './format'
 import type { Activity, Asset, EngagementData, EngagementGoal, Finding, GraphNode, Hint } from './types'
 
 export function hintLabel(h: GraphNode): string {
@@ -72,6 +73,7 @@ export function generateReport(findings: Finding[], engagementData?: EngagementD
   for (const f of sorted) {
     md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
     md += `${f.summary}\n\n`
+    if (f.location) md += `- **Endpoint:** \`${formatLocation(f.location)}\`\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.dismissed) md += `- **Dismissed**\n`
@@ -167,6 +169,7 @@ export function generateFullReport(
   for (const f of active) {
     md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
     md += `${f.summary}\n\n`
+    if (f.location) md += `- **Endpoint:** \`${formatLocation(f.location)}\`\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`
