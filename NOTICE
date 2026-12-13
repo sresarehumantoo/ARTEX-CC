@@ -46,6 +46,13 @@ at commit db53587516f2d7476db119bf908e5621db691a07 and
 skills/finding-evidence/SKILL.md at commit
 e0c9d23ac32abeb2720efa970e023a89bcfe455a, rewritten for ARTEX-CC's tools.
 
+The checks in tools/fact_verify.go that refuse a fact quoting command output
+whose text also appears in a command's input, and that label a verified fact
+observed when its confidence was left unset, are adapted from ARTEX commits
+177bfeb7bf35554c97d159620242f7530bb81c1f and
+d8ea2ccd83e7387841d4c70a6c586bd380310e08 and were reimplemented by
+SREsAreHumanToo for ARTEX-CC starting 2026-12-13.
+
 The rest of the program is original work by SREsAreHumanToo. As part of this
 combined work it is distributed under the same license.
 
