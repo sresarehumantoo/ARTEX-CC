@@ -92,6 +92,42 @@ func TestOpenRetemplatesWordOnlyTokenRowsOnce(t *testing.T) {
 	}
 }
 
+func TestOpenMigratedIndexSkipsWriteLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+
+	db, err := sql.Open("sqlite", filepath.Join(dir, "_index", "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	writer, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	defer writer.ExecContext(ctx, `ROLLBACK`) //nolint:errcheck
+
+	start := time.Now()
+	tr, err = Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Open while another connection holds the write lock: %v", err)
+	}
+	tr.Close()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Open took %v while another connection held the write lock", d)
+	}
+}
+
 func TestRetemplate(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ old, rawURL, want string }{
