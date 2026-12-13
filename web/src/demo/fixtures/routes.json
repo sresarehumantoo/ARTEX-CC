@@ -2127,7 +2127,7 @@
   },
   {
    "name": "list_findings",
-   "description": "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+state+status+traffic_count).",
+   "description": "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count; location is the method, path, parameter and operation it was reported with, if any).",
    "read_only": true,
    "category": "findings",
    "schema": {

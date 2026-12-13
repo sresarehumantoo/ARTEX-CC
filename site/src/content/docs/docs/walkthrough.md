@@ -585,7 +585,9 @@ Claude calls report_finding({
 `method` and `path` (with `parameter` when one input carries the issue) let
 the server recognize an exact duplicate: if another subagent later reports
 `idor` on asset 7 at `GET /api/v2/users/{id}`, nothing new is filed and it gets
-`duplicate_of: 1` with this finding's summary and evidence.
+`duplicate_of: 1` with this finding's summary and evidence. `list_findings`,
+`graph_overview` and the web UI show the endpoint as the finding's `location`,
+so you can see which finding a refused report matched.
 
 Claude binds the captured traffic as proof:
 
@@ -746,6 +748,9 @@ The tool produces a full Markdown penetration test report:
 ...
 
 ### 2. [HIGH] Unauthenticated IDOR on /api/v2/users/{id}
+
+**Endpoint**: `GET /api/v2/users/{id}`
+
 ...
 
 ### 3. [MEDIUM] No rate limiting on /auth/login endpoint
