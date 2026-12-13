@@ -107,6 +107,9 @@ func Markdown(in Input) string {
 			if f.SupersededByReopen != 0 {
 				fmt.Fprintf(&b, "_Superseded: intent #%d that produced this finding was reopened for a redo._\n\n", f.SupersededByReopen)
 			}
+			if f.Endpoint != "" {
+				fmt.Fprintf(&b, "**Endpoint**: %s\n\n", inlineCode(f.Endpoint))
+			}
 			if f.Summary != "" {
 				fmt.Fprintf(&b, "%s\n\n", f.Summary)
 			}

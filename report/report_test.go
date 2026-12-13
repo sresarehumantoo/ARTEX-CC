@@ -56,6 +56,27 @@ func TestMarkdownMarksSupersededFinding(t *testing.T) {
 	}
 }
 
+func TestMarkdownShowsEndpoint(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings: []ReportFinding{
+			{ID: 1, Name: "IDOR", Severity: "high", Summary: "any user", Endpoint: "GET /api/users/{id} (parameter id)"},
+			{ID: 2, Name: "Banner", Severity: "low", Summary: "version"},
+			{ID: 3, Name: "Odd", Severity: "low", Summary: "odd", Endpoint: "GET /a`b"},
+		},
+	})
+	if !strings.Contains(out, "### 1. [HIGH] IDOR\n\n**Endpoint**: `GET /api/users/{id} (parameter id)`\n\nany user\n") {
+		t.Errorf("endpoint line missing or misplaced:\n%s", out)
+	}
+	if !strings.Contains(out, "**Endpoint**: ``GET /a`b``\n") {
+		t.Errorf("backtick in endpoint not fenced:\n%s", out)
+	}
+	if n := strings.Count(out, "**Endpoint**"); n != 2 {
+		t.Errorf("endpoint lines = %d, want 2", n)
+	}
+}
+
 func TestEmptyReport(t *testing.T) {
 	t.Parallel()
 	in := Input{

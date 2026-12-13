@@ -10,6 +10,7 @@ type ReportFinding struct {
 	Severity  string
 	Summary   string
 	Evidence  string
+	Endpoint  string
 
 	SupersededByReopen int64
 }

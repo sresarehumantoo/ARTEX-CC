@@ -75,6 +75,28 @@ func TestGenerateReportHappyPath(t *testing.T) {
 	}
 }
 
+func TestGenerateReportShowsEndpoint(t *testing.T) {
+	t.Parallel()
+	ms := &reportMockStore{
+		goal: "pentest the api",
+		findings: []ReportFinding{
+			{ID: 1, VulnClass: "idor", Name: "IDOR on users", Severity: "high", Summary: "any user id",
+				Location: FindingLocation{Method: "GET", Path: "/api/users/{id}", Parameter: "id"}},
+			{ID: 2, VulnClass: "info_disclosure", Name: "Banner", Severity: "low", Summary: "version banner"},
+		},
+	}
+	reg := NewRegistry()
+	RegisterReportTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("generate_report")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil || r.IsError {
+		t.Fatalf("generate_report: %v %s", err, r.Content)
+	}
+	if n := strings.Count(r.Content, "**Endpoint**: `GET /api/users/{id} (parameter id)`\n"); n != 1 {
+		t.Errorf("endpoint line count = %d, want 1:\n%s", n, r.Content)
+	}
+}
+
 func TestGenerateReportNoFindings(t *testing.T) {
 	t.Parallel()
 	ms := &reportMockStore{goal: "clean app"}

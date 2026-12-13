@@ -44,6 +44,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 					Severity:  f.Severity,
 					Summary:   f.Summary,
 					Evidence:  f.Evidence,
+					Endpoint:  f.Location.String(),
 
 					SupersededByReopen: f.SupersededByReopen,
 				}
