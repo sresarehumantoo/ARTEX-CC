@@ -1790,7 +1790,7 @@
   },
   {
    "name": "record_fact",
-   "description": "Write an exploration fact/conclusion into the exploration graph, linked to the intent that produced it (intent_id). Passing intent_id for an intent you hold also renews your claim on it (pass owner too if you claimed with one). Call this IMMEDIATELY when you learn something, do not wait until the end. Facts written here are visible to the coordinator and other subagents via graph_overview and list_facts.\nUsed to record both positive conclusions (fingerprinting/enumeration) and negative conclusions ('port closed'/'parameter not injectable').\nMultiple observations from one exploration must be consolidated into ONE fact, not split into many.\nfacts is the preferred parameter: facts:[{...}] with one item per mutually distinct conclusion.\nevidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic.\nconfidence = observed (seen directly) | inferred (inferred from phenomena).\nsource = target_response | tool_output | third_party_intel | operator_input | inference (default).",
+   "description": "Write an exploration fact/conclusion into the exploration graph, linked to the intent that produced it (intent_id). Passing intent_id for an intent you hold also renews your claim on it (pass owner too if you claimed with one). Call this IMMEDIATELY when you learn something, do not wait until the end. Facts written here are visible to the coordinator and other subagents via graph_overview and list_facts.\nUsed to record both positive conclusions (fingerprinting/enumeration) and negative conclusions ('port closed'/'parameter not injectable').\nMultiple observations from one exploration must be consolidated into ONE fact, not split into many.\nfacts is the preferred parameter: facts:[{...}] with one item per mutually distinct conclusion.\nevidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response or command output when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic, or bind_fact_evidence in capture_command_output output (not repeating the command).\nconfidence = observed (seen directly) | inferred (inferred from phenomena).\nsource = target_response | tool_output | third_party_intel | operator_input | inference (default).",
    "read_only": false,
    "category": "graph",
    "schema": {
@@ -2023,7 +2023,7 @@
   },
   {
    "name": "prove_goal",
-   "description": "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic, or operator_input whose summary an operator hint from the web UI contains. A finding needs neither. When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
+   "description": "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic or to the captured command output it quotes with bind_fact_evidence, or operator_input whose summary an operator hint from the web UI contains. A finding needs neither. When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
    "read_only": false,
    "category": "engagement",
    "schema": {
@@ -3069,7 +3069,7 @@
   },
   {
    "name": "capture_command_output",
-   "description": "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview. The command is killed after 30s, or once its output passes 10 MiB; the output so far is still saved, and the result marks it timed_out or truncated.",
+   "description": "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview. The command is killed after 30s, or once its output passes 10 MiB; the output so far is still saved, and the result marks it timed_out or truncated. finding_id is optional: without it the output is evidence for a fact, which bind_fact_evidence can verify so the fact proves a goal over a protocol the recording proxy does not see (SSH, SMB, LDAP).",
    "read_only": false,
    "category": "evidence",
    "schema": {
@@ -3083,13 +3083,35 @@
       "type": "string"
      },
      "finding_id": {
-      "description": "finding to attach this evidence to",
+      "description": "finding to attach this evidence to (optional)",
       "type": "integer"
      }
     },
     "required": [
-     "finding_id",
      "command"
+    ],
+    "type": "object"
+   }
+  },
+  {
+   "name": "bind_fact_evidence",
+   "description": "Verify a fact against captured command output so it can prove a goal, for protocols the recording proxy does not see (SSH, SMB, LDAP). Run the command with capture_command_output (finding_id may be omitted), quote its output exactly in record_fact's evidence, then call this with the evidence_id. The server reads the output capture_command_output recorded in this engagement, refuses a file changed since, and checks that the fact's evidence line appears in the output (case and whitespace ignored; at least 12 letters and digits). It refuses evidence that repeats 8 or more consecutive letters and digits of the command or description of that capture or of one before it in this engagement, ignoring case, spacing, quoting and backslash escapes, since text written into a command (echo, printf, a heredoc, a file written earlier) is not an observation; so quote output lines that do not repeat the command's hosts, users or arguments. On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed.",
+   "read_only": false,
+   "category": "evidence",
+   "schema": {
+    "properties": {
+     "evidence_id": {
+      "description": "evidence_id capture_command_output returned for the command whose output the fact's evidence quotes",
+      "type": "string"
+     },
+     "fact_id": {
+      "description": "fact node id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "fact_id",
+     "evidence_id"
     ],
     "type": "object"
    }
@@ -3389,7 +3411,7 @@
   },
   {
    "name": "bind_fact_traffic",
-   "description": "Verify a fact against captured traffic so it can prove a goal. The server reads the exchange and checks that the fact's evidence line appears in its request or response (case and whitespace ignored; decoded body; at least 12 characters). On a match the fact is marked verified; prove_goal accepts a fact only when it is verified this way, or when it is operator_input whose summary an operator hint contains. Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id.",
+   "description": "Verify a fact against captured traffic so it can prove a goal. The server reads the exchange and checks that the fact's evidence line appears in its request or response (case and whitespace ignored; decoded body; at least 12 characters). On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed; prove_goal accepts a fact only when it is verified this way or with bind_fact_evidence, or when it is operator_input whose summary an operator hint contains. Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id.",
    "read_only": false,
    "category": "traffic",
    "schema": {

@@ -58,6 +58,7 @@ func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store S
 	reg.Register(makeListEvidence(evidenceStore, taskID))
 	reg.Register(makeGetEvidence(evidenceStore))
 	reg.Register(makeCaptureCommandOutput(evidenceStore, store, taskID, exec, risk))
+	reg.Register(makeBindFactEvidence(evidenceStore, store, taskID))
 }
 
 func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
@@ -336,12 +337,14 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 		Description: "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). " +
 			"The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview. " +
 			fmt.Sprintf("The command is killed after %s, or once its output passes %d MiB; ", commandTimeout, maxCaptureBytes/(1024*1024)) +
-			"the output so far is still saved, and the result marks it timed_out or truncated.",
+			"the output so far is still saved, and the result marks it timed_out or truncated. " +
+			"finding_id is optional: without it the output is evidence for a fact, which bind_fact_evidence can verify " +
+			"so the fact proves a goal over a protocol the recording proxy does not see (SSH, SMB, LDAP).",
 		Schema: obj(map[string]any{
-			"finding_id":  intp("finding to attach this evidence to"),
+			"finding_id":  intp("finding to attach this evidence to (optional)"),
 			"command":     str("shell command to execute"),
 			"description": str("what this command demonstrates"),
-		}, "finding_id", "command"),
+		}, "command"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
 				FindingID   json.RawMessage `json:"finding_id"`
@@ -353,19 +356,21 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 
 			findingID := pid(a.FindingID)
-			if findingID <= 0 {
-				return errResult("finding_id is required"), nil
+			if findingID <= 0 && len(a.FindingID) > 0 && string(a.FindingID) != "null" {
+				return errResult("finding_id must be a positive finding id, or omitted"), nil
 			}
 			if strings.TrimSpace(a.Command) == "" {
 				return errResult("command is required"), nil
 			}
 
-			exists, err := store.FindingExists(ctx, findingID)
-			if err != nil {
-				return errResult("check finding: " + err.Error()), nil
-			}
-			if !exists {
-				return errResult(fmt.Sprintf("finding %d not found", findingID)), nil
+			if findingID > 0 {
+				exists, err := store.FindingExists(ctx, findingID)
+				if err != nil {
+					return errResult("check finding: " + err.Error()), nil
+				}
+				if !exists {
+					return errResult(fmt.Sprintf("finding %d not found", findingID)), nil
+				}
 			}
 
 			targets := extractTargets(a.Command)
@@ -448,13 +453,21 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			if out.truncated {
 				header += fmt.Sprintf("# truncated: killed once its output passed %d bytes\n", maxCaptureBytes)
 			}
+			header += "\n"
 			output := out.buf
-			content := io.MultiReader(strings.NewReader(header+"\n"), bytes.NewReader(output))
+			content := io.MultiReader(strings.NewReader(header), bytes.NewReader(output))
 
 			ev, err := es.Save(ctx, taskID, findingID, "poc_output", filename, content)
 			if err != nil {
 				return errResult("save evidence: " + err.Error()), nil
 			}
+			captureErr := store.RecordCommandCapture(ctx, taskID, CommandCapture{
+				EvidenceID:   ev.ID,
+				Command:      a.Command,
+				Description:  a.Description,
+				SHA256:       ev.SHA256,
+				OutputOffset: int64(len(header)),
+			})
 
 			preview := output[:min(len(output), 500)]
 
@@ -468,6 +481,9 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 			if out.truncated {
 				res["truncated"] = true
+			}
+			if captureErr != nil {
+				res["note"] = "the capture could not be recorded, so bind_fact_evidence cannot verify a fact against it: " + captureErr.Error()
 			}
 			if risk != nil {
 				score, level, reasons := risk(a.Command)

@@ -232,7 +232,7 @@ func makeRecordFact(store Store, explorationID int64) Tool {
 			"Used to record both positive conclusions (fingerprinting/enumeration) and negative conclusions ('port closed'/'parameter not injectable').\n" +
 			"Multiple observations from one exploration must be consolidated into ONE fact, not split into many.\n" +
 			"facts is the preferred parameter: facts:[{...}] with one item per mutually distinct conclusion.\n" +
-			"evidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic.\n" +
+			"evidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response or command output when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic, or bind_fact_evidence in capture_command_output output (not repeating the command).\n" +
 			"confidence = observed (seen directly) | inferred (inferred from phenomena).\n" +
 			"source = target_response | tool_output | third_party_intel | operator_input | inference (default).",
 		Schema: obj(map[string]any{
@@ -670,7 +670,7 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 		Name:     "prove_goal",
 		Category: CategoryExploration,
 		Description: "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. " +
-			"A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic, " +
+			"A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic or to the captured command output it quotes with bind_fact_evidence, " +
 			"or operator_input whose summary an operator hint from the web UI contains. A finding needs neither. " +
 			"When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
 		Schema: obj(map[string]any{

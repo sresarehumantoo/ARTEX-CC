@@ -628,8 +628,12 @@ never invented.
 ## When to stop
 
 Call prove_goal when a finding or fact proves a goal met. A fact proves a goal
-only once bind_fact_traffic has found its evidence line in recorded traffic, so
-quote the response verbatim in record_fact. When all goals are met, the
+only once bind_fact_traffic has found its evidence line in recorded traffic, or
+bind_fact_evidence has found it in the output of a capture_command_output run
+(for SSH, SMB, LDAP and other protocols the proxy does not see), so quote the
+response or output verbatim in record_fact. Output that repeats the command's
+own text, such as an echo or a heredoc, does not verify a fact; quote lines
+the target produced. When all goals are met, the
 engagement is complete. If all directions are exhausted without meeting goals,
 report what was tested and what remains unclear.
 
