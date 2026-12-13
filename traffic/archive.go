@@ -209,7 +209,7 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	var imported int64
 	for _, item := range snapshot.Exchanges {
 		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, retemplate(item.URLTemplate, item.URL),
 			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen)
 		if err != nil {
 			return imported, err

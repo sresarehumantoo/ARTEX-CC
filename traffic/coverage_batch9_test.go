@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,73 @@ import (
 	"testing"
 	"time"
 )
+
+func TestOpenRetemplatesWordOnlyTokenRowsOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	open := func() *Traffic {
+		t.Helper()
+		tr, err := Open(dir, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	seed := func(tr *Traffic, id, tmpl, rawURL string) {
+		t.Helper()
+		seedExchange(t, tr, id, "app.test", "POST", tmpl, rawURL, 200, "text/html", 0, 0, "", nil, "", nil)
+	}
+	templates := func(tr *Traffic) map[string]string {
+		t.Helper()
+		rows, err := tr.DB().Query(`SELECT id, url_template FROM exchanges`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		got := map[string]string{}
+		for rows.Next() {
+			var id, tmpl string
+			if err := rows.Scan(&id, &tmpl); err != nil {
+				t.Fatal(err)
+			}
+			got[id] = tmpl
+		}
+		return got
+	}
+
+	tr := open()
+	seed(tr, "1-0001", "/auth/{token}", "https://app.test/auth/request-password-reset-link")
+	seed(tr, "1-0002", "/auth/{token}", "https://app.test/auth/resend-verification-email-link?next=/")
+	seed(tr, "1-0003", "/reset/{token}", "https://app.test/reset/Zq9xW2mN4bV7cX1zL8kJ3hG6")
+	seed(tr, "1-0004", "/v1/{token}/keys/{id}", "https://app.test/v1/request-password-reset-link/keys/7")
+	seed(tr, "1-0005", "/other/{token}", "https://app.test/elsewhere/request-password-reset-link")
+	seed(tr, "1-0006", "/auth/{token}", "")
+	if _, err := tr.DB().Exec(`PRAGMA user_version = 0`); err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+
+	tr = open()
+	want := map[string]string{
+		"1-0001": "/auth/request-password-reset-link",
+		"1-0002": "/auth/resend-verification-email-link",
+		"1-0003": "/reset/{token}",
+		"1-0004": "/v1/request-password-reset-link/keys/{id}",
+		"1-0005": "/other/{token}",
+		"1-0006": "/auth/{token}",
+	}
+	if got := templates(tr); !maps.Equal(got, want) {
+		t.Fatalf("after reopening: %v, want %v", got, want)
+	}
+	seed(tr, "1-0007", "/auth/{token}", "https://app.test/auth/request-password-reset-link")
+	tr.Close()
+
+	tr = open()
+	defer tr.Close()
+	if got := templates(tr)["1-0007"]; got != "/auth/{token}" {
+		t.Fatalf("a second reopening rewrote 1-0007 to %q", got)
+	}
+}
 
 func TestTemplatePathTokens(t *testing.T) {
 	t.Parallel()

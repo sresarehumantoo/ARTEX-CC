@@ -270,6 +270,32 @@ func TestImportArchiveV1(t *testing.T) {
 	}
 }
 
+func TestImportArchiveRetemplatesWordOnlyTokens(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	dir := t.TempDir()
+	snap := ArchiveSnapshot{Version: archiveVersionV2, Exchanges: []ArchiveExchange{
+		{ID: "tok-0001", Host: "app.test", Method: "POST", URLTemplate: "/auth/{token}", URL: "https://app.test/auth/request-password-reset-link"},
+		{ID: "tok-0002", Host: "app.test", Method: "GET", URLTemplate: "/reset/{token}", URL: "https://app.test/reset/Zq9xW2mN4bV7cX1zL8kJ3hG6"},
+	}}
+	raw, _ := json.Marshal(snap)
+	if err := os.WriteFile(filepath.Join(dir, "traffic.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.ImportArchive(dir); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"tok-0001": "/auth/request-password-reset-link", "tok-0002": "/reset/{token}"} {
+		var got string
+		if err := tr.DB().QueryRow(`SELECT url_template FROM exchanges WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s: url_template %q, want %q", id, got, want)
+		}
+	}
+}
+
 func TestImportArchiveV2WithRewriteProvenance(t *testing.T) {
 	t.Parallel()
 	tr := openTestTraffic(t)
