@@ -160,7 +160,7 @@ func exportAssetsCSV(assets []map[string]any) (string, error) {
 func exportFindingsCSV(findings []map[string]any) (string, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	header := []string{"id", "name", "severity", "status", "summary", "asset_ids"}
+	header := []string{"id", "name", "severity", "status", "summary", "asset_ids", "endpoint"}
 	if err := w.Write(header); err != nil {
 		return "", err
 	}
@@ -189,6 +189,10 @@ func exportFindingsCSV(findings []map[string]any) (string, error) {
 			csvMapStr(f, "status"),
 			csvMapStr(f, "summary"),
 			assetIDs,
+			FindingLocation{
+				Method: csvMapStr(f, "method"), Path: csvMapStr(f, "path"),
+				Parameter: csvMapStr(f, "parameter"), Operation: csvMapStr(f, "operation"),
+			}.String(),
 		}
 		if err := w.Write(row); err != nil {
 			return "", err

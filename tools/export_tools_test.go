@@ -311,6 +311,24 @@ func TestExportCSVWithAssetIDs(t *testing.T) {
 	}
 }
 
+func TestExportFindingsCSVEndpoint(t *testing.T) {
+	t.Parallel()
+	out, err := exportFindingsCSV([]map[string]any{
+		{"id": float64(1), "name": "idor", "severity": "high", "status": "pending", "summary": "s",
+			"method": "POST", "path": "/graphql", "operation": "user", "parameter": "id"},
+		{"id": float64(2), "name": "banner", "severity": "low", "status": "pending", "summary": "s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "id,name,severity,status,summary,asset_ids,endpoint\n" +
+		"1,idor,high,pending,s,,\"POST /graphql (operation user, parameter id)\"\n" +
+		"2,banner,low,pending,s,,\n"
+	if out != want {
+		t.Errorf("findings csv =\n%s\nwant\n%s", out, want)
+	}
+}
+
 func TestCsvMapStr(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
