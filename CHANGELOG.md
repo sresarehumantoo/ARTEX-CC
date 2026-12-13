@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-13
+
 ### Security
 - A re-imported engagement now comes back with its goals open and without `proves` edges (#699). `import_engagement` stored a bundle's nodes and edges as they arrived, so a bundle exported from a server where a goal was met marked that goal met here, and its `proves` edges could mark it met again, though the evidence behind it names traffic and captures that exist on the other server. A fact's server-set `verified_traffic_id` and `verified_evidence_id` are now dropped, a hint whose origin is `web-ui` is stored as an `agent` hint, a goal stored `met` arrives `open`, and `proves` edges are skipped; other edges are imported as before. An imported fact stays unverified until it is bound to traffic or to a captured command output here.
 - CSV exports now neutralize the leading characters OWASP lists for CSV injection (#650). `export_engagement`'s `assets_csv`, `findings_csv` and `nodes_csv`, `list_activity`'s CSV and the web UI's findings, traffic, asset, activity, credentials and coverage CSV exports wrote cells as they were, so a summary, page title, URL, activity detail or endpoint starting with `=`, `+`, `-` or `@`, such as `=HYPERLINK("http://evil.test","x")`, ran as a formula when the file was opened. A cell starting with one of those, a tab, a carriage return, a line feed or a full-width `＝`, `＋`, `－` or `＠` (U+FF1D, U+FF0B, U+FF0D, U+FF20) now gets a leading `'`, as the report package's CSV already did for the first six. A formula after a separator inside a cell, such as `ok;=1+2` opened in a locale where the spreadsheet splits on `;`, is not covered. The web UI's CSV exports now quote only the cells that need it. `report_finding` also refuses a `method` that is not an HTTP method token (up to 32 letters, digits or ``!#$%&'*+-.^_`|~``).
@@ -657,7 +659,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.11.0...v0.11.1
