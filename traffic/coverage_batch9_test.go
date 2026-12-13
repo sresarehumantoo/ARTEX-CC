@@ -61,6 +61,8 @@ func TestOpenRetemplatesWordOnlyTokenRowsOnce(t *testing.T) {
 	seed(tr, "1-0004", "/v1/{token}/keys/{id}", "https://app.test/v1/request-password-reset-link/keys/7")
 	seed(tr, "1-0005", "/other/{token}", "https://app.test/elsewhere/request-password-reset-link")
 	seed(tr, "1-0006", "/auth/{token}", "")
+	seed(tr, "1-0008", "/auth/{token}", "https://app.test/auth/request-password-reset-link/x")
+	seed(tr, "1-0009", "/auth/{token}/x", "https://app.test/auth/request-password-reset-link")
 	if _, err := tr.DB().Exec(`PRAGMA user_version = 0`); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +76,8 @@ func TestOpenRetemplatesWordOnlyTokenRowsOnce(t *testing.T) {
 		"1-0004": "/v1/request-password-reset-link/keys/{id}",
 		"1-0005": "/other/{token}",
 		"1-0006": "/auth/{token}",
+		"1-0008": "/auth/{token}",
+		"1-0009": "/auth/{token}/x",
 	}
 	if got := templates(tr); !maps.Equal(got, want) {
 		t.Fatalf("after reopening: %v, want %v", got, want)
@@ -85,6 +89,23 @@ func TestOpenRetemplatesWordOnlyTokenRowsOnce(t *testing.T) {
 	defer tr.Close()
 	if got := templates(tr)["1-0007"]; got != "/auth/{token}" {
 		t.Fatalf("a second reopening rewrote 1-0007 to %q", got)
+	}
+}
+
+func TestRetemplate(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ old, rawURL, want string }{
+		{"/auth/{token}", "https://app.test/auth/request-password-reset-link", "/auth/request-password-reset-link"},
+		{"/auth/{token}", "https://app.test/auth/request-password-reset-link/x", "/auth/{token}"},
+		{"/auth/{token}/x", "https://app.test/auth/request-password-reset-link", "/auth/{token}/x"},
+		{"/auth/{token}", "https://app.test/login/request-password-reset-link", "/auth/{token}"},
+		{"/auth/{token}", "%zz", "/auth/{token}"},
+		{"/users/{id}", "https://app.test/users/request-password-reset-link", "/users/{id}"},
+	}
+	for _, tc := range cases {
+		if got := retemplate(tc.old, tc.rawURL); got != tc.want {
+			t.Errorf("retemplate(%q, %q) = %q, want %q", tc.old, tc.rawURL, got, tc.want)
+		}
 	}
 }
 
