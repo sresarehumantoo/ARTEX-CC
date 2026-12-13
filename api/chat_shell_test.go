@@ -2318,18 +2318,20 @@ func TestAWSConfigDelimiters(t *testing.T) {
 
 func TestAWSConfigContinuationIsLinear(t *testing.T) {
 	for _, line := range []string{" a\n", " endpoint_url=a\n"} {
-		var b strings.Builder
-		b.WriteString("[default]\ncredential_process = x\n")
-		for b.Len() < maxConfigFileSize {
-			b.WriteString(line)
-		}
-		start := time.Now()
-		if _, err := parseAWSConfig([]byte(b.String())); err != nil {
-			t.Fatal(err)
-		}
-		if d := time.Since(start); d > time.Second {
-			t.Errorf("1 MiB of %q continuation lines took %v", line, d)
-		}
+		assertLinear(t, fmt.Sprintf("%q continuation lines", line), maxConfigFileSize/4,
+			func(size int) []byte {
+				var b strings.Builder
+				b.WriteString("[default]\ncredential_process = x\n")
+				for b.Len() < size {
+					b.WriteString(line)
+				}
+				return []byte(b.String())
+			},
+			func(data []byte) {
+				if _, err := parseAWSConfig(data); err != nil {
+					t.Fatal(err)
+				}
+			})
 	}
 }
 
