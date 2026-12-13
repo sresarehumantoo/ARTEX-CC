@@ -258,6 +258,34 @@ func TestReportFindingLocationTooLong(t *testing.T) {
 	}
 }
 
+func TestReportFindingMethodToken(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{addFindingID: 1}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("report_finding")
+	run := func(method string) Result {
+		t.Helper()
+		in, _ := json.Marshal(map[string]any{"vulnclass": "xss", "severity": "low", "summary": "x", "method": method, "path": "/search"})
+		r, err := tool.Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, m := range []string{"get", " PROPFIND ", "M-SEARCH", "X_CUSTOM.1", strings.Repeat("A", 32)} {
+		if r := run(m); r.IsError {
+			t.Errorf("method %q refused: %s", m, r.Content)
+		}
+	}
+	for _, m := range []string{`=HYPERLINK("http://evil.test","x")&"`, "@SUM(1)", "GET /x", "GET\tX", "G(ET)", "PÖST", strings.Repeat("A", 33)} {
+		r := run(m)
+		if !r.IsError || !strings.Contains(r.Content, "method must be an HTTP method") {
+			t.Errorf("method %q accepted: %s", m, r.Content)
+		}
+	}
+}
+
 func TestReportFindingRejectsNonIntentIntentID(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{addFindingID: 7, addFindingNodeID: 7}

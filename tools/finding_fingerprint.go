@@ -16,6 +16,8 @@ var (
 	// A qualifier that only cites a CWE, an OWASP Top 10 code or a severity
 	// does not name a different weakness.
 	referenceQualifier = regexp.MustCompile(`^(cwe\d+|(owasp)?a\d{1,2}(\d{4})?|critical|high|medium|low|info|informational)$`)
+	// httpMethod is an RFC 9110 token, upper-cased as Normalized leaves it.
+	httpMethod = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Z-]{1,32}$")
 )
 
 // FindingLocation is the endpoint a finding names in report_finding's own

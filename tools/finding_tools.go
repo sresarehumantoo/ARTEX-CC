@@ -89,6 +89,10 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 					return errResult(err.Error()), nil
 				}
 			}
+			loc := a.Normalized()
+			if loc.Method != "" && !httpMethod.MatchString(loc.Method) {
+				return errResult("method must be an HTTP method such as GET or POST: at most 32 letters, digits or !#$%&'*+-.^_`|~"), nil
+			}
 
 			if id := pid(a.IntentID); id > 0 {
 				node, err := store.NodeDetail(ctx, id)
@@ -107,7 +111,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 				Summary:       a.Summary,
 				Evidence:      a.Evidence,
 				AssetIDs:      pidList(a.AssetIDs),
-				Location:      a.Normalized(),
+				Location:      loc,
 			}
 			if !a.Distinct {
 				input.Fingerprint = FindingFingerprint(input.VulnClass, input.AssetIDs, input.Location)
