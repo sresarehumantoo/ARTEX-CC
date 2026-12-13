@@ -20,6 +20,54 @@ import (
 	"time"
 )
 
+func TestTemplatePathTokens(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, seg, want string
+	}{
+		{"sha1 hex", "da39a3ee5e6b4b0d3255bfef95601890afd80709", "{hex}"},
+		{"uuid without dashes", "550e8400e29b41d4a716446655440000", "{hex}"},
+		{"uuid", "550E8400-E29B-41D4-A716-446655440000", "{uuid}"},
+		{"ulid", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "{token}"},
+		{"base64url id", "dQw4w9WgXcQ-Zq9xW2mN4bV7cX1zL8kJ", "{token}"},
+		{"jwt header", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "{token}"},
+		{"jwt payload", "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ", "{token}"},
+		{"jwt signature", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "{token}"},
+		{"prefixed session token", "sess_A1b2C3d4E5f6G7h8I9j0K1l2", "{token}"},
+		{"long id with digits", "order-20261213-000042-abcdef", "{token}"},
+		{"24 characters with a digit", "a1b2c3d4e5f6g7h8i9j0k1l2", "{token}"},
+		{"23 characters with a digit", "a1b2c3d4e5f6g7h8i9j0k1l", "a1b2c3d4e5f6g7h8i9j0k1l"},
+		{"kebab slug", "request-password-reset-link", "request-password-reset-link"},
+		{"other kebab slug", "resend-verification-email-link", "resend-verification-email-link"},
+		{"snake slug", "update_billing_address_details", "update_billing_address_details"},
+		{"camel slug", "getUserNotificationPreferences", "getUserNotificationPreferences"},
+		{"upper slug", "DOWNLOAD_ANNUAL_REPORT_ARCHIVE", "DOWNLOAD_ANNUAL_REPORT_ARCHIVE"},
+		{"letters only", "ABCDEFGHIJKLMNOPQRSTUVWXyz", "ABCDEFGHIJKLMNOPQRSTUVWXyz"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := TemplatePath("/auth/" + tc.seg); got != "/auth/"+tc.want {
+				t.Fatalf("TemplatePath(/auth/%s) = %q, want /auth/%s", tc.seg, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRedactedPathHidesEveryLongSegment(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"/auth/request-password-reset-link":              "/auth/{token}",
+		"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWXyz":       "/api/sessions/{token}",
+		"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWX0z/42":    "/api/sessions/{token}/{id}",
+		"/api/objects/abcdef0123456789/short-route-name": "/api/objects/{hex}/short-route-name",
+	}
+	for in, want := range cases {
+		if got := redactedPath(in); got != want {
+			t.Errorf("redactedPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestTemplatePath(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -32,7 +80,7 @@ func TestTemplatePath(t *testing.T) {
 		{"/api/users/42", "/api/users/{id}"},
 		{"/api/users/550e8400-e29b-41d4-a716-446655440000", "/api/users/{uuid}"},
 		{"/api/objects/abcdef0123456789", "/api/objects/{hex}"},
-		{"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWXyz", "/api/sessions/{token}"},
+		{"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWX0z", "/api/sessions/{token}"},
 		{"/api/42/items/550e8400-e29b-41d4-a716-446655440000/detail", "/api/{id}/items/{uuid}/detail"},
 		{"/api/ab", "/api/ab"},
 		{"/api/users/", "/api/users/"},

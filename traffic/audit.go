@@ -78,7 +78,7 @@ func (t *Traffic) emitHTTP(x exchangeEvent) {
 	}
 	body := x.method
 	if u := x.url; u != nil {
-		attrs["url.template"] = TemplatePath(u.EscapedPath())
+		attrs["url.template"] = redactedPath(u.EscapedPath())
 		if u.Host != "" {
 			full := redactedURL(u)
 			body += " " + full

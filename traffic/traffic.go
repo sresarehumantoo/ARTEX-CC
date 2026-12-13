@@ -49,7 +49,9 @@ var (
 )
 
 // TemplatePath replaces the path segments that look like ids, UUIDs, hex
-// digests or tokens with placeholders, giving the route's url_template.
+// digests or tokens with placeholders, giving the route's url_template. A
+// long segment is a token only when it holds a digit, so a word-only slug
+// such as request-password-reset-link stays a route of its own.
 func TemplatePath(path string) string {
 	if path == "" {
 		return "/"
@@ -65,7 +67,20 @@ func TemplatePath(path string) string {
 			segs[i] = "{uuid}"
 		case reHex.MatchString(s):
 			segs[i] = "{hex}"
-		case reLong.MatchString(s):
+		case reLong.MatchString(s) && strings.ContainsAny(s, "0123456789"):
+			segs[i] = "{token}"
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
+// redactedPath is TemplatePath for logs and audit records, which hide every
+// long segment, digit or not: about one random 24-character base64url token
+// in 60 has no digit.
+func redactedPath(path string) string {
+	segs := strings.Split(TemplatePath(path), "/")
+	for i, s := range segs {
+		if reLong.MatchString(s) {
 			segs[i] = "{token}"
 		}
 	}
@@ -1126,7 +1141,7 @@ func redactedURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	s := u.Scheme + "://" + u.Host + TemplatePath(u.EscapedPath())
+	s := u.Scheme + "://" + u.Host + redactedPath(u.EscapedPath())
 	if u.RawQuery == "" {
 		return s
 	}
