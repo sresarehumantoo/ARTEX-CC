@@ -11,9 +11,9 @@ import (
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
-const secretURL = "https://bob:hunter2@api.example.test/v1/reset/Zq9xW2mN4bV7cX1zL8kJ3hG6/keys/apikey_PLACEHOLDER0000000000000000?token=s3cr3t-tok&id=7&bare-secret#frag-secret"
+const secretURL = "https://bob:hunter2@api.example.test/v1/reset/Zq9xW2mN4bV7cX1zL8kJ3hG6/keys/apikey_PLACEHOLDER0000000000000000/verify/ResetTokenAbcdefghijklmnopQR?token=s3cr3t-tok&id=7&bare-secret#frag-secret"
 
-const redactedSecretURL = "https://api.example.test/v1/reset/{token}/keys/{token}?token=REDACTED&id=REDACTED&REDACTED"
+const redactedSecretURL = "https://api.example.test/v1/reset/{token}/keys/{token}/verify/{token}?token=REDACTED&id=REDACTED&REDACTED"
 
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
@@ -29,7 +29,7 @@ func assertRedacted(t *testing.T, out, msg string) {
 	if !strings.Contains(out, msg) {
 		t.Fatalf("no %q logged: %s", msg, out)
 	}
-	for _, secret := range []string{"hunter2", "bob", "Zq9xW2mN4bV7cX1zL8kJ3hG6", "apikey_PLACEHOLDER", "s3cr3t-tok", "bare-secret", "frag-secret"} {
+	for _, secret := range []string{"hunter2", "bob", "Zq9xW2mN4bV7cX1zL8kJ3hG6", "apikey_PLACEHOLDER", "ResetTokenAbcdefghijklmnopQR", "s3cr3t-tok", "bare-secret", "frag-secret"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("log carries %q: %s", secret, out)
 		}

@@ -225,7 +225,9 @@ func TestAnthropicExchangeSeparated(t *testing.T) {
 	tr, data, log := anthropicSetup(t, apiURL.Host, false)
 	client := proxyClient(t, tr)
 
-	res, err := client.Do(anthropicRequest(t, api.URL, false))
+	req := anthropicRequest(t, api.URL, false)
+	req.URL.Path = "/gateway/ResetTokenAbcdefghijklmnopQR/v1/messages"
+	res, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,8 +275,8 @@ func TestAnthropicExchangeSeparated(t *testing.T) {
 		"artex.anthropic.request_id":               "req_011TEST",
 		"http.request.method":                      "POST",
 		"http.response.status_code":                float64(200),
-		"url.full":                                 "https://" + apiURL.Host + "/v1/messages?beta=REDACTED",
-		"url.template":                             "/v1/messages",
+		"url.full":                                 "https://" + apiURL.Host + "/gateway/{token}/v1/messages?beta=REDACTED",
+		"url.template":                             "/gateway/{token}/v1/messages",
 		"user_agent.original":                      "claude-cli/9.9.9",
 		"artex.prompt.hmac":                        audit.HMAC([]byte("audit-key"), []byte(`"be brief"`+"\x00"+fmt.Sprintf(`[{"role":"user","content":%q}]`, testPrompt))),
 	}
