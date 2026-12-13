@@ -18,7 +18,7 @@ import { toast } from 'sonner'
 import { exportCSV, exportJSON } from '../lib/export'
 import { compareSeverity, generateReport } from '../lib/report'
 import type { Finding, Severity } from '../lib/types'
-import { timeAgo } from '../lib/format'
+import { formatLocation, timeAgo } from '../lib/format'
 import { cn } from '../lib/utils'
 
 const SEVERITY_ORDER: Record<Severity, number> = {
@@ -167,7 +167,8 @@ export default function Findings() {
     if (search) {
       const q = search.toLowerCase()
       list = list.filter(
-        f => f.vulnclass.toLowerCase().includes(q) || f.summary.toLowerCase().includes(q),
+        f => f.vulnclass.toLowerCase().includes(q) || f.summary.toLowerCase().includes(q) ||
+          formatLocation(f.location).toLowerCase().includes(q),
       )
     }
     const dir = sortDir === 'asc' ? 1 : -1
@@ -332,7 +333,7 @@ export default function Findings() {
         <div className="relative w-full md:w-64 md:ml-auto">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search vulnclass or summary..."
+            placeholder="Search vulnclass, summary or endpoint..."
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="pl-8"
@@ -500,7 +501,12 @@ export default function Findings() {
                           <Badge variant={SEVERITY_VARIANT[f.severity]}>{f.severity}</Badge>
                         </TableCell>
                         <TableCell className="max-w-[150px] truncate text-xs font-medium text-foreground">{f.vulnclass}</TableCell>
-                        <TableCell className="max-w-md truncate text-xs text-muted-foreground">{f.summary}</TableCell>
+                        <TableCell className="max-w-md truncate text-xs text-muted-foreground">
+                          {f.summary}
+                          {f.location && (
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">{formatLocation(f.location)}</div>
+                          )}
+                        </TableCell>
                         <TableCell>
                           <StatusText finding={f} />
                         </TableCell>
@@ -652,6 +658,13 @@ function DetailPanel({
             </div>
           )}
         </div>
+
+        {detail.location && (
+          <div>
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Endpoint</h3>
+            <p className="break-all font-mono text-sm text-foreground">{formatLocation(detail.location)}</p>
+          </div>
+        )}
 
         <div>
           <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Summary</h3>

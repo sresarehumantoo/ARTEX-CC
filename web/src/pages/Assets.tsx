@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '
 
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { exportAssetCSV } from '../lib/export'
+import { formatLocation } from '../lib/format'
 import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { cn } from '../lib/utils'
@@ -330,6 +331,9 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
                       <SeverityBadge severity={f.severity} />
                       <span className="text-sm font-medium text-foreground truncate">{f.vulnclass}</span>
                     </div>
+                    {f.location && (
+                      <p className="mb-1 truncate font-mono text-xs text-muted-foreground">{formatLocation(f.location)}</p>
+                    )}
                     <p className="text-xs text-muted-foreground line-clamp-2">{f.summary}</p>
                   </Link>
                 ))}

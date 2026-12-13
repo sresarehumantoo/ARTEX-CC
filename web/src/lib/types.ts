@@ -134,6 +134,14 @@ export interface Finding {
   dismissed: boolean
   dismiss_reason: string
   superseded_by_reopen?: number
+  location?: FindingLocation
+}
+
+export interface FindingLocation {
+  method?: string
+  path?: string
+  parameter?: string
+  operation?: string
 }
 
 export interface TrafficBinding {

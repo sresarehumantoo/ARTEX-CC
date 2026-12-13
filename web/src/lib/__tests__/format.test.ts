@@ -7,6 +7,7 @@ import {
   severityColor,
   methodColor,
   statusColor,
+  formatLocation,
 } from '../format'
 
 describe('timeAgo', () => {
@@ -138,5 +139,19 @@ describe('statusColor', () => {
   it('returns rose for 5xx', () => {
     expect(statusColor(500)).toBe('rose')
     expect(statusColor(503)).toBe('rose')
+  })
+})
+
+describe('formatLocation', () => {
+  it('renders a location on one line', () => {
+    expect(formatLocation({ method: 'GET', path: '/api/users/{id}', parameter: 'id' })).toBe('GET /api/users/{id} (parameter id)')
+    expect(formatLocation({ method: 'POST', path: '/graphql', operation: 'user', parameter: 'id' })).toBe('POST /graphql (operation user, parameter id)')
+    expect(formatLocation({ method: 'GET', path: '/search' })).toBe('GET /search')
+    expect(formatLocation({ parameter: 'authorization' })).toBe('parameter authorization')
+  })
+
+  it('renders nothing without a location', () => {
+    expect(formatLocation(undefined)).toBe('')
+    expect(formatLocation({})).toBe('')
   })
 })

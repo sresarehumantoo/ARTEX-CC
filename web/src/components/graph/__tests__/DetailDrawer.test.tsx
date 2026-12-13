@@ -85,6 +85,18 @@ describe('DetailDrawer reopen', () => {
     expect(within(await screen.findByRole('dialog')).getByLabelText('Reason')).toHaveValue('')
   })
 
+  it('shows a finding node location as its endpoint', () => {
+    renderDrawer({ id: 9, kind: 'finding', state: 'confirmed', payload: { summary: 's', location: { method: 'GET', path: '/api/users/{id}', parameter: 'id' } } })
+    expect(screen.getByText('endpoint')).toBeInTheDocument()
+    expect(screen.getByText('GET /api/users/{id} (parameter id)')).toBeInTheDocument()
+    expect(screen.queryByText('location')).not.toBeInTheDocument()
+  })
+
+  it('shows no endpoint for a finding node without a location', () => {
+    renderDrawer({ id: 10, kind: 'finding', state: 'confirmed', payload: { summary: 's' } })
+    expect(screen.queryByText('endpoint')).not.toBeInTheDocument()
+  })
+
   it('marks a superseded fact', () => {
     renderDrawer({ id: 8, kind: 'fact', state: 'confirmed', payload: { text: 'f', superseded_by_reopen: 7 } })
     expect(screen.getByText(/Superseded: intent #7 was reopened/)).toBeInTheDocument()

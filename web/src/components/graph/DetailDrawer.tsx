@@ -8,7 +8,8 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Textarea } from '../ui/textarea'
 import { reopenNode } from '../../lib/api'
-import type { GraphNode, GraphEdge } from '../../lib/types'
+import { formatLocation } from '../../lib/format'
+import type { FindingLocation, GraphNode, GraphEdge } from '../../lib/types'
 
 const kindColors: Record<string, string> = {
   goal: 'bg-emerald-500',
@@ -118,7 +119,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
   const [reopening, setReopening] = useState(false)
   const payload = node.payload
   const priorityKeys = ['text', 'summary', 'name', 'title', 'severity', 'evidence', 'description']
-  const shownKeys = new Set(priorityKeys)
+  const shownKeys = new Set(node.kind === 'finding' ? [...priorityKeys, 'location'] : priorityKeys)
   const otherKeys = Object.keys(payload).filter((k) => !shownKeys.has(k))
 
   const nodeMap = new Map(allNodes.map((n) => [n.id, n]))
@@ -180,6 +181,9 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
           {priorityKeys.map((key) => (
             <PayloadField key={key} label={key} value={payload[key]} />
           ))}
+          {node.kind === 'finding' && (
+            <PayloadField label="endpoint" value={formatLocation(payload.location as FindingLocation | undefined)} />
+          )}
           {node.origin && <PayloadField label="origin" value={node.origin} />}
           {otherKeys.map((key) => (
             <PayloadField key={key} label={key} value={payload[key]} />

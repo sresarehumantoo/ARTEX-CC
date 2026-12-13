@@ -15,6 +15,7 @@ import {
   wrapHtmlDocument,
 } from '../lib/report'
 import { downloadFile } from '../lib/export'
+import { formatLocation } from '../lib/format'
 import { toast } from 'sonner'
 import type { Activity, Asset, EngagementData, Finding } from '../lib/types'
 
@@ -174,7 +175,10 @@ function FindingsTable({ findings }: { findings: Finding[] }) {
                 <Badge variant={severityVariant(f.severity)}>{f.severity}</Badge>
               </td>
               <td className="py-1.5 px-3 font-medium text-foreground">{f.vulnclass}</td>
-              <td className="py-1.5 px-3 text-muted-foreground max-w-md">{f.summary}</td>
+              <td className="py-1.5 px-3 text-muted-foreground max-w-md">
+                {f.summary}
+                {f.location && <div className="font-mono text-xs">{formatLocation(f.location)}</div>}
+              </td>
               <td className="py-1.5 px-3 text-muted-foreground">{f.status}</td>
             </tr>
           ))}
