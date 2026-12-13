@@ -165,7 +165,7 @@ func makeListFindings(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:        "list_findings",
 		Category:    CategoryFindings,
-		Description: "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+state+status+traffic_count).",
+		Description: "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count; location is the method, path, parameter and operation it was reported with, if any).",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -184,6 +184,9 @@ func makeListFindings(store Store, explorationID int64) Tool {
 				}
 				if f.Severity != "" {
 					m["severity"] = f.Severity
+				}
+				if f.Location != (FindingLocation{}) {
+					m["location"] = f.Location
 				}
 				if f.State != "" {
 					m["state"] = f.State

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -841,6 +843,9 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 	}
 	if err := fingerprintImportedFindings(ctx, tx, taskID); err != nil {
 		return 0, 0, fmt.Errorf("import finding fingerprints: %w", err)
+	}
+	if err := setFindingNodeLocationsTx(ctx, tx, slices.Collect(maps.Values(findingIDMap))); err != nil {
+		return 0, 0, err
 	}
 
 	for _, c := range data.Credentials {

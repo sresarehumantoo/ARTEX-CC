@@ -172,6 +172,8 @@ func TestImportEngagementData(t *testing.T) {
 	mock.ExpectQuery("SELECT f.id, f.vulnclass, f.asset_ids").
 		WithArgs(int64(50)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "vulnclass", "asset_ids", "method", "path", "parameter", "operation"}))
+	mock.ExpectExec("UPDATE exploration_nodes n SET payload").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	mock.ExpectCommit()
 

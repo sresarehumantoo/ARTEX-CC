@@ -100,9 +100,10 @@ func TestListFindingsMock(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	rows := sqlmock.NewRows([]string{"id", "node_id", "vulnclass", "severity", "summary", "status", "merged_into", "dismissed", "dismiss_reason", "superseded_by_reopen"}).
-		AddRow(int64(1), sql.NullInt64{Int64: 5, Valid: true}, "xss", "high", "XSS found", "pending", sql.NullInt64{}, false, "", int64(0)).
-		AddRow(int64(2), sql.NullInt64{}, "sqli", "critical", "SQLi found", "confirmed", sql.NullInt64{Int64: 1, Valid: true}, false, "", int64(0))
+	rows := sqlmock.NewRows([]string{"id", "node_id", "vulnclass", "severity", "summary", "status", "merged_into", "dismissed", "dismiss_reason", "superseded_by_reopen",
+		"method", "path", "parameter", "operation"}).
+		AddRow(int64(1), sql.NullInt64{Int64: 5, Valid: true}, "xss", "high", "XSS found", "pending", sql.NullInt64{}, false, "", int64(0), "GET", "/search", "q", "").
+		AddRow(int64(2), sql.NullInt64{}, "sqli", "critical", "SQLi found", "confirmed", sql.NullInt64{Int64: 1, Valid: true}, false, "", int64(0), "", "", "", "")
 
 	mock.ExpectQuery(`SELECT f\.id.*FROM findings f.*JOIN tasks t`).
 		WithArgs(int64(10)).
@@ -115,7 +116,8 @@ func TestListFindingsMock(t *testing.T) {
 	if len(findings) != 2 {
 		t.Fatalf("got %d findings, want 2", len(findings))
 	}
-	if findings[0].ID != 1 || findings[0].VulnClass != "xss" || findings[0].NodeID != 5 {
+	if findings[0].ID != 1 || findings[0].VulnClass != "xss" || findings[0].NodeID != 5 ||
+		findings[0].Location != (tools.FindingLocation{Method: "GET", Path: "/search", Parameter: "q"}) {
 		t.Errorf("findings[0] = %+v", findings[0])
 	}
 	if findings[1].MergedInto != 1 {
@@ -171,10 +173,12 @@ func TestGetFindingMock(t *testing.T) {
 				"id", "task_id", "node_id", "vulnclass", "name", "severity",
 				"summary", "evidence", "worker", "asset_ids", "status", "report",
 				"merged_into", "dismissed", "dismiss_reason", "created_at",
+				"method", "path", "parameter", "operation",
 			}).AddRow(
 				int64(1), &taskID, nil, "xss", "Reflected XSS", "high",
 				"summary", "evidence", "worker", json.RawMessage("[]"), "pending", "",
 				nil, false, "", now,
+				"GET", "/api/users/{id}", "id", "",
 			))
 
 		f, err := s.GetFinding(1)
@@ -184,8 +188,8 @@ func TestGetFindingMock(t *testing.T) {
 		if f == nil {
 			t.Fatal("expected non-nil finding")
 		}
-		if f.VulnClass != "xss" {
-			t.Errorf("VulnClass = %q, want xss", f.VulnClass)
+		if f.VulnClass != "xss" || f.Location.Path != "/api/users/{id}" {
+			t.Errorf("finding = %+v, want xss at /api/users/{id}", f)
 		}
 		if f.TaskID == nil || *f.TaskID != 5 {
 			t.Errorf("TaskID = %v, want 5", f.TaskID)
@@ -229,9 +233,10 @@ func TestListFindingsForReportMock(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	rows := sqlmock.NewRows([]string{"id", "vulnclass", "name", "severity", "summary", "evidence", "status", "superseded_by_reopen"}).
-		AddRow(int64(1), "xss", "Reflected XSS", "high", "XSS found", "script tag", "pending", int64(0)).
-		AddRow(int64(2), "sqli", "SQL Injection", "critical", "SQLi found", "", "confirmed", int64(0))
+	rows := sqlmock.NewRows([]string{"id", "vulnclass", "name", "severity", "summary", "evidence", "status", "superseded_by_reopen",
+		"method", "path", "parameter", "operation"}).
+		AddRow(int64(1), "xss", "Reflected XSS", "high", "XSS found", "script tag", "pending", int64(0), "GET", "/search", "q", "").
+		AddRow(int64(2), "sqli", "SQL Injection", "critical", "SQLi found", "", "confirmed", int64(0), "", "", "", "")
 
 	mock.ExpectQuery(`SELECT f\.id.*FROM findings f.*JOIN tasks t.*WHERE t\.exploration_id`).
 		WithArgs(int64(10)).
@@ -244,7 +249,7 @@ func TestListFindingsForReportMock(t *testing.T) {
 	if len(findings) != 2 {
 		t.Fatalf("got %d findings, want 2", len(findings))
 	}
-	if findings[0].VulnClass != "xss" || findings[0].Name != "Reflected XSS" {
+	if findings[0].VulnClass != "xss" || findings[0].Name != "Reflected XSS" || findings[0].Location.Parameter != "q" {
 		t.Errorf("findings[0] = %+v", findings[0])
 	}
 	if findings[1].Evidence != "" {
@@ -360,10 +365,10 @@ func TestDismissFindingMock(t *testing.T) {
 func TestFindPotentialDuplicatesMock(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)
-	rows := sqlmock.NewRows([]string{"id", "vulnclass", "severity", "summary", "asset_ids", "superseded_by_reopen"}).
-		AddRow(int64(30), "Insecure Direct Object Reference", "medium", "IDOR on /api/orders", []byte("[1]"), int64(0)).
-		AddRow(int64(20), "xss", "high", "XSS on asset 2", []byte("[2]"), int64(7)).
-		AddRow(int64(10), "sqli", "low", "SQLi elsewhere", []byte("[9]"), int64(0))
+	rows := sqlmock.NewRows([]string{"id", "vulnclass", "severity", "summary", "asset_ids", "superseded_by_reopen", "method", "path", "parameter", "operation"}).
+		AddRow(int64(30), "Insecure Direct Object Reference", "medium", "IDOR on /api/orders", []byte("[1]"), int64(0), "GET", "/api/orders/{id}", "", "").
+		AddRow(int64(20), "xss", "high", "XSS on asset 2", []byte("[2]"), int64(7), "", "", "", "").
+		AddRow(int64(10), "sqli", "low", "SQLi elsewhere", []byte("[9]"), int64(0), "", "", "", "")
 	mock.ExpectQuery(`SELECT .+ FROM findings f\s+JOIN tasks t`).
 		WithArgs(int64(5)).
 		WillReturnRows(rows)
@@ -375,7 +380,7 @@ func TestFindPotentialDuplicatesMock(t *testing.T) {
 	if len(got) != 2 || got[0].ID != 30 || got[1].ID != 20 {
 		t.Fatalf("got %+v, want findings 30 (same class) and 20 (same severity, shared asset)", got)
 	}
-	if got[0].Summary != "IDOR on /api/orders" {
+	if got[0].Summary != "IDOR on /api/orders" || got[0].Location.Path != "/api/orders/{id}" {
 		t.Errorf("summary not carried: %+v", got[0])
 	}
 	if got[0].SupersededByReopen != 0 || got[1].SupersededByReopen != 7 {
@@ -429,10 +434,12 @@ func TestMergeFindingsMock(t *testing.T) {
 			"id", "task_id", "node_id", "vulnclass", "name", "severity",
 			"summary", "evidence", "worker", "asset_ids", "status", "report",
 			"merged_into", "dismissed", "dismiss_reason", "created_at",
+			"method", "path", "parameter", "operation",
 		}).AddRow(
 			int64(10), &taskID, nil, "xss", "Primary XSS", "high",
 			"summary", "primary evidence", "worker", json.RawMessage("[1]"), "pending", "",
 			nil, false, "", now,
+			"", "", "", "",
 		))
 
 	mock.ExpectQuery(`SELECT .+ FROM findings WHERE id = .+ FOR UPDATE`).
@@ -441,10 +448,12 @@ func TestMergeFindingsMock(t *testing.T) {
 			"id", "task_id", "node_id", "vulnclass", "name", "severity",
 			"summary", "evidence", "worker", "asset_ids", "status", "report",
 			"merged_into", "dismissed", "dismiss_reason", "created_at",
+			"method", "path", "parameter", "operation",
 		}).AddRow(
 			int64(20), &taskID, nil, "xss", "Secondary XSS", "high",
 			"summary2", "secondary evidence", "worker", json.RawMessage("[2]"), "pending", "",
 			nil, false, "", now,
+			"", "", "", "",
 		))
 
 	mock.ExpectExec(`SELECT n.id FROM exploration_nodes n`).
@@ -468,6 +477,9 @@ func TestMergeFindingsMock(t *testing.T) {
 
 	mock.ExpectExec(`UPDATE findings p SET fingerprint`).
 		WithArgs(int64(10), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE exploration_nodes n SET payload`).
+		WithArgs([]int64{10}).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE findings SET asset_ids`).
 		WithArgs("[1,2]", "primary evidence\n\n[merged from #20]\nsecondary evidence", int64(10)).

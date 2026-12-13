@@ -30,15 +30,18 @@ type Finding struct {
 	Dismissed     bool            `json:"dismissed"`
 	DismissReason string          `json:"dismiss_reason,omitempty"`
 	CreatedAt     time.Time       `json:"created_at"`
+
+	Location tools.FindingLocation `json:"location,omitzero"`
 }
 
-const findingSelectCols = `id, task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, merged_into, dismissed, dismiss_reason, created_at`
+const findingSelectCols = `id, task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, merged_into, dismissed, dismiss_reason, created_at, method, path, parameter, operation`
 
 func scanFinding(row interface{ Scan(...any) error }) (Finding, error) {
 	var f Finding
 	err := row.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name,
 		&f.Severity, &f.Summary, &f.Evidence, &f.Worker, &f.AssetIDs,
-		&f.Status, &f.Report, &f.MergedInto, &f.Dismissed, &f.DismissReason, &f.CreatedAt)
+		&f.Status, &f.Report, &f.MergedInto, &f.Dismissed, &f.DismissReason, &f.CreatedAt,
+		&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation)
 	return f, err
 }
 
@@ -85,13 +88,17 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 		return 0, 0, err
 	}
 
-	payload, _ := json.Marshal(map[string]any{
+	fields := map[string]any{
 		"finding_id": findingID,
 		"vulnclass":  f.VulnClass,
 		"name":       f.Name,
 		"severity":   f.Severity,
 		"summary":    f.Summary,
-	})
+	}
+	if f.Location != (tools.FindingLocation{}) {
+		fields["location"] = f.Location
+	}
+	payload, _ := json.Marshal(fields)
 	if err = tx.QueryRowContext(ctx, `
 		INSERT INTO exploration_nodes (exploration_id, kind, payload, priority, state, origin)
 		VALUES ($1, $2, $3, 5, 'confirmed', 'worker')
@@ -153,7 +160,8 @@ func (s *Store) ListFindings(ctx context.Context, explorationID int64) ([]tools.
 	rows, err := s.QueryContext(ctx, `
 		SELECT f.id, f.node_id, f.vulnclass, f.severity, f.summary, COALESCE(f.status,''),
 		       f.merged_into, f.dismissed, f.dismiss_reason,
-		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0)
+		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0),
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		LEFT JOIN exploration_nodes n ON n.id = f.node_id
@@ -168,7 +176,8 @@ func (s *Store) ListFindings(ctx context.Context, explorationID int64) ([]tools.
 		var f tools.Finding
 		var nodeID, mergedInto sql.NullInt64
 		if err := rows.Scan(&f.ID, &nodeID, &f.VulnClass, &f.Severity, &f.Summary, &f.Status,
-			&mergedInto, &f.Dismissed, &f.DismissReason, &f.SupersededByReopen); err != nil {
+			&mergedInto, &f.Dismissed, &f.DismissReason, &f.SupersededByReopen,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			return nil, err
 		}
 		if nodeID.Valid {
@@ -207,7 +216,8 @@ func (s *Store) SetFindingStatus(id int64, status string) error {
 func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) ([]tools.ReportFinding, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, COALESCE(f.name,''), f.severity, f.summary, COALESCE(f.evidence,''), COALESCE(f.status,''),
-		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0)
+		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0),
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		LEFT JOIN exploration_nodes n ON n.id = f.node_id
@@ -222,7 +232,8 @@ func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) 
 	var out []tools.ReportFinding
 	for rows.Next() {
 		var f tools.ReportFinding
-		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Name, &f.Severity, &f.Summary, &f.Evidence, &f.Status, &f.SupersededByReopen); err != nil {
+		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Name, &f.Severity, &f.Summary, &f.Evidence, &f.Status, &f.SupersededByReopen,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -290,7 +301,8 @@ func (s *Store) FindingTrafficCount(ctx context.Context, findingID int64) (int, 
 func (s *Store) FindPotentialDuplicates(ctx context.Context, explorationID int64, vulnclass, severity string, assetIDs []int64) ([]tools.Finding, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, f.severity, f.summary, f.asset_ids,
-		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0)
+		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0),
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		LEFT JOIN exploration_nodes n ON n.id = f.node_id
@@ -306,7 +318,8 @@ func (s *Store) FindPotentialDuplicates(ctx context.Context, explorationID int64
 	for rows.Next() {
 		var f tools.Finding
 		var rawAssets []byte
-		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Severity, &f.Summary, &rawAssets, &f.SupersededByReopen); err != nil {
+		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Severity, &f.Summary, &rawAssets, &f.SupersededByReopen,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			return nil, err
 		}
 		var assets []int64
@@ -338,12 +351,8 @@ func possibleDuplicate(vulnclass, severity string, assets []int64, otherClass, o
 }
 
 func lockFindingTx(ctx context.Context, tx *sql.Tx, id int64) (*Finding, error) {
-	var f Finding
-	err := tx.QueryRowContext(ctx,
-		"SELECT "+findingSelectCols+" FROM findings WHERE id = $1 FOR UPDATE", id,
-	).Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name,
-		&f.Severity, &f.Summary, &f.Evidence, &f.Worker, &f.AssetIDs,
-		&f.Status, &f.Report, &f.MergedInto, &f.Dismissed, &f.DismissReason, &f.CreatedAt)
+	f, err := scanFinding(tx.QueryRowContext(ctx,
+		"SELECT "+findingSelectCols+" FROM findings WHERE id = $1 FOR UPDATE", id))
 	if err != nil {
 		return nil, err
 	}
@@ -539,6 +548,9 @@ func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs
 			rootID, merging); err != nil {
 			return nil, fmt.Errorf("move fingerprint to primary: %w", err)
 		}
+		if err := setFindingNodeLocationsTx(ctx, tx, []int64{rootID}); err != nil {
+			return nil, err
+		}
 	}
 
 	mergedAssetJSON, _ := json.Marshal(primaryAssets)
@@ -673,6 +685,23 @@ func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error 
 		findingID, RelProves, KindGoal)
 	if err != nil {
 		return fmt.Errorf("revoke goal proofs of finding %d: %w", findingID, err)
+	}
+	return nil
+}
+
+// setFindingNodeLocationsTx copies the location of each of the findings that
+// has one into its node's payload, where graph_overview and node_detail show
+// it.
+func setFindingNodeLocationsTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE exploration_nodes n SET payload = n.payload || jsonb_build_object('location', jsonb_strip_nulls(jsonb_build_object(
+		       'method', NULLIF(f.method, ''), 'path', NULLIF(f.path, ''),
+		       'parameter', NULLIF(f.parameter, ''), 'operation', NULLIF(f.operation, ''))))
+		FROM findings f
+		WHERE n.id = f.node_id AND f.id = ANY($1)
+		  AND (f.method <> '' OR f.path <> '' OR f.parameter <> '' OR f.operation <> '')`,
+		findingIDs); err != nil {
+		return fmt.Errorf("set finding node location: %w", err)
 	}
 	return nil
 }

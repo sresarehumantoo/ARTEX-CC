@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -530,6 +531,36 @@ func TestHandleFindingDetail_OK(t *testing.T) {
 	bindings, ok := body["traffic_bindings"].([]any)
 	if !ok || len(bindings) != 1 {
 		t.Errorf("traffic_bindings: want 1, got %v", body["traffic_bindings"])
+	}
+}
+
+func TestHandleFindingsLocation(t *testing.T) {
+	ms := &mockStore{
+		listFindings: []tools.Finding{
+			{ID: 5, VulnClass: "idor", Severity: "high", Summary: "idor", Location: tools.FindingLocation{Method: "GET", Path: "/api/users/{id}", Parameter: "id"}},
+			{ID: 6, VulnClass: "xss", Severity: "low", Summary: "xss"},
+		},
+	}
+	h := newTestAPI(ms).Handler()
+	want := map[string]any{"method": "GET", "path": "/api/users/{id}", "parameter": "id"}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/findings", nil))
+	var list []map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil || len(list) != 2 {
+		t.Fatalf("findings: %v %v", list, err)
+	}
+	if !reflect.DeepEqual(list[0]["location"], want) {
+		t.Errorf("list location = %v, want %v", list[0]["location"], want)
+	}
+	if _, ok := list[1]["location"]; ok {
+		t.Errorf("finding without a location has one: %v", list[1])
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/findings/5", nil))
+	if body := decodeRecorder(t, rec); !reflect.DeepEqual(body["location"], want) {
+		t.Errorf("detail location = %v, want %v", body["location"], want)
 	}
 }
 

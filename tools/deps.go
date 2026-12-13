@@ -284,6 +284,8 @@ type Finding struct {
 	Dismissed          bool   `json:"dismissed,omitempty"`
 	DismissReason      string `json:"dismiss_reason,omitempty"`
 	SupersededByReopen int64  `json:"superseded_by_reopen,omitempty"`
+
+	Location FindingLocation `json:"location,omitzero"`
 }
 
 // MergedFinding is the result of merging multiple findings into one.
@@ -567,6 +569,8 @@ type ReportFinding struct {
 	Status    string `json:"status"`
 
 	SupersededByReopen int64 `json:"superseded_by_reopen,omitempty"`
+
+	Location FindingLocation `json:"location,omitzero"`
 }
 
 // TrafficBinding links a finding to a captured traffic exchange used as evidence.
