@@ -612,9 +612,18 @@ const indexDataVersion = 1
 // retemplateTokenRows recomputes, once per index, the url_template of
 // exchanges recorded while every long segment folded to {token}, so a route
 // such as /auth/request-password-reset-link is not split between its old and
-// new template. BEGIN IMMEDIATE takes the write lock before reading, so
-// another process opening the same index waits instead of failing to upgrade.
+// new template. The version is read before taking the write lock, so opening
+// a migrated index never waits on another writer, and again under BEGIN
+// IMMEDIATE, which takes the lock before reading so another process opening
+// the same index waits instead of failing to upgrade.
 func retemplateTokenRows(ctx context.Context, conn *sql.Conn) (err error) {
+	var version int
+	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= indexDataVersion {
+		return nil
+	}
 	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return err
 	}
@@ -623,7 +632,6 @@ func retemplateTokenRows(ctx context.Context, conn *sql.Conn) (err error) {
 			conn.ExecContext(ctx, `ROLLBACK`) //nolint:errcheck
 		}
 	}()
-	var version int
 	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
@@ -650,6 +658,9 @@ func retemplateTokenRows(ctx context.Context, conn *sql.Conn) (err error) {
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
+	}
+	if len(changes) > 0 {
+		slog.Info("recomputing the url_template of exchanges recorded before word-only path segments stopped folding to {token}", "exchanges", len(changes))
 	}
 	for _, c := range changes {
 		if _, err := conn.ExecContext(ctx, `UPDATE exchanges SET url_template = ? WHERE id = ?`, c.tmpl, c.id); err != nil {
