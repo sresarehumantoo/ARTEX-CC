@@ -11,19 +11,28 @@ export function downloadFile(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url)
 }
 
+// csvCell quotes a leading =, +, -, @, tab or carriage return as
+// report.CSVCell does, so a spreadsheet does not read the cell as a formula,
+// and wraps the cell in double quotes when it needs them.
+export function csvCell(v: unknown): string {
+  const s = v == null ? '' : String(v)
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
+}
+
 export function exportCSV(findings: Finding[], filename: string) {
   const headers = ['ID', 'Severity', 'Vuln Class', 'Endpoint', 'Summary', 'Status', 'Dismissed', 'Node ID', 'Merged Into']
   const rows = findings.map(f => [
     f.id,
     f.severity,
     f.vulnclass,
-    `"${formatLocation(f.location).replace(/"/g, '""')}"`,
-    `"${f.summary.replace(/"/g, '""')}"`,
+    formatLocation(f.location),
+    f.summary,
     f.status,
     f.dismissed,
     f.node_id,
     f.merged_into,
-  ])
+  ].map(csvCell))
   const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
   downloadFile(csv, filename, 'text/csv')
 }
@@ -39,12 +48,12 @@ export function exportTrafficCSV(rows: TrafficExchange[], filename: string) {
     new Date(r.ts * 1000).toISOString(),
     r.host,
     r.method,
-    `"${(r.url_template || r.url).replace(/"/g, '""')}"`,
+    r.url_template || r.url,
     r.status,
     r.content_type,
     r.resp_len,
     r.rewritten,
-  ])
+  ].map(csvCell))
   const csv = [headers.join(','), ...csvRows.map(r => r.join(','))].join('\n')
   downloadFile(csv, filename, 'text/csv')
 }
@@ -54,8 +63,8 @@ export function exportAssetCSV(assets: { id: number; type: string; label: string
   const rows = assets.map(a => [
     a.id,
     a.type,
-    `"${a.label.replace(/"/g, '""')}"`,
-  ])
+    a.label,
+  ].map(csvCell))
   const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
   downloadFile(csv, filename, 'text/csv')
 }

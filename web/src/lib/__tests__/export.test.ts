@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { downloadFile, exportCSV, exportJSON, exportTrafficCSV, exportAssetCSV } from '../export'
+import { csvCell, downloadFile, exportCSV, exportJSON, exportTrafficCSV, exportAssetCSV } from '../export'
 import type { Finding, TrafficExchange } from '../types'
 
 describe('downloadFile', () => {
@@ -83,7 +83,7 @@ describe('exportCSV', () => {
     const csv = spy.mock.calls[0][0] as string
     const lines = csv.split('\n')
     expect(lines[0]).toBe('ID,Severity,Vuln Class,Endpoint,Summary,Status,Dismissed,Node ID,Merged Into')
-    expect(lines[1]).toContain('sqli,"","SQL injection in login"')
+    expect(lines[1]).toBe('1,high,sqli,,SQL injection in login,confirmed,false,10,0')
   })
 
   it('writes the endpoint of a finding that has one', () => {
@@ -97,7 +97,26 @@ describe('exportCSV', () => {
     exportCSV(findings, 'findings.csv')
 
     const csv = spy.mock.calls[0][0] as string
-    expect(csv.split('\n')[1]).toContain('sqli,"POST /graphql (operation user, parameter id)","SQL injection in login"')
+    expect(csv.split('\n')[1]).toContain('sqli,"POST /graphql (operation user, parameter id)",SQL injection in login')
+  })
+
+  it('neutralizes cells a spreadsheet would read as formulas', () => {
+    const findings = [makeFinding({
+      vulnclass: '@SUM(1)',
+      summary: '=1+1',
+      status: '-x',
+      location: { method: '=HYPERLINK("http://evil.test","x")&"', path: '/a' },
+    })]
+    const spy = vi.fn()
+    vi.stubGlobal('Blob', class {
+      parts: string[]
+      constructor(parts: string[]) { this.parts = parts; spy(parts[0]) }
+    })
+
+    exportCSV(findings, 'findings.csv')
+
+    const csv = spy.mock.calls[0][0] as string
+    expect(csv.split('\n')[1]).toBe(`1,high,'@SUM(1),"'=HYPERLINK(""http://evil.test"",""x"")&"" /a",'=1+1,'-x,false,10,0`)
   })
 
   it('escapes double quotes in summary', () => {
@@ -112,6 +131,19 @@ describe('exportCSV', () => {
 
     const csv = spy.mock.calls[0][0] as string
     expect(csv).toContain('"Contains ""quotes"""')
+  })
+})
+
+describe('csvCell', () => {
+  it('quotes formula prefixes and fields that need quoting', () => {
+    expect(csvCell('plain')).toBe('plain')
+    expect(csvCell(42)).toBe('42')
+    expect(csvCell(undefined)).toBe('')
+    for (const p of ['=', '+', '-', '@']) expect(csvCell(`${p}x`)).toBe(`'${p}x`)
+    expect(csvCell('\tx')).toBe("'\tx")
+    expect(csvCell('\rx')).toBe(`"'\rx"`)
+    expect(csvCell('a,b')).toBe('"a,b"')
+    expect(csvCell('say "hi"')).toBe('"say ""hi"""')
   })
 })
 
