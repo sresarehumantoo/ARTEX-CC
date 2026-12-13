@@ -462,7 +462,7 @@ func TestGetEvidenceInvalidJSON(t *testing.T) {
 func TestCaptureCommandOutputWithoutFinding(t *testing.T) {
 	t.Parallel()
 	es := newEvidenceStore(t)
-	ms := &captureMockStore{factVerifyStore: &factVerifyStore{explorationMockStore: newExplorationMockStore()}, captures: map[int64][]CommandCapture{}}
+	ms := newCaptureMockStore(nil)
 	reg := NewRegistry()
 	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
 	tool, _ := reg.Lookup("capture_command_output")
@@ -474,10 +474,10 @@ func TestCaptureCommandOutputWithoutFinding(t *testing.T) {
 	if r.IsError {
 		t.Fatalf("capture without finding_id: %s", r.Content)
 	}
-	if len(ms.captures[1]) != 1 {
-		t.Fatalf("captures = %+v, want one for task 1", ms.captures)
+	if len(ms.captures()) != 1 {
+		t.Fatalf("captures = %+v, want one", ms.captures())
 	}
-	c := ms.captures[1][0]
+	c := ms.captures()[0]
 	if c.Command != "echo hello" || c.Description != "greet" {
 		t.Errorf("capture = %+v", c)
 	}

@@ -120,6 +120,13 @@ func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 				return errResult("invalid base64: " + err.Error()), nil
 			}
 
+			// A capture could read the file back, so its text and name count
+			// as written by the agent when bind_fact_evidence checks a fact.
+			text := string(data[:min(len(data), maxEvidenceInput)])
+			if err := store.RecordEvidenceInput(ctx, taskID, inputForms(a.Filename, text)); err != nil {
+				return errResult("record evidence input: " + err.Error()), nil
+			}
+
 			ev, err := es.Save(ctx, taskID, findingID, a.Kind, a.Filename, bytes.NewReader(data))
 			if err != nil {
 				return errResult("save evidence: " + err.Error()), nil
@@ -362,6 +369,9 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			if strings.TrimSpace(a.Command) == "" {
 				return errResult("command is required"), nil
 			}
+			if strings.ContainsRune(a.Command, 0) || strings.ContainsRune(a.Description, 0) {
+				return errResult("command and description must not contain a NUL character"), nil
+			}
 
 			if findingID > 0 {
 				exists, err := store.FindingExists(ctx, findingID)
@@ -391,6 +401,14 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				if reason != "" {
 					return errResult(reason), nil
 				}
+			}
+
+			// Recorded before it runs, so even a command whose output is never
+			// saved counts as text the agent wrote when bind_fact_evidence
+			// checks a fact against another capture.
+			captureID, err := store.StartCommandCapture(ctx, taskID, a.Command, a.Description, inputForms(a.Command, a.Description))
+			if err != nil {
+				return errResult("record the command: " + err.Error()), nil
 			}
 
 			stopCtx, done, ok := runningExecs.start()
@@ -461,13 +479,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			if err != nil {
 				return errResult("save evidence: " + err.Error()), nil
 			}
-			captureErr := store.RecordCommandCapture(ctx, taskID, CommandCapture{
-				EvidenceID:   ev.ID,
-				Command:      a.Command,
-				Description:  a.Description,
-				SHA256:       ev.SHA256,
-				OutputOffset: int64(len(header)),
-			})
+			captureErr := store.FinishCommandCapture(ctx, captureID, ev.ID, ev.SHA256, int64(len(header)))
 
 			preview := output[:min(len(output), 500)]
 

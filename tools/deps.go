@@ -90,12 +90,18 @@ type Store interface {
 	BoundSnapshotIDs(ctx context.Context) ([]string, error)
 	FindingTrafficCount(ctx context.Context, findingID int64) (int, error)
 
-	// Command captures: what capture_command_output ran and saved, so a fact
-	// can be verified against the output. CommandCapture returns nil when
-	// taskID has no capture of evidenceID, and with it the command and
-	// description of every capture of taskID up to and including that one.
-	RecordCommandCapture(ctx context.Context, taskID int64, c CommandCapture) error
-	CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*CommandCapture, []string, error)
+	// Command inputs and captures, so a fact can be verified against what
+	// capture_command_output saved. StartCommandCapture records a command
+	// before it runs and FinishCommandCapture the evidence it saved.
+	// CommandCapture returns nil when taskID has no finished capture of
+	// evidenceID. EachCaptureInput calls fn with the forms of every command
+	// started and every save_evidence content recorded up to until, in any
+	// engagement, deleted ones included.
+	StartCommandCapture(ctx context.Context, taskID int64, command, description, forms string) (int64, error)
+	FinishCommandCapture(ctx context.Context, id int64, evidenceID, sha256 string, outputOffset int64) error
+	RecordEvidenceInput(ctx context.Context, taskID int64, forms string) error
+	CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*CommandCapture, error)
+	EachCaptureInput(ctx context.Context, until time.Time, fn func(forms string)) error
 
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
@@ -590,15 +596,17 @@ type TrafficBinding struct {
 	Position   int    `json:"position"`
 }
 
-// CommandCapture is a capture_command_output run as the server recorded it:
-// the evidence file's SHA-256 and the byte offset where the command's own
-// output starts, after the header the server writes.
+// CommandCapture is a finished capture_command_output run as the server
+// recorded it: the evidence file's SHA-256 and the byte offset where the
+// command's own output starts, after the header the server writes.
 type CommandCapture struct {
-	EvidenceID   string `json:"evidence_id"`
-	Command      string `json:"command"`
-	Description  string `json:"description"`
-	SHA256       string `json:"sha256"`
-	OutputOffset int64  `json:"output_offset"`
+	ID           int64     `json:"id"`
+	EvidenceID   string    `json:"evidence_id"`
+	Command      string    `json:"command"`
+	Description  string    `json:"description"`
+	SHA256       string    `json:"sha256"`
+	OutputOffset int64     `json:"output_offset"`
+	FinishedAt   time.Time `json:"finished_at"`
 }
 
 // ActivityEntry holds the parameters for logging an exploration activity event.

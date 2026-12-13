@@ -4,46 +4,75 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
-func (s *Store) RecordCommandCapture(ctx context.Context, taskID int64, c tools.CommandCapture) error {
-	_, err := s.ExecContext(ctx, `
-		INSERT INTO command_captures (task_id, evidence_id, command, description, sha256, output_offset)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		taskID, c.EvidenceID, c.Command, c.Description, c.SHA256, c.OutputOffset)
+func (s *Store) StartCommandCapture(ctx context.Context, taskID int64, command, description, forms string) (int64, error) {
+	var id int64
+	err := s.QueryRowContext(ctx, `
+		INSERT INTO command_captures (task_id, command, description, forms)
+		VALUES ($1, $2, $3, $4) RETURNING id`,
+		taskID, command, description, forms).Scan(&id)
+	return id, err
+}
+
+func (s *Store) FinishCommandCapture(ctx context.Context, id int64, evidenceID, sha256 string, outputOffset int64) error {
+	res, err := s.ExecContext(ctx, `
+		UPDATE command_captures
+		SET evidence_id = $2, sha256 = $3, output_offset = $4, finished_at = clock_timestamp()
+		WHERE id = $1 AND finished_at IS NULL`,
+		id, evidenceID, sha256, outputOffset)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("command capture %d not found or already finished", id)
+	}
+	return nil
+}
+
+func (s *Store) RecordEvidenceInput(ctx context.Context, taskID int64, forms string) error {
+	_, err := s.ExecContext(ctx, `INSERT INTO evidence_inputs (task_id, forms) VALUES ($1, $2)`, taskID, forms)
 	return err
 }
 
-func (s *Store) CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*tools.CommandCapture, []string, error) {
-	var id int64
+func (s *Store) CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*tools.CommandCapture, error) {
 	c := tools.CommandCapture{EvidenceID: evidenceID}
 	err := s.QueryRowContext(ctx, `
-		SELECT id, command, description, sha256, output_offset FROM command_captures
-		WHERE task_id = $1 AND evidence_id = $2`, taskID, evidenceID).
-		Scan(&id, &c.Command, &c.Description, &c.SHA256, &c.OutputOffset)
+		SELECT id, command, description, sha256, output_offset, finished_at FROM command_captures
+		WHERE task_id = $1 AND evidence_id = $2 AND finished_at IS NOT NULL`, taskID, evidenceID).
+		Scan(&c.ID, &c.Command, &c.Description, &c.SHA256, &c.OutputOffset, &c.FinishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	return &c, nil
+}
+
+func (s *Store) EachCaptureInput(ctx context.Context, until time.Time, fn func(forms string)) error {
 	rows, err := s.QueryContext(ctx, `
-		SELECT command, description FROM command_captures
-		WHERE task_id = $1 AND id <= $2
-		ORDER BY id DESC`, taskID, id)
+		SELECT forms FROM command_captures WHERE started_at <= $1
+		UNION ALL
+		SELECT forms FROM evidence_inputs WHERE created_at <= $1`, until)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	defer rows.Close()
-	var inputs []string
 	for rows.Next() {
-		var command, description string
-		if err := rows.Scan(&command, &description); err != nil {
-			return nil, nil, err
+		var forms string
+		if err := rows.Scan(&forms); err != nil {
+			return err
 		}
-		inputs = append(inputs, command, description)
+		fn(forms)
 	}
-	return &c, inputs, rows.Err()
+	return rows.Err()
 }
