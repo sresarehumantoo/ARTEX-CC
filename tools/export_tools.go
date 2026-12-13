@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
 
 func RegisterExportTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -149,7 +151,7 @@ func exportAssetsCSV(assets []map[string]any) (string, error) {
 			csvMapStr(a, "status_code"),
 			csvMapStr(a, "page_title"),
 		}
-		if err := w.Write(row); err != nil {
+		if err := writeCSVRow(w, row); err != nil {
 			return "", err
 		}
 	}
@@ -194,7 +196,7 @@ func exportFindingsCSV(findings []map[string]any) (string, error) {
 				Parameter: csvMapStr(f, "parameter"), Operation: csvMapStr(f, "operation"),
 			}.String(),
 		}
-		if err := w.Write(row); err != nil {
+		if err := writeCSVRow(w, row); err != nil {
 			return "", err
 		}
 	}
@@ -225,12 +227,19 @@ func exportNodesCSV(nodes []map[string]any) (string, error) {
 			text,
 			csvMapStr(n, "created_at"),
 		}
-		if err := w.Write(row); err != nil {
+		if err := writeCSVRow(w, row); err != nil {
 			return "", err
 		}
 	}
 	w.Flush()
 	return buf.String(), w.Error()
+}
+
+func writeCSVRow(w *csv.Writer, row []string) error {
+	for i, c := range row {
+		row[i] = report.CSVCell(c)
+	}
+	return w.Write(row)
 }
 
 func csvMapStr(m map[string]any, key string) string {

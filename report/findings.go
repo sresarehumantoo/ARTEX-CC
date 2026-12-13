@@ -129,21 +129,23 @@ func FindingsCSV(fs []*ExportFinding) []byte {
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
-			csvCell(exportFindingTitle(f)),
-			csvCell(f.VulnClass),
-			csvCell(nz(f.Severity, "info")),
-			csvCell(nz(f.Status, "pending")),
-			csvCell(nz(f.ReportState, "none")),
-			csvCell(f.TaskDescription),
-			csvCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
-			csvCell(strings.TrimSpace(f.Summary)),
+			CSVCell(exportFindingTitle(f)),
+			CSVCell(f.VulnClass),
+			CSVCell(nz(f.Severity, "info")),
+			CSVCell(nz(f.Status, "pending")),
+			CSVCell(nz(f.ReportState, "none")),
+			CSVCell(f.TaskDescription),
+			CSVCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
+			CSVCell(strings.TrimSpace(f.Summary)),
 		})
 	}
 	w.Flush()
 	return buf.Bytes()
 }
 
-func csvCell(s string) string {
+// CSVCell keeps a spreadsheet from reading s as a formula by quoting a
+// leading =, +, -, @, tab or carriage return.
+func CSVCell(s string) string {
 	if s == "" {
 		return s
 	}
