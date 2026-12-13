@@ -23,6 +23,16 @@ export function hintStatus(h: Hint): string {
   return h.state
 }
 
+// inlineCode matches inlineCode in report/findings.go: target-supplied text
+// cannot close the code span or break out of its line.
+export function inlineCode(s: string): string {
+  let text = s.trim().split(/\s+/).join(' ')
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map(r => r.length))
+  const fence = '`'.repeat(longest + 1)
+  if (text.startsWith('`') || text.endsWith('`')) text = ` ${text} `
+  return fence + text + fence
+}
+
 const SEVERITY_ORDER: readonly string[] = ['critical', 'high', 'medium', 'low', 'info']
 
 export function severityRank(severity: string): number {
@@ -73,7 +83,7 @@ export function generateReport(findings: Finding[], engagementData?: EngagementD
   for (const f of sorted) {
     md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
     md += `${f.summary}\n\n`
-    if (f.location) md += `- **Endpoint:** \`${formatLocation(f.location)}\`\n`
+    if (f.location) md += `- **Endpoint:** ${inlineCode(formatLocation(f.location))}\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.dismissed) md += `- **Dismissed**\n`
@@ -169,7 +179,7 @@ export function generateFullReport(
   for (const f of active) {
     md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
     md += `${f.summary}\n\n`
-    if (f.location) md += `- **Endpoint:** \`${formatLocation(f.location)}\`\n`
+    if (f.location) md += `- **Endpoint:** ${inlineCode(formatLocation(f.location))}\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`

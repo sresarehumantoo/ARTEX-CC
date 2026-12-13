@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { compareSeverity, generateFullReport, generateReport, goalLabel, sortBySeverity } from '../report'
+import { compareSeverity, generateFullReport, generateReport, goalLabel, inlineCode, sortBySeverity } from '../report'
 import type { Activity, EngagementData, Finding } from '../types'
 
 describe('generateFullReport', () => {
@@ -98,6 +98,36 @@ describe('generateReport', () => {
     for (const md of [generateReport(findings), generateFullReport(engagement, findings, [], [])]) {
       expect(md.match(/- \*\*Endpoint:\*\* `GET \/api\/users\/\{id\} \(parameter id\)`\n/g)).toHaveLength(1)
       expect(md.match(/Endpoint/g)).toHaveLength(1)
+    }
+  })
+})
+
+describe('inlineCode', () => {
+  it('fences text so it cannot close the span or leave its line', () => {
+    expect(inlineCode('GET /search')).toBe('`GET /search`')
+    expect(inlineCode('GET /a`b')).toBe('``GET /a`b``')
+    expect(inlineCode('GET /a``b')).toBe('```GET /a``b```')
+    expect(inlineCode('`q')).toBe('`` `q ``')
+    expect(inlineCode('q`')).toBe('`` q` ``')
+    expect(inlineCode(' GET\n\n## x\t /y ')).toBe('`GET ## x /y`')
+  })
+
+  it('keeps a hostile endpoint inside one code span in both reports', () => {
+    const findings: Finding[] = [
+      {
+        id: 1, node_id: 11, vulnclass: 'xss', severity: 'high', summary: 'XSS', state: 'confirmed', status: 'pending', merged_into: 0, dismissed: false, dismiss_reason: '',
+        location: { method: 'GET', path: '/a`b', parameter: 'q` <img src=x onerror=alert(1)> [click](http://evil.test)\n\n## injected' },
+      },
+    ]
+    const engagement = {
+      goals: [], open_intents: [], running_intents: [], recent_done_intents: [], finding_list: [], recent_facts: [],
+      task_credentials: [], coverage: {}, done_intents_total: 0, hints: [],
+    } as unknown as EngagementData
+    const want = '- **Endpoint:** ``GET /a`b (parameter q` <img src=x onerror=alert(1)> [click](http://evil.test) ## injected)``\n'
+    for (const md of [generateReport(findings), generateFullReport(engagement, findings, [], [])]) {
+      expect(md).toContain(want)
+      expect(md).not.toMatch(/^## injected/m)
+      expect(md.match(/<img/g)).toHaveLength(1)
     }
   })
 })
