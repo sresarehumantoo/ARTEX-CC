@@ -90,6 +90,13 @@ type Store interface {
 	BoundSnapshotIDs(ctx context.Context) ([]string, error)
 	FindingTrafficCount(ctx context.Context, findingID int64) (int, error)
 
+	// Command captures: what capture_command_output ran and saved, so a fact
+	// can be verified against the output. CommandCapture returns nil when
+	// taskID has no capture of evidenceID, and with it the command and
+	// description of every capture of taskID up to and including that one.
+	RecordCommandCapture(ctx context.Context, taskID int64, c CommandCapture) error
+	CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*CommandCapture, []string, error)
+
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
 	UpdateEngagement(ctx context.Context, taskID int64, goal, description *string) error
@@ -581,6 +588,17 @@ type TrafficBinding struct {
 	Role       string `json:"role"`
 	Note       string `json:"note"`
 	Position   int    `json:"position"`
+}
+
+// CommandCapture is a capture_command_output run as the server recorded it:
+// the evidence file's SHA-256 and the byte offset where the command's own
+// output starts, after the header the server writes.
+type CommandCapture struct {
+	EvidenceID   string `json:"evidence_id"`
+	Command      string `json:"command"`
+	Description  string `json:"description"`
+	SHA256       string `json:"sha256"`
+	OutputOffset int64  `json:"output_offset"`
 }
 
 // ActivityEntry holds the parameters for logging an exploration activity event.

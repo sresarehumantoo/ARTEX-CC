@@ -286,6 +286,14 @@ func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }
 
+func (m *mockStore) RecordCommandCapture(_ context.Context, _ int64, _ CommandCapture) error {
+	return nil
+}
+
+func (m *mockStore) CommandCapture(_ context.Context, _ int64, _ string) (*CommandCapture, []string, error) {
+	return nil, nil, nil
+}
+
 func (m *mockStore) FindingTrafficCount(_ context.Context, _ int64) (int, error) {
 	return 0, nil
 }
