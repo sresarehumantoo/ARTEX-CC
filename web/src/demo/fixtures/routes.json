@@ -22,6 +22,10 @@
    {
     "finding_id": 1,
     "id": 11,
+    "location": {
+     "method": "GET",
+     "path": "/.git/config"
+    },
     "name": "Exposed .git directory on customer portal",
     "severity": "medium",
     "state": "confirmed",
@@ -31,6 +35,11 @@
    {
     "finding_id": 2,
     "id": 15,
+    "location": {
+     "method": "GET",
+     "path": "/api/v2/users/{id}",
+     "parameter": "id"
+    },
     "name": "IDOR on /api/v2/users/{id} exposes all customer records",
     "severity": "high",
     "state": "confirmed",
@@ -40,6 +49,11 @@
    {
     "finding_id": 3,
     "id": 19,
+    "location": {
+     "method": "POST",
+     "path": "/api/v2/auth/login",
+     "parameter": "password"
+    },
     "name": "Weak password on svc-backup service account",
     "severity": "critical",
     "state": "confirmed",
@@ -49,6 +63,11 @@
    {
     "finding_id": 4,
     "id": 22,
+    "location": {
+     "method": "POST",
+     "path": "/api/v2/search",
+     "parameter": "q"
+    },
     "name": "SQL injection in /api/v2/search",
     "severity": "critical",
     "state": "confirmed",
@@ -58,6 +77,10 @@
    {
     "finding_id": 5,
     "id": 25,
+    "location": {
+     "method": "GET",
+     "path": "/api/v2/internal/health"
+    },
     "name": "Internal health endpoint discloses database DSN",
     "severity": "low",
     "state": "confirmed",
@@ -569,6 +592,10 @@
     "state": "confirmed",
     "payload": {
      "finding_id": 1,
+     "location": {
+      "method": "GET",
+      "path": "/.git/config"
+     },
      "name": "Exposed .git directory on customer portal",
      "severity": "medium",
      "summary": "The portal serves /.git/config, exposing repository metadata and the internal GitLab remote. Full source may be recoverable.",
@@ -619,6 +646,11 @@
     "state": "confirmed",
     "payload": {
      "finding_id": 2,
+     "location": {
+      "method": "GET",
+      "path": "/api/v2/users/{id}",
+      "parameter": "id"
+     },
      "name": "IDOR on /api/v2/users/{id} exposes all customer records",
      "severity": "high",
      "summary": "The users endpoint returns full profile data for any numeric id with no authentication or ownership check. Enumerating ids 1-3 returned every account including the administrator.",
@@ -671,6 +703,11 @@
     "state": "confirmed",
     "payload": {
      "finding_id": 3,
+     "location": {
+      "method": "POST",
+      "path": "/api/v2/auth/login",
+      "parameter": "password"
+     },
      "name": "Weak password on svc-backup service account",
      "severity": "critical",
      "summary": "The svc-backup service account uses the seasonal password Spring2026! and has no MFA. Login returns a valid JWT with service role, granting API access.",
@@ -709,6 +746,11 @@
     "state": "confirmed",
     "payload": {
      "finding_id": 4,
+     "location": {
+      "method": "POST",
+      "path": "/api/v2/search",
+      "parameter": "q"
+     },
      "name": "SQL injection in /api/v2/search",
      "severity": "critical",
      "summary": "The q parameter is concatenated into a PostgreSQL query. A single quote produces a database syntax error, and boolean payloads change result counts.",
@@ -749,6 +791,10 @@
     "state": "confirmed",
     "payload": {
      "finding_id": 5,
+     "location": {
+      "method": "GET",
+      "path": "/api/v2/internal/health"
+     },
      "name": "Internal health endpoint discloses database DSN",
      "severity": "low",
      "summary": "The unauthenticated health endpoint returns the internal PostgreSQL host, port, user and database name.",
@@ -829,6 +875,10 @@
    "node_id": 25,
    "vulnclass": "info_disclosure",
    "severity": "low",
+   "location": {
+    "method": "GET",
+    "path": "/api/v2/internal/health"
+   },
    "summary": "The unauthenticated health endpoint returns the internal PostgreSQL host, port, user and database name.",
    "status": "pending",
    "created_at": "2026-12-05T00:44:00.827Z"
@@ -838,6 +888,11 @@
    "node_id": 22,
    "vulnclass": "sqli",
    "severity": "critical",
+   "location": {
+    "method": "POST",
+    "path": "/api/v2/search",
+    "parameter": "q"
+   },
    "summary": "The q parameter is concatenated into a PostgreSQL query. A single quote produces a database syntax error, and boolean payloads change result counts.",
    "status": "pending",
    "created_at": "2026-12-05T00:34:48.608Z"
@@ -847,6 +902,11 @@
    "node_id": 19,
    "vulnclass": "weak_credentials",
    "severity": "critical",
+   "location": {
+    "method": "POST",
+    "path": "/api/v2/auth/login",
+    "parameter": "password"
+   },
    "summary": "The svc-backup service account uses the seasonal password Spring2026! and has no MFA. Login returns a valid JWT with service role, granting API access.",
    "status": "pending",
    "created_at": "2026-12-05T00:23:28.281Z"
@@ -856,6 +916,11 @@
    "node_id": 15,
    "vulnclass": "idor",
    "severity": "high",
+   "location": {
+    "method": "GET",
+    "path": "/api/v2/users/{id}",
+    "parameter": "id"
+   },
    "summary": "The users endpoint returns full profile data for any numeric id with no authentication or ownership check. Enumerating ids 1-3 returned every account including the administrator.",
    "status": "pending",
    "created_at": "2026-12-05T00:07:17.513Z"
@@ -865,6 +930,10 @@
    "node_id": 11,
    "vulnclass": "info_disclosure",
    "severity": "medium",
+   "location": {
+    "method": "GET",
+    "path": "/.git/config"
+   },
    "summary": "The portal serves /.git/config, exposing repository metadata and the internal GitLab remote. Full source may be recoverable.",
    "status": "pending",
    "created_at": "2026-12-04T23:51:56.869Z"
@@ -3747,6 +3816,10 @@
  "/api/findings/5": {
   "created_at": "2026-12-05T00:44:00.827Z",
   "id": 5,
+  "location": {
+   "method": "GET",
+   "path": "/api/v2/internal/health"
+  },
   "node_id": 25,
   "severity": "low",
   "status": "pending",
@@ -3766,6 +3839,11 @@
  "/api/findings/4": {
   "created_at": "2026-12-05T00:34:48.608Z",
   "id": 4,
+  "location": {
+   "method": "POST",
+   "path": "/api/v2/search",
+   "parameter": "q"
+  },
   "node_id": 22,
   "severity": "critical",
   "status": "pending",
@@ -3793,6 +3871,11 @@
  "/api/findings/3": {
   "created_at": "2026-12-05T00:23:28.281Z",
   "id": 3,
+  "location": {
+   "method": "POST",
+   "path": "/api/v2/auth/login",
+   "parameter": "password"
+  },
   "node_id": 19,
   "severity": "critical",
   "status": "pending",
@@ -3820,6 +3903,11 @@
  "/api/findings/2": {
   "created_at": "2026-12-05T00:07:17.513Z",
   "id": 2,
+  "location": {
+   "method": "GET",
+   "path": "/api/v2/users/{id}",
+   "parameter": "id"
+  },
   "node_id": 15,
   "severity": "high",
   "status": "pending",
@@ -3847,6 +3935,10 @@
  "/api/findings/1": {
   "created_at": "2026-12-04T23:51:56.869Z",
   "id": 1,
+  "location": {
+   "method": "GET",
+   "path": "/.git/config"
+  },
   "node_id": 11,
   "severity": "medium",
   "status": "pending",
@@ -4327,6 +4419,10 @@
    "node_id": 11,
    "vulnclass": "info_disclosure",
    "severity": "medium",
+   "location": {
+    "method": "GET",
+    "path": "/.git/config"
+   },
    "summary": "The portal serves /.git/config, exposing repository metadata and the internal GitLab remote. Full source may be recoverable.",
    "status": "pending",
    "created_at": "2026-12-04T23:51:56.869Z"
@@ -4353,6 +4449,11 @@
    "node_id": 22,
    "vulnclass": "sqli",
    "severity": "critical",
+   "location": {
+    "method": "POST",
+    "path": "/api/v2/search",
+    "parameter": "q"
+   },
    "summary": "The q parameter is concatenated into a PostgreSQL query. A single quote produces a database syntax error, and boolean payloads change result counts.",
    "status": "pending",
    "created_at": "2026-12-05T00:34:48.608Z"
@@ -4383,6 +4484,11 @@
    "node_id": 19,
    "vulnclass": "weak_credentials",
    "severity": "critical",
+   "location": {
+    "method": "POST",
+    "path": "/api/v2/auth/login",
+    "parameter": "password"
+   },
    "summary": "The svc-backup service account uses the seasonal password Spring2026! and has no MFA. Login returns a valid JWT with service role, granting API access.",
    "status": "pending",
    "created_at": "2026-12-05T00:23:28.281Z"
@@ -4409,6 +4515,11 @@
    "node_id": 15,
    "vulnclass": "idor",
    "severity": "high",
+   "location": {
+    "method": "GET",
+    "path": "/api/v2/users/{id}",
+    "parameter": "id"
+   },
    "summary": "The users endpoint returns full profile data for any numeric id with no authentication or ownership check. Enumerating ids 1-3 returned every account including the administrator.",
    "status": "pending",
    "created_at": "2026-12-05T00:07:17.513Z"
@@ -4470,6 +4581,10 @@
    "node_id": 25,
    "vulnclass": "info_disclosure",
    "severity": "low",
+   "location": {
+    "method": "GET",
+    "path": "/api/v2/internal/health"
+   },
    "summary": "The unauthenticated health endpoint returns the internal PostgreSQL host, port, user and database name.",
    "status": "pending",
    "created_at": "2026-12-05T00:44:00.827Z"
@@ -4496,6 +4611,10 @@
    "node_id": 11,
    "vulnclass": "info_disclosure",
    "severity": "medium",
+   "location": {
+    "method": "GET",
+    "path": "/.git/config"
+   },
    "summary": "The portal serves /.git/config, exposing repository metadata and the internal GitLab remote. Full source may be recoverable.",
    "status": "pending",
    "created_at": "2026-12-04T23:51:56.869Z"
@@ -4651,6 +4770,11 @@
    "node_id": 22,
    "vulnclass": "sqli",
    "severity": "critical",
+   "location": {
+    "method": "POST",
+    "path": "/api/v2/search",
+    "parameter": "q"
+   },
    "summary": "The q parameter is concatenated into a PostgreSQL query. A single quote produces a database syntax error, and boolean payloads change result counts.",
    "status": "pending",
    "created_at": "2026-12-05T00:34:48.608Z"
@@ -4660,6 +4784,11 @@
    "node_id": 19,
    "vulnclass": "weak_credentials",
    "severity": "critical",
+   "location": {
+    "method": "POST",
+    "path": "/api/v2/auth/login",
+    "parameter": "password"
+   },
    "summary": "The svc-backup service account uses the seasonal password Spring2026! and has no MFA. Login returns a valid JWT with service role, granting API access.",
    "status": "pending",
    "created_at": "2026-12-05T00:23:28.281Z"
@@ -4669,6 +4798,11 @@
    "node_id": 15,
    "vulnclass": "idor",
    "severity": "high",
+   "location": {
+    "method": "GET",
+    "path": "/api/v2/users/{id}",
+    "parameter": "id"
+   },
    "summary": "The users endpoint returns full profile data for any numeric id with no authentication or ownership check. Enumerating ids 1-3 returned every account including the administrator.",
    "status": "pending",
    "created_at": "2026-12-05T00:07:17.513Z"
