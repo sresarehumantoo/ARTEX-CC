@@ -11,12 +11,13 @@ export function downloadFile(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url)
 }
 
-// csvCell quotes a leading =, +, -, @, tab or carriage return as
-// report.CSVCell does, so a spreadsheet does not read the cell as a formula,
-// and wraps the cell in double quotes when it needs them.
+// csvCell quotes a leading character on OWASP's CSV injection list (=, +, -,
+// @, tab, carriage return, line feed, full-width ＝＋－＠) as report.CSVCell
+// does, so a spreadsheet does not read the cell as a formula, and wraps the
+// cell in double quotes when it needs them.
 export function csvCell(v: unknown): string {
   const s = v == null ? '' : String(v)
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+  const safe = /^[=+\-@\t\r\n＝＋－＠]/.test(s) ? `'${s}` : s
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 

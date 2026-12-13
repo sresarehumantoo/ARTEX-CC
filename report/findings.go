@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func sortExportFindings(fs []*ExportFinding) {
@@ -144,13 +145,12 @@ func FindingsCSV(fs []*ExportFinding) []byte {
 }
 
 // CSVCell keeps a spreadsheet from reading s as a formula by quoting a
-// leading =, +, -, @, tab or carriage return.
+// leading character on OWASP's CSV injection list: =, +, -, @, tab, carriage
+// return, line feed or the full-width ＝, ＋, －, ＠.
 func CSVCell(s string) string {
-	if s == "" {
-		return s
-	}
-	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+	r, _ := utf8.DecodeRuneInString(s)
+	switch r {
+	case '=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠':
 		return "'" + s
 	}
 	return s

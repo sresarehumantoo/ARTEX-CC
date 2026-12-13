@@ -178,7 +178,14 @@ func TestCSVInjectionSanitization(t *testing.T) {
 		{"@cmd()", "'@cmd()"},
 		{"\tcmd()", "'\tcmd()"},
 		{"\rcmd()", "'\rcmd()"},
+		{"\ncmd()", "'\ncmd()"},
+		{"＝cmd()", "'＝cmd()"},
+		{"＋cmd()", "'＋cmd()"},
+		{"－cmd()", "'－cmd()"},
+		{"＠cmd()", "'＠cmd()"},
 		{"normal", "normal"},
+		{"x=1", "x=1"},
+		{"é=1", "é=1"},
 		{"", ""},
 	}
 	for _, tc := range tests {
