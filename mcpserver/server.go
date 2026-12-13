@@ -614,8 +614,8 @@ never invented.
   issue is yours to check.
 - Proof that is not HTTP, such as a shell or a query result: run it with
   capture_command_output on the finding, which saves the real output, or
-  save_evidence for a screenshot or file. For a fact, capture without
-  finding_id and verify it with bind_fact_evidence.
+  save_evidence for a screenshot or file. For a fact, capture with no
+  finding and verify it with bind_fact_evidence.
 - Never fabricate: no invented traffic ids, quotes, versions, CVE ids,
   impact or command output. If you could not reproduce something, record a
   fact with confidence inferred and say so instead of reporting it.
