@@ -35,3 +35,22 @@ func TestGuideNamesShippedWordlists(t *testing.T) {
 		}
 	}
 }
+
+func TestGuideScanAndEvidenceNameRealTools(t *testing.T) {
+	known := map[string]bool{"tool_output": true, "third_party_intel": true}
+	for _, e := range Catalog() {
+		known[e.Name] = true
+	}
+	for _, heading := range []string{"Scanning with nuclei", "Finding evidence"} {
+		_, section, ok := strings.Cut(orchestrationGuide, "\n## "+heading+"\n")
+		if !ok {
+			t.Fatalf("orchestration guide has no %s section", heading)
+		}
+		section, _, _ = strings.Cut(section, "\n## ")
+		for _, name := range regexp.MustCompile(`\b[a-z]+(?:_[a-z]+)+\b`).FindAllString(section, -1) {
+			if !known[name] {
+				t.Errorf("%s section names %s, which is not a tool", heading, name)
+			}
+		}
+	}
+}
