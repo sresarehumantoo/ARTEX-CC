@@ -82,17 +82,11 @@ func normalizeFindingPath(p string) string {
 		}
 	}
 	p = "/" + strings.TrimLeft(p, "/")
-	orig := strings.Split(p, "/")
 	segs := strings.Split(traffic.TemplatePath(p), "/")
 	for i, s := range segs {
-		switch {
-		case s == "{token}" && s != orig[i] && !strings.ContainsAny(orig[i], "0123456789"):
-			// A long word-only segment such as request-password-reset-link
-			// names a route, not an object.
-			segs[i] = orig[i]
-		case (strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")) ||
+		if (strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")) ||
 			(strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")) ||
-			(strings.HasPrefix(s, ":") && len(s) > 1):
+			(strings.HasPrefix(s, ":") && len(s) > 1) {
 			segs[i] = "{id}"
 		}
 	}
