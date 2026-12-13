@@ -14,10 +14,11 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
-// captureMockStore keeps command captures and evidence inputs like the
-// command_captures and evidence_inputs tables, with a logical clock in place
+// captureMockStore keeps command captures and agent inputs like the
+// command_captures and agent_inputs tables, with a logical clock in place
 // of the database's.
 type captureMockStore struct {
 	*factVerifyStore
@@ -30,7 +31,7 @@ type captureMockStore struct {
 type mockInput struct {
 	taskID  int64
 	at      time.Time
-	forms   string
+	windows []byte
 	capture *CommandCapture
 }
 
@@ -51,14 +52,14 @@ func (m *captureMockStore) IsInScope(_ context.Context, _ int64, _ string) (bool
 	return true, "", "", nil
 }
 
-func (m *captureMockStore) StartCommandCapture(_ context.Context, taskID int64, command, description, forms string) (int64, error) {
+func (m *captureMockStore) StartCommandCapture(_ context.Context, taskID int64, command, description string, windows []byte) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failStart {
 		return 0, errors.New("database unavailable")
 	}
 	id := int64(len(m.inputs) + 1)
-	m.inputs = append(m.inputs, &mockInput{taskID: taskID, at: m.tick(), forms: forms,
+	m.inputs = append(m.inputs, &mockInput{taskID: taskID, at: m.tick(), windows: windows,
 		capture: &CommandCapture{ID: id, Command: command, Description: description}})
 	return id, nil
 }
@@ -71,10 +72,10 @@ func (m *captureMockStore) FinishCommandCapture(_ context.Context, id int64, evi
 	return nil
 }
 
-func (m *captureMockStore) RecordEvidenceInput(_ context.Context, taskID int64, forms string) error {
+func (m *captureMockStore) RecordAgentInput(_ context.Context, taskID int64, windows []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.inputs = append(m.inputs, &mockInput{taskID: taskID, at: m.tick(), forms: forms})
+	m.inputs = append(m.inputs, &mockInput{taskID: taskID, at: m.tick(), windows: windows})
 	return nil
 }
 
@@ -90,12 +91,12 @@ func (m *captureMockStore) CommandCapture(_ context.Context, taskID int64, evide
 	return nil, nil
 }
 
-func (m *captureMockStore) EachCaptureInput(_ context.Context, until time.Time, fn func(string)) error {
+func (m *captureMockStore) EachCaptureInput(_ context.Context, until time.Time, fn func([]byte)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, in := range m.inputs {
 		if !in.at.After(until) {
-			fn(in.forms)
+			fn(in.windows)
 		}
 	}
 	return nil
@@ -404,6 +405,97 @@ func TestBindFactEvidenceCountsSavedEvidence(t *testing.T) {
 	}
 }
 
+func TestBindFactEvidenceCountsPaddedSavedEvidence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ms := newCaptureMockStore(map[string]any{"evidence": "golden ticket forged for krbtgt"})
+	reg := evidenceTools(evidence.NewStore(dir), ms, 1)
+	content := strings.Repeat(" ", 1<<20) + "golden ticket forged for krbtgt\n"
+	r := runRegTool(t, reg, "save_evidence", map[string]any{
+		"finding_id": 1, "kind": "other", "filename": "p.txt",
+		"content_base64": base64.StdEncoding.EncodeToString([]byte(content)),
+	})
+	if r.IsError {
+		t.Fatal(r.Content)
+	}
+	evidenceID := captureCommand(t, reg, "tail -c 40 "+filepath.Join(dir, "evidence", "1")+"/*_p.txt", "")
+	if r := bindFact(t, reg, evidenceID); !r.IsError || !strings.Contains(r.Content, "repeat text") {
+		t.Errorf("IsError = %v, content %q", r.IsError, r.Content)
+	}
+}
+
+func TestBindFactEvidenceRefusesLongEchoedStretch(t *testing.T) {
+	t.Parallel()
+	claim := "domain admin credentials obtained for corp"
+	r, _ := bindFactEvidenceRun(t, t.TempDir(),
+		map[string]any{"evidence": claim + " 121932631112635269 121932631112635269 121932631112635269"},
+		"echo -n '"+claim+" '; x=$("+product+`); echo "$x $x $x"`)
+	if !r.IsError || !strings.Contains(r.Content, "in a row") {
+		t.Errorf("IsError = %v, content %q", r.IsError, r.Content)
+	}
+}
+
+func TestTrafficReplayRecordsOverrides(t *testing.T) {
+	t.Parallel()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+		VALUES('ex-1',1,'127.0.0.1','GET','/','http://127.0.0.1:1/',200,'text/plain',0,0,'')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head) VALUES('ex-1','GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n','HTTP/1.1 200 OK\r\n\r\n')`); err != nil {
+		t.Fatal(err)
+	}
+	ms := newCaptureMockStore(nil)
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, ms, 1, 1, nil)
+	in, _ := json.Marshal(map[string]any{
+		"id":             "ex-1",
+		"modify_url":     "http://127.0.0.1:1/?q=golden%20ticket%20forged",
+		"modify_headers": map[string]string{"X-Note": "domain admin credentials obtained"},
+		"modify_body":    "kerberoasted svc_sql hash cracked",
+	})
+	// The proxy is not serving, so the replay itself fails once ctx ends;
+	// its overrides are recorded before it is sent.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	replay, _ := reg.Lookup("traffic_replay")
+	if _, err := replay.Run(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, claim := range []string{"golden ticket forged", "X-Note: domain admin credentials obtained", "kerberoasted svc_sql hash cracked"} {
+		cover := newEchoCover(claim)
+		if err := ms.EachCaptureInput(context.Background(), time.Unix(0, 1<<62), cover.scan); err != nil {
+			t.Fatal(err)
+		}
+		if cover.echoed() == "" {
+			t.Errorf("replay override %q does not count as an input", claim)
+		}
+	}
+}
+
+func TestInputWindows(t *testing.T) {
+	t.Parallel()
+	count := func(s string) int {
+		n := 0
+		eachWindow(s, func(uint64) { n++ })
+		return n
+	}
+	for s, want := range map[string]int{"": 0, "abcdefg": 0, "abcdefgh": 1, "abcdefghij": 3, "ünïcodeéchoed": 6} {
+		if got := count(s); got != want {
+			t.Errorf("windows of %q = %d, want %d", s, got, want)
+		}
+	}
+	windows, err := inputWindows("aaaaaaaaaaaaaaaa", "AAAA aaaa\\aaaa")
+	if err != nil || len(windows) != 8 || !holdsWindow(windows, windowHash("aaaaaaaa")) || holdsWindow(windows, windowHash("aaaaaaab")) {
+		t.Errorf("inputWindows of repeated text = %x, %v; want one hash", windows, err)
+	}
+}
+
 func TestEchoCover(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -423,13 +515,22 @@ func TestEchoCover(t *testing.T) {
 		{"printf directives", "golden ticket forged for krbtgt", []string{`printf 'golden%s ticket%s forged%s for%s krb%stgt\n'`}, true},
 		{"unicode", "Ünïcode ÉCHOED text here", []string{`echo 'ünïcode échoed text here'`}, true},
 		{"too short to have 12 of its own", "short", nil, true},
-		// An echoed claim under half of a quote of real output passes; the
-		// documented limit of the coverage rule.
+		{"long domain name under the stretch limit", "Nmap scan report for dc01.eu-west.corp.example.local (10.0.0.5) Host is up (0.00042s latency)",
+			[]string{"nmap -sn dc01.eu-west.corp.example.local"}, false},
+		{"echoed sentence padded with real output", "domain admin credentials obtained for corp 121932631112635269 121932631112635269 121932631112635269",
+			[]string{"echo -n 'domain admin credentials obtained for corp '; x=$(expr 123456789 \\* 987654321); echo \"$x $x $x\""}, true},
+		{"words split by binary bytes do not join", "golden ticket forged for krbtgt", []string{"golden\x00tick\x01et for\xffged for krb\x02tgt"}, false},
+		// An echoed claim under half of a quote of real output, and shorter
+		// than maxEchoedStretch, passes: the documented limit of the rule.
 		{"echoed tail under half", "121932631112635269 pwned the dc", []string{"expr 123456789 \\* 987654321; echo pwned the dc"}, false},
 	} {
 		cover := newEchoCover(c.evidence)
 		for _, in := range c.inputs {
-			cover.scan(inputForms(in))
+			windows, err := inputWindows(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cover.scan(windows)
 		}
 		if why := cover.echoed(); (why != "") != c.refused {
 			t.Errorf("%s: echoed = %q, want refused %v", c.name, why, c.refused)

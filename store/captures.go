@@ -10,12 +10,12 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
-func (s *Store) StartCommandCapture(ctx context.Context, taskID int64, command, description, forms string) (int64, error) {
+func (s *Store) StartCommandCapture(ctx context.Context, taskID int64, command, description string, windows []byte) (int64, error) {
 	var id int64
 	err := s.QueryRowContext(ctx, `
-		INSERT INTO command_captures (task_id, command, description, forms)
+		INSERT INTO command_captures (task_id, command, description, windows)
 		VALUES ($1, $2, $3, $4) RETURNING id`,
-		taskID, command, description, forms).Scan(&id)
+		taskID, command, description, windows).Scan(&id)
 	return id, err
 }
 
@@ -38,8 +38,8 @@ func (s *Store) FinishCommandCapture(ctx context.Context, id int64, evidenceID, 
 	return nil
 }
 
-func (s *Store) RecordEvidenceInput(ctx context.Context, taskID int64, forms string) error {
-	_, err := s.ExecContext(ctx, `INSERT INTO evidence_inputs (task_id, forms) VALUES ($1, $2)`, taskID, forms)
+func (s *Store) RecordAgentInput(ctx context.Context, taskID int64, windows []byte) error {
+	_, err := s.ExecContext(ctx, `INSERT INTO agent_inputs (task_id, windows) VALUES ($1, $2)`, taskID, windows)
 	return err
 }
 
@@ -58,21 +58,21 @@ func (s *Store) CommandCapture(ctx context.Context, taskID int64, evidenceID str
 	return &c, nil
 }
 
-func (s *Store) EachCaptureInput(ctx context.Context, until time.Time, fn func(forms string)) error {
+func (s *Store) EachCaptureInput(ctx context.Context, until time.Time, fn func(windows []byte)) error {
 	rows, err := s.QueryContext(ctx, `
-		SELECT forms FROM command_captures WHERE started_at <= $1
+		SELECT windows FROM command_captures WHERE started_at <= $1
 		UNION ALL
-		SELECT forms FROM evidence_inputs WHERE created_at <= $1`, until)
+		SELECT windows FROM agent_inputs WHERE created_at <= $1`, until)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var forms string
-		if err := rows.Scan(&forms); err != nil {
+		var windows []byte
+		if err := rows.Scan(&windows); err != nil {
 			return err
 		}
-		fn(forms)
+		fn(windows)
 	}
 	return rows.Err()
 }

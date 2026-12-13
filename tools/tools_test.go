@@ -286,7 +286,7 @@ func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }
 
-func (m *mockStore) StartCommandCapture(_ context.Context, _ int64, _, _, _ string) (int64, error) {
+func (m *mockStore) StartCommandCapture(_ context.Context, _ int64, _, _ string, _ []byte) (int64, error) {
 	return 1, nil
 }
 
@@ -294,7 +294,7 @@ func (m *mockStore) FinishCommandCapture(_ context.Context, _ int64, _, _ string
 	return nil
 }
 
-func (m *mockStore) RecordEvidenceInput(_ context.Context, _ int64, _ string) error {
+func (m *mockStore) RecordAgentInput(_ context.Context, _ int64, _ []byte) error {
 	return nil
 }
 
@@ -302,7 +302,7 @@ func (m *mockStore) CommandCapture(_ context.Context, _ int64, _ string) (*Comma
 	return nil, nil
 }
 
-func (m *mockStore) EachCaptureInput(_ context.Context, _ time.Time, _ func(string)) error {
+func (m *mockStore) EachCaptureInput(_ context.Context, _ time.Time, _ func([]byte)) error {
 	return nil
 }
 

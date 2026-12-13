@@ -3,13 +3,17 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 )
@@ -22,12 +26,19 @@ const minEvidenceAlnum = 12
 // echoRun is the length, in letters and digits, of the shortest stretch of a
 // fact's evidence that counts as repeating an input when an input holds it.
 // Text written into a command (echo, printf, a heredoc, a file one command
-// writes and a later one reads, a saved evidence file read back) comes back in
-// its output without anything having been observed.
+// writes and a later one reads, a saved evidence file read back, a replayed
+// request a target reflects) comes back in its output without anything
+// having been observed.
 const echoRun = 8
 
-// maxEvidenceInput is how much of a save_evidence file counts as an input.
-const maxEvidenceInput = 1 << 20
+// maxEchoedStretch is the longest contiguous run of repeated letters and
+// digits a fact's evidence may hold. Hosts, users and domain names a command
+// names and its output repeats are shorter; an echoed claim is a sentence.
+const maxEchoedStretch = 32
+
+// maxInputWindows bounds the distinct stretches one input may record, so a
+// huge text file cannot exhaust memory or the database.
+const maxInputWindows = 1 << 25
 
 // squash keeps only the letters and digits of s, lowercased, so quoting,
 // escaping and spacing in an input cannot hide its text.
@@ -73,79 +84,158 @@ func percentDecode(s string) string {
 		}
 		b.WriteByte(s[i])
 	}
-	return strings.ToValidUTF8(b.String(), " ")
+	return b.String()
 }
 
-// inputForms is the text bind_fact_evidence compares a fact's evidence with:
-// each text squashed as written, without escapes and percent-decoded, the
-// forms separated by spaces so no stretch runs from one into the next.
-func inputForms(texts ...string) string {
-	var forms []string
-	for _, t := range texts {
-		forms = append(forms, squash(t), squash(dropEscapes(t)), squash(percentDecode(t)))
+// windowHash is the FNV-1a hash of one stretch, stable across processes so
+// stored hashes stay comparable.
+func windowHash(s string) uint64 {
+	h := uint64(14695981039346656037)
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
 	}
-	return strings.Join(forms, " ")
+	return h
+}
+
+// eachWindow calls fn with the hash of every stretch of echoRun runes of s.
+func eachWindow(s string, fn func(uint64)) {
+	var offs [echoRun + 1]int
+	n := 0
+	for i := range s {
+		if n >= echoRun {
+			fn(windowHash(s[offs[(n-echoRun)%len(offs)]:i]))
+		}
+		offs[n%len(offs)] = i
+		n++
+	}
+	if n >= echoRun {
+		fn(windowHash(s[offs[(n-echoRun)%len(offs)]:]))
+	}
+}
+
+// eachSquashedRun calls fn with each run of s between bytes no text holds
+// (invalid UTF-8, control characters other than spacing), squashed. Binary
+// data then yields few stretches, while text broken across lines still
+// yields the stretches its words make together.
+func eachSquashedRun(s string, fn func(string)) {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+		switch {
+		case r == utf8.RuneError, unicode.IsControl(r) && !unicode.IsSpace(r):
+			if b.Len() > 0 {
+				fn(b.String())
+				b.Reset()
+			}
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	if b.Len() > 0 {
+		fn(b.String())
+	}
+}
+
+// inputWindows is what bind_fact_evidence keeps of text the agent wrote: the
+// distinct hashes of its stretches of echoRun letters and digits, as written,
+// without escapes and percent-decoded, sorted and big-endian. No stretch runs
+// from one text or form into the next.
+func inputWindows(texts ...string) ([]byte, error) {
+	var hashes []uint64
+	add := func(h uint64) {
+		hashes = append(hashes, h)
+		if len(hashes) == cap(hashes) && len(hashes) >= 1<<20 {
+			slices.Sort(hashes)
+			hashes = slices.Compact(hashes)
+			if len(hashes) > cap(hashes)/2 {
+				hashes = slices.Grow(hashes, cap(hashes))
+			}
+		}
+	}
+	for _, t := range texts {
+		for _, form := range []string{t, dropEscapes(t), percentDecode(t)} {
+			eachSquashedRun(form, func(run string) { eachWindow(run, add) })
+			if len(hashes) > maxInputWindows {
+				slices.Sort(hashes)
+				if hashes = slices.Compact(hashes); len(hashes) > maxInputWindows {
+					return nil, fmt.Errorf("it holds more than %d distinct stretches of text", maxInputWindows)
+				}
+			}
+		}
+	}
+	slices.Sort(hashes)
+	hashes = slices.Compact(hashes)
+	out := make([]byte, 8*len(hashes))
+	for i, h := range hashes {
+		binary.BigEndian.PutUint64(out[8*i:], h)
+	}
+	return out, nil
+}
+
+// holdsWindow reports whether windows, as inputWindows encodes them, holds h.
+func holdsWindow(windows []byte, h uint64) bool {
+	n := len(windows) / 8
+	i := sort.Search(n, func(i int) bool { return binary.BigEndian.Uint64(windows[8*i:]) >= h })
+	return i < n && binary.BigEndian.Uint64(windows[8*i:]) == h
 }
 
 // echoCover marks the letters and digits of a fact's evidence that lie in a
 // stretch of echoRun or more that an input also holds.
 type echoCover struct {
-	starts  map[string][]int
+	starts  map[uint64][]int
 	covered []bool
-	offs    []int
 }
 
 func newEchoCover(evidence string) *echoCover {
-	ev := []rune(squash(evidence))
-	c := &echoCover{starts: map[string][]int{}, covered: make([]bool, len(ev))}
-	for i := 0; i+echoRun <= len(ev); i++ {
-		w := string(ev[i : i+echoRun])
-		c.starts[w] = append(c.starts[w], i)
-	}
+	ev := squash(evidence)
+	c := &echoCover{starts: map[uint64][]int{}, covered: make([]bool, utf8.RuneCountInString(ev))}
+	i := 0
+	eachWindow(ev, func(h uint64) {
+		c.starts[h] = append(c.starts[h], i)
+		i++
+	})
 	return c
 }
 
-// scan marks what forms covers. A stretch found once is not looked for
-// again, so the work stays linear in the inputs.
-func (c *echoCover) scan(forms string) {
-	for field := range strings.FieldsSeq(forms) {
-		if len(c.starts) == 0 {
-			return
+// scan marks what an input's windows cover. A stretch found once is not
+// looked for again.
+func (c *echoCover) scan(windows []byte) {
+	for h, starts := range c.starts {
+		if !holdsWindow(windows, h) {
+			continue
 		}
-		c.offs = c.offs[:0]
-		for i := range field {
-			c.offs = append(c.offs, i)
-		}
-		c.offs = append(c.offs, len(field))
-		for i := 0; i+echoRun < len(c.offs); i++ {
-			w := field[c.offs[i]:c.offs[i+echoRun]]
-			starts, ok := c.starts[w]
-			if !ok {
-				continue
+		for _, s := range starts {
+			for j := s; j < s+echoRun; j++ {
+				c.covered[j] = true
 			}
-			for _, s := range starts {
-				for j := s; j < s+echoRun; j++ {
-					c.covered[j] = true
-				}
-			}
-			delete(c.starts, w)
 		}
+		delete(c.starts, h)
 	}
 }
 
 // echoed says why the evidence counts as repeating inputs, or returns "" when
 // it does not: fewer than minEvidenceAlnum of its letters and digits are its
-// own, or more than half of them repeat an input.
+// own, more than half of them repeat an input, or maxEchoedStretch of them in
+// a row do.
 func (c *echoCover) echoed() string {
-	covered := 0
+	covered, run, longest := 0, 0, 0
 	for _, v := range c.covered {
-		if v {
-			covered++
+		if !v {
+			run = 0
+			continue
 		}
+		covered++
+		run++
+		longest = max(longest, run)
 	}
 	total := len(c.covered)
-	if total-covered < minEvidenceAlnum || 2*covered > total {
-		return fmt.Sprintf("%d of its %d letters and digits repeat text written into a command or saved evidence", covered, total)
+	switch {
+	case total-covered < minEvidenceAlnum || 2*covered > total:
+		return fmt.Sprintf("%d of its %d letters and digits repeat text written into a command, saved evidence or a replayed request", covered, total)
+	case longest >= maxEchoedStretch:
+		return fmt.Sprintf("%d letters and digits in a row of it repeat text written into a command, saved evidence or a replayed request", longest)
 	}
 	return ""
 }
@@ -193,11 +283,13 @@ func makeBindFactEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 			"Run the command with capture_command_output (finding_id may be omitted), quote its output exactly in record_fact's evidence, then call this with the evidence_id. " +
 			"The server reads the output capture_command_output recorded in this engagement, refuses a file changed since, and checks that the fact's evidence line appears in the output " +
 			"(case, whitespace and terminal color codes ignored; at least " + fmt.Sprint(minEvidenceAlnum) + " letters and digits). " +
-			"Text written into a command is not an observation, so the evidence is compared with every command and description captured, and every file saved with save_evidence, " +
-			"in any engagement up to the end of that capture, ignoring case, spacing, quoting and backslash and percent escapes: " +
-			"letters and digits in a stretch of " + fmt.Sprint(echoRun) + " or more that one of them holds count as repeated, and the fact is refused when more than half of its letters and digits repeat " +
-			"or fewer than " + fmt.Sprint(minEvidenceAlnum) + " do not. Quote output lines the target produced, not ones repeating the command's hosts, users or arguments. " +
-			"Files written outside ARTEX (your own shell or editor) are not seen, so a verified fact does not prove where its text came from. " +
+			"Text written by the agent is not an observation, so the evidence is compared with every command and description captured, every file saved with save_evidence " +
+			"and every URL, header and body traffic_replay was given, in any engagement up to the end of that capture, ignoring case, spacing, quoting and backslash and percent escapes: " +
+			"letters and digits in a stretch of " + fmt.Sprint(echoRun) + " or more that one of them holds count as repeated, and the fact is refused when more than half of its letters and digits repeat, " +
+			"fewer than " + fmt.Sprint(minEvidenceAlnum) + " do not, or " + fmt.Sprint(maxEchoedStretch) + " in a row do. Quote output lines the target produced, not ones repeating the command's hosts, users or arguments. " +
+			"Files written outside ARTEX (your own shell or editor) are not seen, and the check holds only when captured commands cannot read ARTEX's data directory or database, " +
+			"as when they run as an unprivileged executor user (serve as root on Linux, as in Docker); otherwise a command could read the fact's own text back out of them. " +
+			"A verified fact therefore does not prove where its text came from. " +
 			"On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed.",
 		Schema: obj(map[string]any{
 			"fact_id":     intp("fact node id"),

@@ -215,17 +215,17 @@ func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }
 func (m *mockStore) FindingTrafficCount(context.Context, int64) (int, error) { return 0, nil }
-func (m *mockStore) StartCommandCapture(context.Context, int64, string, string, string) (int64, error) {
+func (m *mockStore) StartCommandCapture(context.Context, int64, string, string, []byte) (int64, error) {
 	return 1, nil
 }
 func (m *mockStore) FinishCommandCapture(context.Context, int64, string, string, int64) error {
 	return nil
 }
-func (m *mockStore) RecordEvidenceInput(context.Context, int64, string) error { return nil }
+func (m *mockStore) RecordAgentInput(context.Context, int64, []byte) error { return nil }
 func (m *mockStore) CommandCapture(context.Context, int64, string) (*tools.CommandCapture, error) {
 	return nil, nil
 }
-func (m *mockStore) EachCaptureInput(context.Context, time.Time, func(string)) error { return nil }
+func (m *mockStore) EachCaptureInput(context.Context, time.Time, func([]byte)) error { return nil }
 func (m *mockStore) CompleteEngagement(context.Context, int64, string) error         { return nil }
 func (m *mockStore) UpdateEngagement(context.Context, int64, *string, *string) error {
 	return nil

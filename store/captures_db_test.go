@@ -19,7 +19,7 @@ func TestCommandCaptureDB(t *testing.T) {
 
 	start := func(task int64, name string) int64 {
 		t.Helper()
-		id, err := s.StartCommandCapture(ctx, task, "cmd "+name, "desc "+name, tag(name))
+		id, err := s.StartCommandCapture(ctx, task, "cmd "+name, "desc "+name, []byte(tag(name)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,9 +34,9 @@ func TestCommandCaptureDB(t *testing.T) {
 	inputs := func(until time.Time) []string {
 		t.Helper()
 		var got []string
-		err := s.EachCaptureInput(ctx, until, func(forms string) {
-			if strings.HasPrefix(forms, tag("")) {
-				got = append(got, forms)
+		err := s.EachCaptureInput(ctx, until, func(windows []byte) {
+			if strings.HasPrefix(string(windows), tag("")) {
+				got = append(got, string(windows))
 			}
 		})
 		if err != nil {
@@ -47,7 +47,7 @@ func TestCommandCaptureDB(t *testing.T) {
 	}
 
 	writer := start(scratchID, "writer")
-	if err := s.RecordEvidenceInput(ctx, taskID, tag("saved")); err != nil {
+	if err := s.RecordAgentInput(ctx, taskID, []byte(tag("saved"))); err != nil {
 		t.Fatal(err)
 	}
 	reader := start(taskID, "reader")

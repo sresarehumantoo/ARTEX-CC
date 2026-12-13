@@ -122,8 +122,11 @@ func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 
 			// A capture could read the file back, so its text and name count
 			// as written by the agent when bind_fact_evidence checks a fact.
-			text := string(data[:min(len(data), maxEvidenceInput)])
-			if err := store.RecordEvidenceInput(ctx, taskID, inputForms(a.Filename, text)); err != nil {
+			windows, err := inputWindows(a.Filename, string(data))
+			if err != nil {
+				return errResult("evidence not saved: " + err.Error() + "; compress it or save it in parts"), nil
+			}
+			if err := store.RecordAgentInput(ctx, taskID, windows); err != nil {
 				return errResult("record evidence input: " + err.Error()), nil
 			}
 
@@ -406,7 +409,11 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			// Recorded before it runs, so even a command whose output is never
 			// saved counts as text the agent wrote when bind_fact_evidence
 			// checks a fact against another capture.
-			captureID, err := store.StartCommandCapture(ctx, taskID, a.Command, a.Description, inputForms(a.Command, a.Description))
+			windows, err := inputWindows(a.Command, a.Description)
+			if err != nil {
+				return errResult("command not run: " + err.Error()), nil
+			}
+			captureID, err := store.StartCommandCapture(ctx, taskID, a.Command, a.Description, windows)
 			if err != nil {
 				return errResult("record the command: " + err.Error()), nil
 			}

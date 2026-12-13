@@ -90,18 +90,20 @@ type Store interface {
 	BoundSnapshotIDs(ctx context.Context) ([]string, error)
 	FindingTrafficCount(ctx context.Context, findingID int64) (int, error)
 
-	// Command inputs and captures, so a fact can be verified against what
-	// capture_command_output saved. StartCommandCapture records a command
-	// before it runs and FinishCommandCapture the evidence it saved.
-	// CommandCapture returns nil when taskID has no finished capture of
-	// evidenceID. EachCaptureInput calls fn with the forms of every command
-	// started and every save_evidence content recorded up to until, in any
+	// Agent inputs and command captures, so a fact can be verified against
+	// what capture_command_output saved. StartCommandCapture records a
+	// command before it runs and FinishCommandCapture the evidence it saved;
+	// RecordAgentInput records other text the agent wrote (save_evidence
+	// files, traffic_replay overrides). windows is what inputWindows makes of
+	// the text. CommandCapture returns nil when taskID has no finished
+	// capture of evidenceID. EachCaptureInput calls fn with the windows of
+	// every command started and every input recorded up to until, in any
 	// engagement, deleted ones included.
-	StartCommandCapture(ctx context.Context, taskID int64, command, description, forms string) (int64, error)
+	StartCommandCapture(ctx context.Context, taskID int64, command, description string, windows []byte) (int64, error)
 	FinishCommandCapture(ctx context.Context, id int64, evidenceID, sha256 string, outputOffset int64) error
-	RecordEvidenceInput(ctx context.Context, taskID int64, forms string) error
+	RecordAgentInput(ctx context.Context, taskID int64, windows []byte) error
 	CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*CommandCapture, error)
-	EachCaptureInput(ctx context.Context, until time.Time, fn func(forms string)) error
+	EachCaptureInput(ctx context.Context, until time.Time, fn func(windows []byte)) error
 
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
