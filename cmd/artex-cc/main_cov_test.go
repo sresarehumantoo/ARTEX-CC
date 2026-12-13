@@ -46,14 +46,23 @@ func testPGDSN(t *testing.T) string {
 
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		buf.ReadFrom(r)
+		close(done)
+	}()
 	old := os.Stdout
-	r, w, _ := os.Pipe()
 	os.Stdout = w
 	fn()
-	w.Close()
 	os.Stdout = old
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
+	w.Close()
+	<-done
 	return buf.String()
 }
 
