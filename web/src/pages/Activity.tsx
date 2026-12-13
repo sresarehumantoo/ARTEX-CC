@@ -9,25 +9,9 @@ import { Input } from '../components/ui/input'
 import { Select } from '../components/ui/select'
 import { ActivitySkeleton } from '../components/skeletons/ActivitySkeleton'
 import { getActivity } from '../lib/api'
-import { downloadFile } from '../lib/export'
+import { exportActivityCSV } from '../lib/export'
 import { toast } from 'sonner'
 import type { Activity as ActivityType } from '../lib/types'
-
-function exportActivityCSV(items: ActivityType[]) {
-  const headers = ['Timestamp', 'Kind', 'Tool', 'Summary', 'Detail', 'Node ID', 'Worker', 'Error']
-  const rows = items.map(a => [
-    a.created_at ? new Date(a.created_at).toISOString() : '',
-    a.kind,
-    a.tool ?? '',
-    a.summary ?? '',
-    a.detail ?? '',
-    a.node_id != null ? String(a.node_id) : '',
-    a.worker ?? '',
-    a.is_error ? 'true' : 'false',
-  ])
-  const csv = [headers, ...rows].map(r => r.map(v => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n')
-  downloadFile(csv, `activity-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
-}
 
 function relativeTime(iso: string): string {
   const seconds = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)

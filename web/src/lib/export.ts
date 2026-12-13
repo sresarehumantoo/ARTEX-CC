@@ -1,5 +1,5 @@
 import { formatLocation } from './format'
-import type { Finding, TrafficExchange } from './types'
+import type { Activity, CoverageEntry, Credential, Finding, TrafficExchange } from './types'
 
 export function downloadFile(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType })
@@ -67,4 +67,34 @@ export function exportAssetCSV(assets: { id: number; type: string; label: string
   ].map(csvCell))
   const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
   downloadFile(csv, filename, 'text/csv')
+}
+
+export function exportActivityCSV(items: Activity[]) {
+  const headers = ['Timestamp', 'Kind', 'Tool', 'Summary', 'Detail', 'Node ID', 'Worker', 'Error']
+  const rows = items.map(a => [
+    a.created_at ? new Date(a.created_at).toISOString() : '',
+    a.kind,
+    a.tool,
+    a.summary,
+    a.detail,
+    a.node_id,
+    a.worker,
+    a.is_error ? 'true' : 'false',
+  ].map(csvCell))
+  const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
+  downloadFile(csv, `activity-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
+}
+
+export function exportCredentialsCSV(creds: Credential[]) {
+  const headers = ['Domain', 'Username', 'Source', 'Note']
+  const rows = creds.map(c => [c.domain, c.username, c.source, c.note].map(csvCell))
+  const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
+  downloadFile(csv, `credentials-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
+}
+
+export function exportCoverageCSV(entries: CoverageEntry[]) {
+  const headers = ['Surface', 'Risk Area', 'Outcome', 'Evidence', 'Reason', 'Worker', 'Updated']
+  const rows = entries.map(e => [e.surface, e.risk_area, e.outcome, e.evidence, e.reason, e.worker, e.updated_at].map(csvCell))
+  const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n')
+  downloadFile(csv, `coverage-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
 }

@@ -9,7 +9,7 @@ import { Button } from '../components/ui/button'
 import { Skeleton } from '../components/ui/skeleton'
 import { CoverageSkeleton } from '../components/skeletons/CoverageSkeleton'
 import { toast } from 'sonner'
-import { downloadFile } from '../lib/export'
+import { exportCoverageCSV } from '../lib/export'
 import { cn } from '../lib/utils'
 import { goalLabel } from '../lib/report'
 
@@ -307,14 +307,6 @@ function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
   )
 }
 
-function exportCoverageCSV(entries: CoverageEntry[]) {
-  const headers = ['Surface', 'Risk Area', 'Outcome', 'Evidence', 'Reason', 'Worker', 'Updated']
-  const rows = entries.map(e => [
-    e.surface, e.risk_area, e.outcome, e.evidence, e.reason, e.worker ?? '', e.updated_at,
-  ])
-  const csv = [headers, ...rows].map(r => r.map(v => `"${(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
-  downloadFile(csv, `coverage-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
-}
 
 export default function Coverage() {
   const [searchParams, setSearchParams] = useSearchParams()

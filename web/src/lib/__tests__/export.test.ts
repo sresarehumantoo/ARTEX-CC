@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { csvCell, downloadFile, exportCSV, exportJSON, exportTrafficCSV, exportAssetCSV } from '../export'
+import { csvCell, downloadFile, exportActivityCSV, exportAssetCSV, exportCoverageCSV, exportCredentialsCSV, exportCSV, exportJSON, exportTrafficCSV } from '../export'
 import type { Finding, TrafficExchange } from '../types'
 
 describe('downloadFile', () => {
@@ -239,5 +239,40 @@ describe('exportAssetCSV', () => {
     const lines = csv.split('\n')
     expect(lines[0]).toBe('ID,Type,Label')
     expect(lines[1]).toContain('example.com')
+  })
+})
+
+describe('page CSV exports', () => {
+  let written: string[]
+  beforeEach(() => {
+    written = []
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn().mockReturnValue('blob:test'),
+      revokeObjectURL: vi.fn(),
+    })
+    vi.spyOn(document, 'createElement').mockReturnValue({
+      href: '', download: '', click: vi.fn(),
+    } as unknown as HTMLAnchorElement)
+    vi.stubGlobal('Blob', class {
+      constructor(parts: string[]) { written.push(parts[0]) }
+    })
+  })
+
+  it('neutralizes formula cells in the activity export', () => {
+    exportActivityCSV([{
+      id: 1, exploration_id: 1, kind: '+k', tool: '-t', summary: '=HYPERLINK("http://evil.test","x")', detail: '@d',
+      node_id: 7, worker: 'w, x', is_error: true, created_at: '2026-01-01T00:00:00Z',
+    }])
+    expect(written[0].split('\n')).toEqual([
+      'Timestamp,Kind,Tool,Summary,Detail,Node ID,Worker,Error',
+      `2026-01-01T00:00:00.000Z,'+k,'-t,"'=HYPERLINK(""http://evil.test"",""x"")",'@d,7,"w, x",true`,
+    ])
+  })
+
+  it('neutralizes formula cells in the credentials and coverage exports', () => {
+    exportCredentialsCSV([{ id: 1, domain: 'a.test', username: '=cmd', source: '+s', note: '\tn' }])
+    exportCoverageCSV([{ surface: '@s', risk_area: 'idor', outcome: '-o', evidence: '=e', reason: '', updated_at: '2026-01-01' }])
+    expect(written[0].split('\n')[1]).toBe(`a.test,'=cmd,'+s,'\tn`)
+    expect(written[1].split('\n')[1]).toBe(`'@s,idor,'-o,'=e,,,2026-01-01`)
   })
 })

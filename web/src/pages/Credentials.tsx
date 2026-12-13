@@ -2,18 +2,10 @@ import { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, Copy, Key, Search, Download } from 'lucide-react'
 import { getCredentials } from '../lib/api'
-import type { Credential } from '../lib/types'
-import { downloadFile } from '../lib/export'
+import { exportCredentialsCSV } from '../lib/export'
 import { cn } from '../lib/utils'
 import { CredentialsSkeleton } from '../components/skeletons/CredentialsSkeleton'
 import { toast } from 'sonner'
-
-function exportCredentialsCSV(creds: Credential[]) {
-  const headers = ['Domain', 'Username', 'Source', 'Note']
-  const rows = creds.map(c => [c.domain, c.username, c.source ?? '', c.note ?? ''])
-  const csv = [headers, ...rows].map(r => r.map(v => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n')
-  downloadFile(csv, `credentials-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
-}
 
 export default function Credentials() {
   const [filter, setFilter] = useState('')
