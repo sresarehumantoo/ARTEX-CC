@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- `capture_command_output` no longer refuses ordinary commands such as `python3 exploit.py`, `bash run.sh` or `cat notes.txt` once the engagement has a scope rule (#710). Its first check read every dotted word in the command as a host, so file names were refused as out-of-scope hosts. It now reads one as a host only when it ends in a public suffix or a lab TLD such as `.htb` and has none of the file extensions the chat shell gate treats as files (`.py`, `.sh`, `.pl`, `.md`, `.zip`, `.mov` and the like), so a domain anywhere in the command, as in `echo out-of-scope.example.test`, is still checked. The shell gate that runs after it still reads a network tool's target, a URL's host or a `host:port` as a host whatever it ends in, as in `nmap evil.sh`. The gate now also reads `.zip` and `.mov` words a shell's `-c` string is given as `$1` and on as files, as it reads `.py` ones, so `bash -c 'unzip $1' loot.zip` is no longer blocked.
+
 ## [0.14.1] - 2026-12-15
 
 ### Security

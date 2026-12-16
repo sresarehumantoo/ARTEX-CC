@@ -656,6 +656,20 @@ func TestExtractTargets(t *testing.T) {
 		{"mixed", "nmap 10.0.0.1 target.example.com", []string{"10.0.0.1", "target.example.com"}},
 		{"no_targets", "echo hello", nil},
 		{"dedup", "curl 10.0.0.1 10.0.0.1", []string{"10.0.0.1"}},
+		{"python_script", "python3 exploit.py", nil},
+		{"shell_script", "bash run.sh", nil},
+		{"node_script", "node poc.js", nil},
+		{"jar", "java -jar ysoserial.jar", nil},
+		{"text_file", "cat notes.txt", nil},
+		{"marker_file", "test -f outside-marker.txt && cat outside-marker.txt", nil},
+		{"perl_and_markdown", "perl x.pl > report.md", nil},
+		{"archive", "unzip loot.zip", nil},
+		{"unknown_suffix", "cp app.conf.orig settings.ini", nil},
+		{"script_with_target", "python3 /tmp/exploit.py -t target.example.com 10.0.0.5", []string{"10.0.0.5", "target.example.com"}},
+		{"echo_domain", "echo out-of-scope.example.test", []string{"out-of-scope.example.test"}},
+		{"quoted_domain", `python3 -c "import socket; socket.create_connection(('evil.example.org', 80))"`, []string{"evil.example.org"}},
+		{"lab_tld", "echo dc01.corp.htb", []string{"dc01.corp.htb"}},
+		{"multi_label_suffix", "echo evil.co.uk", []string{"evil.co.uk"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

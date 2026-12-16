@@ -21,10 +21,10 @@ func KnownSuffix(h string) bool {
 	return icann || strings.Contains(suffix, ".") || slices.Contains(labTLDs, h[strings.LastIndexByte(h, '.')+1:])
 }
 
-var fileExts = []string{".md", ".py", ".sh", ".txt", ".rb", ".pl", ".js", ".php", ".c", ".go", ".json", ".yml", ".yaml", ".xml", ".html", ".conf", ".log", ".out", ".bak"}
+var fileExts = []string{".md", ".py", ".sh", ".txt", ".rb", ".pl", ".js", ".php", ".c", ".go", ".json", ".yml", ".yaml", ".xml", ".html", ".conf", ".log", ".out", ".bak", ".zip", ".mov"}
 
 // FileExt reports whether w has an extension files commonly have, so it is
-// more likely a file name than a host, although .sh, .py and the like
+// more likely a file name than a host, although .sh, .py, .zip and the like
 // are also top-level domains.
 func FileExt(w string) bool {
 	return slices.Contains(fileExts, strings.ToLower(filepath.Ext(w)))

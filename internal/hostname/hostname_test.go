@@ -29,6 +29,7 @@ func TestFileExt(t *testing.T) {
 	}{
 		{"exploit.py", true},
 		{"RUN.SH", true},
+		{"loot.zip", true},
 		{"/tmp/notes.md", true},
 		{"evil.com", false},
 		{"in.htb", false},
