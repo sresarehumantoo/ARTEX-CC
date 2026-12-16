@@ -191,8 +191,9 @@ func (s *Server) addTool(t tools.Tool) {
 		if s.callHook != nil {
 			defer s.callHook(tools.IdentityName(ctx))()
 		}
+		taskID, _ := s.ActiveEngagement()
 		res, err := handle(ctx, req)
-		res = s.maskCredentials(ctx, t.Name, res)
+		res = s.maskCredentials(ctx, taskID, t.Name, res)
 		s.releaseIfSessionEnded(ctx)
 		return res, err
 	})

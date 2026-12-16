@@ -14,6 +14,7 @@ import (
 type credStore struct {
 	tools.Store
 	creds      []tools.Credential
+	byTask     map[int64][]tools.Credential
 	unreadable int
 	err        error
 	calls      int
@@ -23,13 +24,17 @@ func (c *credStore) ListCredentials(context.Context, int64) ([]tools.Credential,
 	return c.creds, nil
 }
 
-func (c *credStore) CredentialPasswords(context.Context, int64) ([]string, int, error) {
+func (c *credStore) CredentialPasswords(_ context.Context, taskID int64) ([]string, int, error) {
 	c.calls++
 	if c.err != nil {
 		return nil, 0, c.err
 	}
+	creds := c.creds
+	if c.byTask != nil {
+		creds = c.byTask[taskID]
+	}
 	var out []string
-	for _, cr := range c.creds {
+	for _, cr := range creds {
 		out = append(out, cr.Password)
 	}
 	return out, c.unreadable, nil
@@ -157,6 +162,26 @@ func TestToolResultsWithheldWhenPasswordsUnlisted(t *testing.T) {
 	got, isErr := callText(t, srv, "echo_text")
 	if !isErr || strings.Contains(got, "Tr0ub4dor") || !strings.Contains(got, "[redaction-skipped]") || !strings.Contains(got, "ARTEX_MCP_MASK_CREDENTIALS") {
 		t.Errorf("got %q (error %v), want the result withheld", got, isErr)
+	}
+}
+
+func TestToolResultsMaskedForTheEngagementTheCallStartedIn(t *testing.T) {
+	t.Parallel()
+	st := &credStore{byTask: map[int64][]tools.Credential{
+		1: {{ID: 1, Password: "Tr0ub4dor&3"}},
+		2: {{ID: 2, Password: "Correct-Horse-9"}},
+	}}
+	var srv *Server
+	reg := tools.NewRegistry()
+	reg.Register(tools.Tool{Name: "switched_mid_call", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		srv.engMu.Lock()
+		srv.taskID, srv.explorationID = 2, 2
+		srv.engMu.Unlock()
+		return tools.Result{Content: "engagement 1 login: Tr0ub4dor&3"}, nil
+	}})
+	srv = New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true))
+	if got, _ := callText(t, srv, "switched_mid_call"); got != "engagement 1 login: [REDACTED:credential]" {
+		t.Errorf("got %q, want engagement 1's password masked", got)
 	}
 }
 

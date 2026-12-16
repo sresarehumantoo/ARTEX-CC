@@ -29,15 +29,16 @@ func WithMaskCredentials(on bool) Option {
 }
 
 // maskCredentials masks, in every text block of res, each stored password of
-// the current engagement that redact.Distinctive accepts, wherever it appears
-// as a whole token. The credential tools and the password fields of
-// export_engagement's credential records are left as they are. When the
-// passwords cannot be listed the result is withheld.
-func (s *Server) maskCredentials(ctx context.Context, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
+// engagement taskID that redact.Distinctive accepts, wherever it appears as a
+// whole token. taskID is read as the call starts, since switch_engagement can
+// change the active engagement while a tool runs. The credential tools and
+// the password fields of export_engagement's credential records are left as
+// they are. When the passwords cannot be listed the result is withheld.
+func (s *Server) maskCredentials(ctx context.Context, taskID int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
 	if !s.maskCreds || res == nil || credentialTools[tool] {
 		return res
 	}
-	e, err := s.credentialMasker(ctx, tool)
+	e, err := s.credentialMasker(ctx, taskID, tool)
 	if err != nil {
 		slog.Warn("tool result withheld: stored passwords could not be listed to mask them", "tool", tool, "err", err)
 		return mcp.NewToolResultError(redact.SkippedMarker + " tool result withheld: ARTEX_MCP_MASK_CREDENTIALS is on and the stored passwords could not be listed to mask them")
@@ -55,8 +56,7 @@ func (s *Server) maskCredentials(ctx context.Context, tool string, res *mcp.Call
 }
 
 // credentialMasker returns nil when there is nothing to mask.
-func (s *Server) credentialMasker(ctx context.Context, tool string) (*redact.Engine, error) {
-	taskID, _ := s.ActiveEngagement()
+func (s *Server) credentialMasker(ctx context.Context, taskID int64, tool string) (*redact.Engine, error) {
 	if s.store == nil || taskID <= 0 {
 		return nil, nil
 	}
