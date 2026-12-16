@@ -403,6 +403,36 @@ func TestJSON(t *testing.T) {
 	}
 }
 
+func TestJSONObjectKeys(t *testing.T) {
+	t.Parallel()
+	j := []string{"body:json"}
+	cases := []struct {
+		name  string
+		rules []Rule
+		in    string
+		want  string
+	}{
+		{"values match keys", []Rule{{ID: "r", In: j, Values: []string{"SecretPassw0rd!"}}}, `{"SecretPassw0rd!":1,"a":{"x SecretPassw0rd!":"SecretPassw0rd!"}}`, `{"[REDACTED:secret]":1,"a":{"x [REDACTED:secret]":"[REDACTED:secret]"}}`},
+		{"regex matches keys", []Rule{{ID: "r", In: j, Regex: `sk-[a-z0-9]+`}}, `{"sk-abc1":"v"}`, `{"[REDACTED:secret]":"v"}`},
+		{"keyed rule leaves keys", []Rule{{ID: "r", In: j, Keys: []string{"*token*"}, Regex: `.+`}}, `{"access_token":"abc"}`, `{"access_token":"[REDACTED:secret]"}`},
+		{"path rule leaves keys", []Rule{{ID: "r", In: j, JSONPaths: []string{"a"}, Regex: `.+`}}, `{"a":{"b":1}}`, `{"a":{"b":1}}`},
+		{"whole value rule leaves keys", []Rule{{ID: "r", In: j, Keys: []string{"*"}}}, `{"k":"v"}`, `{"k":"[REDACTED:secret]"}`},
+		{"keyed rules still see the original key", []Rule{{ID: "r", In: j, Values: []string{"pw-SecretPassw0rd"}}, {ID: "k", In: j, Keys: []string{"pw-*"}, Type: "k"}}, `{"pw-SecretPassw0rd":"v"}`, `{"[REDACTED:secret]":"[REDACTED:k]"}`},
+		{"drop removes the member", []Rule{{ID: "r", In: j, Values: []string{"bad-key-1"}, Action: ActionDrop}}, `{"a":1,"bad-key-1":2}`, `{"a":1}`},
+		{"allow exempts keys", []Rule{{ID: "r", In: j, Values: []string{"SecretPassw0rd!"}}, {ID: "a", Allow: true, In: j, Values: []string{"SecretPassw0rd!"}}}, `{"SecretPassw0rd!":1}`, `{"SecretPassw0rd!":1}`},
+		{"escaped key re-encoded", []Rule{{ID: "r", In: j, Values: []string{"Secret123"}}}, `{"a\u0026 Secret123":1,"b\u0026":2}`, `{"a\u0026 [REDACTED:secret]":1,"b\u0026":2}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := mustCompile(t, Options{}, tc.rules...)
+			got, rep := e.JSON([]byte(tc.in))
+			if string(got) != tc.want || rep.Failed() {
+				t.Errorf("JSON(%s) = %s %+v, want %s", tc.in, got, rep, tc.want)
+			}
+		})
+	}
+}
+
 func TestJSONAllowContainer(t *testing.T) {
 	t.Parallel()
 	e := mustCompile(t, Options{},

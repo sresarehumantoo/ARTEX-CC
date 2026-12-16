@@ -89,7 +89,7 @@ func credServer(st tools.Store, opts ...Option) *Server {
 	tools.RegisterCredentialTools(reg, st, 1)
 	tools.RegisterExportTools(reg, st, 1, 1)
 	reg.Register(echoTool("echo_text", "logged in as alice with Tr0ub4dor&3, then GET /admin as bob, changeme", false))
-	reg.Register(echoTool("echo_json", `{"operating_mode":"m","note":"pw=Tr0ub4dor&3","path":"/admin","other":"xTr0ub4dor&3"}`, false))
+	reg.Register(echoTool("echo_json", `{"operating_mode":"m","note":"pw=Tr0ub4dor&3","path":"/admin","other":"xTr0ub4dor&3","Tr0ub4dor&3":1}`, false))
 	reg.Register(echoTool("echo_error", "login failed for Tr0ub4dor&3", true))
 	return New(reg, append([]Option{WithEngagement(st, 1, 1)}, opts...)...)
 }
@@ -114,7 +114,7 @@ func TestToolResultsMaskStoredPasswords(t *testing.T) {
 		isErr      bool
 	}{
 		{"echo_text", "logged in as alice with [REDACTED:credential], then GET /admin as bob, changeme", false},
-		{"echo_json", `{"operating_mode":"m","note":"pw=[REDACTED:credential]","path":"/admin","other":"xTr0ub4dor&3"}`, false},
+		{"echo_json", `{"operating_mode":"m","note":"pw=[REDACTED:credential]","path":"/admin","other":"xTr0ub4dor&3","[REDACTED:credential]":1}`, false},
 		{"echo_error", "login failed for [REDACTED:credential]", true},
 	}
 	for _, tc := range cases {
