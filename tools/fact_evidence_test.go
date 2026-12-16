@@ -127,7 +127,7 @@ func (m *captureMockStore) captures() []CommandCapture {
 
 func evidenceTools(es *evidence.Store, ms Store, taskID int64) *Registry {
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, taskID, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, taskID, 1, ExecConfig{}, nil)
 	return reg
 }
 

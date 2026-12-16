@@ -716,8 +716,17 @@ func (s *Store) GraphOverview(ctx context.Context, explorationID int64) (*tools.
 }
 
 func (s *Store) NodeDetail(ctx context.Context, nodeID int64) (*tools.Node, error) {
-	row := s.QueryRowContext(ctx,
-		`SELECT `+nodeSelectCols+` FROM exploration_nodes n WHERE n.id = $1`, nodeID)
+	return scanNodeDetail(nodeID, s.QueryRowContext(ctx,
+		`SELECT `+nodeSelectCols+` FROM exploration_nodes n WHERE n.id = $1`, nodeID))
+}
+
+// ExplorationNode is NodeDetail for a node of explorationID only.
+func (s *Store) ExplorationNode(ctx context.Context, explorationID, nodeID int64) (*tools.Node, error) {
+	return scanNodeDetail(nodeID, s.QueryRowContext(ctx,
+		`SELECT `+nodeSelectCols+` FROM exploration_nodes n WHERE n.id = $1 AND n.exploration_id = $2`, nodeID, explorationID))
+}
+
+func scanNodeDetail(nodeID int64, row *sql.Row) (*tools.Node, error) {
 	var n Node
 	var anchorsJSON string
 	err := row.Scan(

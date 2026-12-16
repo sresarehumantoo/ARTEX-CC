@@ -86,6 +86,10 @@ func (m *explorationMockStore) NodeDetail(_ context.Context, id int64) (*Node, e
 	return n, nil
 }
 
+func (m *explorationMockStore) ExplorationNode(ctx context.Context, _, id int64) (*Node, error) {
+	return m.NodeDetail(ctx, id)
+}
+
 func (m *explorationMockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]Node, error) {
 	return m.listNodes, m.listErr
 }

@@ -275,7 +275,7 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-func makeBindFactEvidence(es *evidence.Store, store Store, taskID int64) Tool {
+func makeBindFactEvidence(es *evidence.Store, store Store, taskID, explorationID int64) Tool {
 	return Tool{
 		Name:     "bind_fact_evidence",
 		Category: CategoryExploration,
@@ -308,7 +308,7 @@ func makeBindFactEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 			if factID <= 0 || evidenceID == "" {
 				return errResult("fact_id and evidence_id are required"), nil
 			}
-			node, err := store.NodeDetail(ctx, factID)
+			node, err := store.ExplorationNode(ctx, explorationID, factID)
 			if err != nil || node == nil || node.Kind != KindFact {
 				return errResult("fact_id must be a fact node"), nil
 			}

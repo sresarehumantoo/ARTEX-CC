@@ -41,6 +41,7 @@ type Store interface {
 	RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder string, lease time.Duration) error
 	ListNodes(ctx context.Context, explorationID int64, kind string, limit int) ([]Node, error)
 	NodeDetail(ctx context.Context, nodeID int64) (*Node, error)
+	ExplorationNode(ctx context.Context, explorationID, nodeID int64) (*Node, error)
 	AddEdge(ctx context.Context, from int64, rel string, to int64) error
 	ProveGoal(ctx context.Context, goalID, evidenceID int64) error
 	Frontier(ctx context.Context, explorationID int64, limit int) ([]Node, error)

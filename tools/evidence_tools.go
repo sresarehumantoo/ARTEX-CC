@@ -54,12 +54,12 @@ type RiskScorer func(cmd string) (score int, level string, reasons []string)
 // controls privilege dropping for capture_command_output; a zero value
 // runs the command as the server user. risk, when non-nil, scores each
 // captured command and includes the result in the response.
-func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID int64, exec ExecConfig, risk RiskScorer) {
+func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID, explorationID int64, exec ExecConfig, risk RiskScorer) {
 	reg.Register(makeSaveEvidence(evidenceStore, store, taskID))
 	reg.Register(makeListEvidence(evidenceStore, taskID))
 	reg.Register(makeGetEvidence(evidenceStore))
 	reg.Register(makeCaptureCommandOutput(evidenceStore, store, taskID, exec, risk))
-	reg.Register(makeBindFactEvidence(evidenceStore, store, taskID))
+	reg.Register(makeBindFactEvidence(evidenceStore, store, taskID, explorationID))
 }
 
 func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {

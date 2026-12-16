@@ -778,7 +778,7 @@ func cmdServe(args []string) {
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
 	execCfg.Gate = api.CaptureGate(execCfg)
-	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, execCfg, riskScorer)
+	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, engCfg.ExplorationID, execCfg, riskScorer)
 	if t != nil {
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 	}
