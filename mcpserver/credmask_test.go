@@ -40,6 +40,14 @@ func (c *credStore) CredentialPasswords(_ context.Context, taskID int64) ([]stri
 	return out, c.unreadable, nil
 }
 
+func (c *credStore) Root(context.Context, int64) (string, string, error) {
+	return "staging app, admin login Tr0ub4dor&3", "Pentest app.example", nil
+}
+
+func (c *credStore) ListConstraints(context.Context, int64) ([]tools.Constraint, error) {
+	return []tools.Constraint{{ID: 1, Kind: "rule", Text: "do not change the password Tr0ub4dor&3"}}, nil
+}
+
 func (c *credStore) GetWrapup(context.Context, int64) (*tools.WrapupRows, error) {
 	return &tools.WrapupRows{Now: time.Now()}, nil
 }
@@ -182,6 +190,56 @@ func TestToolResultsMaskedForTheEngagementTheCallStartedIn(t *testing.T) {
 	srv = New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true))
 	if got, _ := callText(t, srv, "switched_mid_call"); got != "engagement 1 login: [REDACTED:credential]" {
 		t.Errorf("got %q, want engagement 1's password masked", got)
+	}
+}
+
+func readEngagement(t *testing.T, srv *Server) (text, errMsg string) {
+	t.Helper()
+	resp := srv.MCPServer().HandleMessage(context.Background(), json.RawMessage(
+		`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"artex://engagement"}}`))
+	b, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Result struct {
+			Contents []struct {
+				Text string `json:"text"`
+			} `json:"contents"`
+		} `json:"result"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Error.Message != "" {
+		return "", out.Error.Message
+	}
+	if len(out.Result.Contents) == 0 {
+		t.Fatalf("no contents in %s", b)
+	}
+	return out.Result.Contents[0].Text, ""
+}
+
+func TestEngagementResourceMasksStoredPasswords(t *testing.T) {
+	t.Parallel()
+	got, errMsg := readEngagement(t, credServer(&credStore{creds: testCreds}))
+	if errMsg != "" || strings.Count(got, "Tr0ub4dor&3") != 2 {
+		t.Errorf("masking off: got %q (error %q), want the passwords shown", got, errMsg)
+	}
+
+	got, errMsg = readEngagement(t, credServer(&credStore{creds: testCreds}, WithMaskCredentials(true)))
+	if errMsg != "" || strings.Contains(got, "Tr0ub4dor") ||
+		!strings.Contains(got, "Description: staging app, admin login [REDACTED:credential]") ||
+		!strings.Contains(got, "- [rule] do not change the password [REDACTED:credential]") {
+		t.Errorf("masking on: got %q (error %q)", got, errMsg)
+	}
+
+	got, errMsg = readEngagement(t, credServer(&credStore{err: errors.New("db down")}, WithMaskCredentials(true)))
+	if got != "" || !strings.Contains(errMsg, "ARTEX_MCP_MASK_CREDENTIALS") {
+		t.Errorf("passwords unlisted: got %q (error %q), want the resource withheld", got, errMsg)
 	}
 }
 

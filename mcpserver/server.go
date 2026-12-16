@@ -329,11 +329,15 @@ func (s *Server) handleReadEngagement(ctx context.Context, _ mcp.ReadResourceReq
 		}
 	}
 
+	text, err := s.maskResourceText(ctx, taskID, b.String())
+	if err != nil {
+		return nil, err
+	}
 	return []mcp.ResourceContents{
 		mcp.TextResourceContents{
 			URI:      engagementURI,
 			MIMEType: "text/plain",
-			Text:     b.String(),
+			Text:     text,
 		},
 	}, nil
 }

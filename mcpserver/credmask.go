@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -53,6 +54,23 @@ func (s *Server) maskCredentials(ctx context.Context, taskID int64, tool string,
 		}
 	}
 	return res
+}
+
+// maskResourceText masks a resource's text as maskCredentials masks a tool
+// result, and fails when the passwords cannot be listed.
+func (s *Server) maskResourceText(ctx context.Context, taskID int64, text string) (string, error) {
+	if !s.maskCreds {
+		return text, nil
+	}
+	e, err := s.credentialMasker(ctx, taskID, "")
+	if err != nil {
+		slog.Warn("resource withheld: stored passwords could not be listed to mask them", "err", err)
+		return "", errors.New(redact.SkippedMarker + " resource withheld: ARTEX_MCP_MASK_CREDENTIALS is on and the stored passwords could not be listed to mask them")
+	}
+	if e == nil {
+		return text, nil
+	}
+	return maskText(e, text), nil
 }
 
 // credentialMasker returns nil when there is nothing to mask.

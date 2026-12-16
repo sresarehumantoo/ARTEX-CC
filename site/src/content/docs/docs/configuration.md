@@ -331,13 +331,13 @@ If the server exits with `invalid credential key`, the variable is set but is no
 
 ### Credential masking
 
-With `ARTEX_MCP_MASK_CREDENTIALS=1`, MCP tool results mask the current engagement's stored passwords before an agent sees them, since a tool result becomes model context, lands in transcripts and travels to the Anthropic API. It is off by default, because agents use stored accounts for authenticated testing.
+With `ARTEX_MCP_MASK_CREDENTIALS=1`, MCP tool results and the `artex://engagement` resource mask the current engagement's stored passwords before an agent sees them, since a tool result becomes model context, lands in transcripts and travels to the Anthropic API. It is off by default, because agents use stored accounts for authenticated testing.
 
 - Each stored password is replaced with `[REDACTED:credential]` wherever its literal text appears as a whole token in a tool result, errors included: captured traffic, command output, findings, notes and the rest. A token boundary is any character other than a letter, digit or `_`, or the end of a percent escape (`%3D`) or backslash escape (`\n`, `\u0022`) just before it, so `pw=Secret123!` and `%22Secret123!%22` are masked but `x_Secret123!` is not.
 - The forms a password takes inside a JSON string, with `"`, `\`, `&`, `<` and `>` escaped, are matched too, so JSON embedded in a text result or a JSON-encoded traffic body is covered. Other encodings, such as base64 or percent-encoding, are not matched yet.
 - Which passwords are masked in free text depends on length: under 8 characters, never; 8 to 11 characters, only when they mix at least three of lowercase letters, uppercase letters, digits and other characters; 12 or more, always. So passwords such as `admin`, `changeme` or `admin123` do not mask ordinary words and paths.
 - `list_task_credentials`, `save_task_credential` and the `password` of each credential record in `export_engagement` are never masked, so agents can still hand accounts to each other.
-- A password that cannot be decrypted (a wrong or missing `ARTEX_CREDENTIAL_KEY`) is not masked, and `serve` logs a warning once. If the passwords cannot be listed at all, the tool result is replaced with an error starting `[redaction-skipped]`.
+- A password that cannot be decrypted (a wrong or missing `ARTEX_CREDENTIAL_KEY`) is not masked, and `serve` logs a warning once. If the passwords cannot be listed at all, the tool result is replaced with an error starting `[redaction-skipped]`, and reading the resource fails with one.
 
 Each tool call reads the stored passwords and scans its result once per password, so large results with many stored credentials take noticeably longer.
 

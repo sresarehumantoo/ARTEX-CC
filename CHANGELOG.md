@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks a stored password that runs straight into Chinese, Japanese or Korean text, as in `密码是SecretPassw0rd!。` (#680). Their letters counted as part of the word, so the password was not seen as a whole token.
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks a stored password used as a JSON object key in a tool result, as in `{"SecretPassw0rd!":1}` (#680). Only values were matched before. In the redaction engine, a rule with `regex` or `values` and neither `keys` nor `json_paths` now matches `body:json` object keys too.
 - `ARTEX_MCP_MASK_CREDENTIALS` masks a tool result with the passwords of the engagement that was active when the call started (#680). It read the engagement after the tool ran, so a `switch_engagement` in between masked the old engagement's result with the new one's passwords and left its own shown.
+- `ARTEX_MCP_MASK_CREDENTIALS` now masks stored passwords in the `artex://engagement` resource too, whose engagement description and constraints could hold them (#680). If the passwords cannot be listed, reading the resource fails with a `[redaction-skipped]` error instead of showing it unmasked.
 
 ## [0.14.1] - 2026-12-15
 
