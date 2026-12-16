@@ -23,8 +23,8 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 	"github.com/google/uuid"
-	"golang.org/x/net/publicsuffix"
 )
 
 // Workspace is where a Bash command runs: relative paths resolve against
@@ -2857,10 +2857,6 @@ func socatParams(s string) (raw, plain string) {
 	return s, b.String()
 }
 
-// labTLDs are names outside the public suffix list that labs and internal
-// networks use for hosts.
-var labTLDs = []string{"test", "example", "invalid", "localhost", "local", "localdomain", "internal", "intranet", "lan", "corp", "home", "private", "htb", "thm"}
-
 var (
 	hostName   = regexp.MustCompile(`(?i)^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
 	hostLabels = regexp.MustCompile(`(?i)^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?)*$`)
@@ -3429,11 +3425,8 @@ func (s *hostScan) workspaceFile(w string) bool {
 // files commonly have, so it is an argument a program reads rather than a
 // host, although .sh, .py and the like are also top-level domains.
 func (s *hostScan) fileLike(w string) bool {
-	ext := strings.ToLower(filepath.Ext(w))
-	return slices.Contains(fileExts, ext) || !strings.Contains(w, "$") && exists(s.ws.path(w), s.ws)
+	return hostname.FileExt(w) || !strings.Contains(w, "$") && exists(s.ws.path(w), s.ws)
 }
-
-var fileExts = []string{".md", ".py", ".sh", ".txt", ".rb", ".pl", ".js", ".php", ".c", ".go", ".json", ".yml", ".yaml", ".xml", ".html", ".conf", ".log", ".out", ".bak"}
 
 // scriptCommand reads the scripts line runs: the program, when it names one
 // by path, as a shell script, as an ssh ProxyCommand or GIT_SSH set to
@@ -5861,11 +5854,9 @@ func hostWord(w string, add func(string)) {
 	if !hostName.MatchString(h) {
 		return
 	}
-	suffix, icann := publicsuffix.PublicSuffix(h)
-	if !icann && !strings.Contains(suffix, ".") && !slices.Contains(labTLDs, h[strings.LastIndexByte(h, '.')+1:]) {
-		return
+	if hostname.KnownSuffix(h) {
+		add(h)
 	}
-	add(h)
 }
 
 // nmapTarget calls add for an nmap target specification: a host name or
