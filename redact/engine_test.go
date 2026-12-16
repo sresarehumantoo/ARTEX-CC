@@ -349,6 +349,24 @@ func TestURLParts(t *testing.T) {
 	}
 }
 
+func TestValueBoundariesInCJKText(t *testing.T) {
+	t.Parallel()
+	e := mustCompile(t, Options{}, Rule{ID: "v", In: []string{"body"}, Values: []string{"SecretPassw0rd!", "Secret123"}})
+	cases := map[string]string{
+		`密码是SecretPassw0rd!。`:     `密码是[REDACTED:secret]。`,
+		`パスワードはSecret123です`:       `パスワードは[REDACTED:secret]です`,
+		`비밀번호는Secret123입니다`:       `비밀번호는[REDACTED:secret]입니다`,
+		`x密码Secret123x`:           `x密码Secret123x`,
+		`éSecret123`:              `éSecret123`,
+		`Secret123中文Secret123abc`: `[REDACTED:secret]中文Secret123abc`,
+	}
+	for in, want := range cases {
+		if got, _ := e.Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	j := []string{"body:json"}
