@@ -116,10 +116,10 @@ func (n *jnode) encode(b *bytes.Buffer) {
 
 // JSON applies the body:json rules. Rules match scalar values by the key of
 // their member (array elements take the key of the array) and their path. A
-// rule with a regex or values and neither keys nor json_paths also matches
-// object keys; one that drops a key drops its member. A rule that matches an
-// object or array by key or path alone, with no regex or values, acts on the
-// whole of it as compact JSON text. A body that is too
+// rule with a regex or values and none of keys, except_keys or json_paths
+// also matches object keys; one that drops a key drops its member. A rule
+// that matches an object or array by key or path alone, with no regex or
+// values, acts on the whole of it as compact JSON text. A body that is too
 // large or not JSON is replaced by SkippedMarker when any body:json rule
 // exists. An unchanged body is returned as given; a changed one is compact.
 func (e *Engine) JSON(body []byte) ([]byte, Report) {
@@ -218,7 +218,7 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 func keyRules(rules []*compiled) []*compiled {
 	var out []*compiled
 	for _, c := range rules {
-		if c.in[LocJSON] && c.valueMatched() && len(c.keys) == 0 && len(c.paths) == 0 {
+		if c.in[LocJSON] && c.valueMatched() && len(c.keys) == 0 && len(c.except) == 0 && len(c.paths) == 0 {
 			out = append(out, c)
 		}
 	}
