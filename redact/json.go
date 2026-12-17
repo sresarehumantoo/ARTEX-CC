@@ -177,10 +177,6 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 		}
 	}
 
-	var nameMask, nameAllow []*compiled
-	if n.kind == '{' {
-		nameMask, nameAllow = keyRules(e.mask), keyRules(e.allow)
-	}
 	var keys, raws []string
 	var kids []*jnode
 	for i, kid := range n.kids {
@@ -190,7 +186,7 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 		if n.kind == '{' {
 			k = n.keys[i]
 			seg = pathSeg{key: k}
-			out, drop, r := e.apply(nameMask, nameAllow, k)
+			out, drop, r := e.apply(e.keyMask, e.keyAllow, k)
 			rep.add(r)
 			if drop {
 				continue
