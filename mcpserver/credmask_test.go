@@ -239,6 +239,28 @@ func TestSwitchEngagementMaskedWithBothEngagementsPasswords(t *testing.T) {
 	}
 }
 
+func TestSwitchEngagementMaskedForTheEngagementItSwitchedTo(t *testing.T) {
+	t.Parallel()
+	st := &credStore{byTask: map[int64][]tools.Credential{
+		1: {{ID: 1, Password: "Tr0ub4dor&3"}},
+		2: {{ID: 2, Password: "Correct-Horse-9"}},
+		3: {{ID: 3, Password: "Battery-Staple-7"}},
+	}}
+	var srv *Server
+	otherSession := func(name string, _ json.RawMessage) {
+		if name == "switch_engagement" {
+			srv.engMu.Lock()
+			srv.taskID, srv.explorationID = 3, 3
+			srv.engMu.Unlock()
+		}
+	}
+	srv = New(tools.NewRegistry(), WithEngagement(st, 1, 1), WithMaskCredentials(true), WithNotifier(otherSession))
+	got, _ := callTextArgs(t, srv, "switch_engagement", `{"task_id":2}`)
+	if strings.Contains(got, "Correct-Horse-9") || strings.Contains(got, "Tr0ub4dor") {
+		t.Errorf("got %q, want engagement 2's and engagement 1's passwords masked", got)
+	}
+}
+
 func readEngagement(t *testing.T, srv *Server) (text, errMsg string) {
 	t.Helper()
 	resp := srv.MCPServer().HandleMessage(context.Background(), json.RawMessage(

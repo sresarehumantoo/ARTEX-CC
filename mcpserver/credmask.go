@@ -32,19 +32,21 @@ func WithMaskCredentials(on bool) Option {
 // maskCredentials masks, in every text block of res, each stored password of
 // engagement taskID that redact.Distinctive accepts, wherever it appears as a
 // whole token. taskID is read first thing in the handler, since
-// switch_engagement can change the active engagement while a tool runs. switch_engagement's own
-// result describes the engagement it switched to, so that engagement's
-// passwords are masked in it too. The credential tools and the password
-// fields of export_engagement's credential records are left as they are.
-// When the passwords cannot be listed the result is withheld.
-func (s *Server) maskCredentials(ctx context.Context, taskID int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
+// switch_engagement can change the active engagement while a tool runs.
+// switch_engagement's own result describes the engagement named by its
+// task_id argument, so that engagement's passwords are masked in it too; the
+// active engagement is not read again, since another session may have
+// switched since. The credential tools and the password fields of
+// export_engagement's credential records are left as they are. When the
+// passwords cannot be listed the result is withheld.
+func (s *Server) maskCredentials(ctx context.Context, req mcp.CallToolRequest, taskID int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
 	if !s.maskCreds || res == nil || credentialTools[tool] {
 		return res
 	}
 	taskIDs := []int64{taskID}
 	if tool == "switch_engagement" {
-		if now, _ := s.ActiveEngagement(); now != taskID {
-			taskIDs = append(taskIDs, now)
+		if to := int64(req.GetInt("task_id", 0)); to > 0 && to != taskID {
+			taskIDs = append(taskIDs, to)
 		}
 	}
 	e, err := s.credentialMasker(ctx, taskIDs, tool)
