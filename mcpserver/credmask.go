@@ -24,7 +24,7 @@ var credentialTools = map[string]bool{
 }
 
 // WithMaskCredentials returns an Option that masks stored passwords in tool
-// results (ARTEX_MCP_MASK_CREDENTIALS).
+// results and the artex://engagement resource (ARTEX_MCP_MASK_CREDENTIALS).
 func WithMaskCredentials(on bool) Option {
 	return func(s *Server) { s.maskCreds = on }
 }
