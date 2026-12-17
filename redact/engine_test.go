@@ -364,6 +364,9 @@ func TestValueBoundariesInCJKText(t *testing.T) {
 		`ｻｰﾊﾞｰSecret123!`:         `ｻｰﾊﾞｰ[REDACTED:secret]!`,
 		`ﾊﾟｽﾜｰﾄﾞSecret123`:        `ﾊﾟｽﾜｰﾄﾞ[REDACTED:secret]`,
 		`ｶﾞﾊﾟSecret123`:           `ｶﾞﾊﾟ[REDACTED:secret]`,
+		`締〆Secret123`:             `締〆[REDACTED:secret]`,
+		`第１Secret123`:             `第１Secret123`,
+		`Secret123１`:              `Secret123１`,
 	}
 	for in, want := range cases {
 		if got, _ := e.Text(in); got != want {
