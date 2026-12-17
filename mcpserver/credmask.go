@@ -31,8 +31,8 @@ func WithMaskCredentials(on bool) Option {
 
 // maskCredentials masks, in every text block of res, each stored password of
 // engagement taskID that redact.Distinctive accepts, wherever it appears as a
-// whole token. taskID is read as the call starts, since switch_engagement can
-// change the active engagement while a tool runs. switch_engagement's own
+// whole token. taskID is read first thing in the handler, since
+// switch_engagement can change the active engagement while a tool runs. switch_engagement's own
 // result describes the engagement it switched to, so that engagement's
 // passwords are masked in it too. The credential tools and the password
 // fields of export_engagement's credential records are left as they are.

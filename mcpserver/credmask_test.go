@@ -204,6 +204,27 @@ func TestToolResultsMaskedForTheEngagementTheCallStartedIn(t *testing.T) {
 	}
 }
 
+func TestToolResultsMaskedForTheEngagementBeforeTheCallHook(t *testing.T) {
+	t.Parallel()
+	st := &credStore{byTask: map[int64][]tools.Credential{
+		1: {{ID: 1, Password: "Tr0ub4dor&3"}},
+		2: {{ID: 2, Password: "Correct-Horse-9"}},
+	}}
+	var srv *Server
+	hook := func(string) func() {
+		srv.engMu.Lock()
+		srv.taskID, srv.explorationID = 2, 2
+		srv.engMu.Unlock()
+		return func() {}
+	}
+	reg := tools.NewRegistry()
+	reg.Register(echoTool("echo_text", "engagement 1 login: Tr0ub4dor&3", false))
+	srv = New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true), WithToolCallHook(hook))
+	if got, _ := callText(t, srv, "echo_text"); got != "engagement 1 login: [REDACTED:credential]" {
+		t.Errorf("got %q, want engagement 1's password masked", got)
+	}
+}
+
 func TestSwitchEngagementMaskedWithBothEngagementsPasswords(t *testing.T) {
 	t.Parallel()
 	st := &credStore{byTask: map[int64][]tools.Credential{

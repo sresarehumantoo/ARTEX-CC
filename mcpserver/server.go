@@ -187,11 +187,11 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 func (s *Server) addTool(t tools.Tool) {
 	handle := makeHandlerWithNotifier(t, s.notifier, s.wrapup, s.toolCalls)
 	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID, _ := s.ActiveEngagement()
 		s.noteIdentity(ctx)
 		if s.callHook != nil {
 			defer s.callHook(tools.IdentityName(ctx))()
 		}
-		taskID, _ := s.ActiveEngagement()
 		res, err := handle(ctx, req)
 		res = s.maskCredentials(ctx, taskID, t.Name, res)
 		s.releaseIfSessionEnded(ctx)
