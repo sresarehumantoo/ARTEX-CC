@@ -95,7 +95,7 @@ func TestListChanges(t *testing.T) {
 	if _, err := s.ClaimIntent(ctx, expID, intentID, "sess-a", tools.IntentLease); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DismissFinding(ctx, findingID, "false positive"); err != nil {
+	if err := s.DismissFinding(ctx, taskID, findingID, "false positive"); err != nil {
 		t.Fatal(err)
 	}
 	updates, err := s.ListChanges(ctx, expID, taskID, cursor, 100)

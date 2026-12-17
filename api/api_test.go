@@ -82,14 +82,14 @@ func (m *mockStore) AddFinding(context.Context, tools.FindingInput) (int64, int6
 func (m *mockStore) ListFindings(_ context.Context, _ int64) ([]tools.Finding, error) {
 	return m.listFindings, m.listFindingsErr
 }
-func (m *mockStore) FindingExists(context.Context, int64) (bool, error) { return false, nil }
+func (m *mockStore) FindingExists(context.Context, int64, int64) (bool, error) { return true, nil }
 func (m *mockStore) FindPotentialDuplicates(context.Context, int64, string, string, []int64) ([]tools.Finding, error) {
 	return nil, nil
 }
-func (m *mockStore) MergeFindings(context.Context, int64, []int64) (*tools.MergedFinding, error) {
+func (m *mockStore) MergeFindings(context.Context, int64, int64, []int64) (*tools.MergedFinding, error) {
 	return nil, nil
 }
-func (m *mockStore) DismissFinding(_ context.Context, _ int64, _ string) error {
+func (m *mockStore) DismissFinding(_ context.Context, _, _ int64, _ string) error {
 	return m.dismissErr
 }
 func (m *mockStore) GraphOverview(_ context.Context, _ int64) (*tools.Overview, error) {
@@ -207,7 +207,7 @@ func (m *mockStore) ListEngagements(context.Context) ([]tools.EngagementSummary,
 func (m *mockStore) GetEngagement(context.Context, int64) (*tools.EngagementDetail, error) {
 	return nil, nil
 }
-func (m *mockStore) BindFindingTraffic(context.Context, int64, string, string, string, int) error {
+func (m *mockStore) BindFindingTraffic(context.Context, int64, int64, string, string, string, int) error {
 	return nil
 }
 func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]tools.TrafficBinding, error) {

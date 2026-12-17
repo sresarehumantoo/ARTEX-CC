@@ -46,7 +46,7 @@ func (m *mockStore) ListFindings(_ context.Context, _ int64) ([]Finding, error) 
 	return nil, nil
 }
 
-func (m *mockStore) FindingExists(_ context.Context, _ int64) (bool, error) {
+func (m *mockStore) FindingExists(_ context.Context, _, _ int64) (bool, error) {
 	return true, nil
 }
 
@@ -278,7 +278,7 @@ func (m *mockStore) ListFindingsForReport(_ context.Context, _ int64) ([]ReportF
 	return nil, nil
 }
 
-func (m *mockStore) BindFindingTraffic(_ context.Context, _ int64, _, _, _ string, _ int) error {
+func (m *mockStore) BindFindingTraffic(_ context.Context, _, _ int64, _, _, _ string, _ int) error {
 	return nil
 }
 
@@ -342,11 +342,11 @@ func (m *mockStore) FindPotentialDuplicates(_ context.Context, _ int64, _, _ str
 	return nil, nil
 }
 
-func (m *mockStore) MergeFindings(_ context.Context, _ int64, _ []int64) (*MergedFinding, error) {
+func (m *mockStore) MergeFindings(_ context.Context, _, _ int64, _ []int64) (*MergedFinding, error) {
 	return nil, nil
 }
 
-func (m *mockStore) DismissFinding(_ context.Context, _ int64, _ string) error {
+func (m *mockStore) DismissFinding(_ context.Context, _, _ int64, _ string) error {
 	return nil
 }
 

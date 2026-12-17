@@ -32,7 +32,7 @@ func TestFindPotentialDuplicatesDB(t *testing.T) {
 	}
 	idor := add(taskID, expID, "Insecure Direct Object Reference", "medium", []int64{asset})
 	dismissed := add(taskID, expID, "idor", "high", []int64{asset})
-	if err := s.DismissFinding(ctx, dismissed, "false positive"); err != nil {
+	if err := s.DismissFinding(ctx, taskID, dismissed, "false positive"); err != nil {
 		t.Fatalf("DismissFinding: %v", err)
 	}
 	add(otherTask, otherExp, "IDOR", "high", []int64{asset})

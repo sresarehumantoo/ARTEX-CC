@@ -383,7 +383,7 @@ func TestDismissAfterReopenReopensGoal(t *testing.T) {
 	if got := goalState(t, s, goal); got != "met" {
 		t.Fatalf("goal after reopen = %q, want met on the other finding", got)
 	}
-	if err := s.DismissFinding(ctx, other, "false positive"); err != nil {
+	if err := s.DismissFinding(ctx, taskID, other, "false positive"); err != nil {
 		t.Fatal(err)
 	}
 	if got := goalState(t, s, goal); got != "open" {

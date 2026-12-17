@@ -27,10 +27,10 @@ type Store interface {
 	// Findings
 	AddFinding(ctx context.Context, f FindingInput) (findingID, nodeID int64, err error)
 	ListFindings(ctx context.Context, explorationID int64) ([]Finding, error)
-	FindingExists(ctx context.Context, findingID int64) (bool, error)
+	FindingExists(ctx context.Context, taskID, findingID int64) (bool, error)
 	FindPotentialDuplicates(ctx context.Context, explorationID int64, vulnclass, severity string, assetIDs []int64) ([]Finding, error)
-	MergeFindings(ctx context.Context, primaryID int64, secondaryIDs []int64) (*MergedFinding, error)
-	DismissFinding(ctx context.Context, findingID int64, reason string) error
+	MergeFindings(ctx context.Context, taskID, primaryID int64, secondaryIDs []int64) (*MergedFinding, error)
+	DismissFinding(ctx context.Context, taskID, findingID int64, reason string) error
 
 	// Exploration graph
 	GraphOverview(ctx context.Context, explorationID int64) (*Overview, error)
@@ -85,7 +85,7 @@ type Store interface {
 	GetEngagement(ctx context.Context, id int64) (*EngagementDetail, error)
 
 	// Finding-traffic bindings
-	BindFindingTraffic(ctx context.Context, findingID int64, snapshotID, role, note string, position int) error
+	BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error
 	ListFindingTraffic(ctx context.Context, findingID int64) ([]TrafficBinding, error)
 	// BoundSnapshotIDs lists every traffic snapshot some finding cites.
 	BoundSnapshotIDs(ctx context.Context) ([]string, error)

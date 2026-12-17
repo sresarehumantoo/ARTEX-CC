@@ -20,7 +20,7 @@ type evidenceMockStore struct {
 	scopeReason      string
 }
 
-func (m *evidenceMockStore) FindingExists(_ context.Context, _ int64) (bool, error) {
+func (m *evidenceMockStore) FindingExists(_ context.Context, _, _ int64) (bool, error) {
 	return m.findingExists, m.findingExistsErr
 }
 

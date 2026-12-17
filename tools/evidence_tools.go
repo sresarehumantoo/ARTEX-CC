@@ -104,7 +104,7 @@ func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 				return errResult("evidence too large (50 MB limit)"), nil
 			}
 
-			exists, err := store.FindingExists(ctx, findingID)
+			exists, err := store.FindingExists(ctx, taskID, findingID)
 			if err != nil {
 				return errResult("check finding: " + err.Error()), nil
 			}
@@ -378,7 +378,7 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 
 			if findingID > 0 {
-				exists, err := store.FindingExists(ctx, findingID)
+				exists, err := store.FindingExists(ctx, taskID, findingID)
 				if err != nil {
 					return errResult("check finding: " + err.Error()), nil
 				}
