@@ -97,7 +97,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			}
 
 			if id := pid(a.IntentID); id > 0 {
-				node, err := store.NodeDetail(ctx, id)
+				node, err := store.ExplorationNode(ctx, explorationID, id)
 				if err != nil || node == nil || node.Kind != KindIntent {
 					return errResult("intent_id must be an intent of this task"), nil
 				}

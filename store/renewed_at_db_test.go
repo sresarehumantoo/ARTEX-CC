@@ -23,7 +23,7 @@ func TestRenewIntentClaimsRefreshesRenewedAt(t *testing.T) {
 	stale := addIntent(t, s, expID, "renewed long ago")
 	fresh := addIntent(t, s, expID, "renewed just now")
 	for _, id := range []int64{stale, fresh} {
-		if _, err := s.ClaimIntent(ctx, id, "sess-a", time.Hour); err != nil {
+		if _, err := s.ClaimIntent(ctx, expID, id, "sess-a", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 	}

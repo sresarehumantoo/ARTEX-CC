@@ -71,11 +71,11 @@ func (m *mockStore) UpdateNodeState(_ context.Context, _ int64, _ string) error 
 	return nil
 }
 
-func (m *mockStore) ProveGoal(_ context.Context, _, _ int64) error {
+func (m *mockStore) ProveGoal(_ context.Context, _, _, _ int64) error {
 	return nil
 }
 
-func (m *mockStore) ClaimIntent(_ context.Context, id int64, owner string, lease time.Duration) (*IntentClaim, error) {
+func (m *mockStore) ClaimIntent(_ context.Context, _, id int64, owner string, lease time.Duration) (*IntentClaim, error) {
 	return &IntentClaim{NodeID: id, Owner: owner, ExpiresAt: time.Now().Add(lease)}, nil
 }
 
@@ -210,7 +210,7 @@ func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]
 	return out, nil
 }
 
-func (m *mockStore) UpdateNodeFields(_ context.Context, _ int64, _ string, _ map[string]any) error {
+func (m *mockStore) UpdateNodeFields(_ context.Context, _, _ int64, _ string, _ map[string]any) error {
 	return nil
 }
 

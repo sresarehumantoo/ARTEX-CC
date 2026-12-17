@@ -119,6 +119,10 @@ func (m *statefulMock) NodeDetail(_ context.Context, id int64) (*Node, error) {
 	return nil, nil
 }
 
+func (m *statefulMock) ExplorationNode(ctx context.Context, _, id int64) (*Node, error) {
+	return m.NodeDetail(ctx, id)
+}
+
 func (m *statefulMock) UpdateNodeState(_ context.Context, id int64, state string) error {
 	for i := range m.nodes {
 		if m.nodes[i].ID == id {
@@ -128,7 +132,7 @@ func (m *statefulMock) UpdateNodeState(_ context.Context, id int64, state string
 	return nil
 }
 
-func (m *statefulMock) UpdateNodeFields(_ context.Context, id int64, state string, merge map[string]any) error {
+func (m *statefulMock) UpdateNodeFields(_ context.Context, _, id int64, state string, merge map[string]any) error {
 	for i := range m.nodes {
 		if m.nodes[i].ID == id {
 			m.nodes[i].State = state

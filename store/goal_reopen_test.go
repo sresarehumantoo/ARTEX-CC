@@ -187,7 +187,7 @@ func TestProveGoalRefusesDeadFinding(t *testing.T) {
 		t.Fatalf("MergeFindings: %v", err)
 	}
 	for _, node := range []int64{dismissedNode, mergedNode} {
-		if err := s.ProveGoal(ctx, goal, node); !errors.Is(err, tools.ErrDeadEvidence) {
+		if err := s.ProveGoal(ctx, expID, goal, node); !errors.Is(err, tools.ErrDeadEvidence) {
 			t.Errorf("ProveGoal(node %d) = %v, want ErrDeadEvidence", node, err)
 		}
 	}
@@ -195,7 +195,7 @@ func TestProveGoalRefusesDeadFinding(t *testing.T) {
 		t.Fatalf("goal state after refused proofs = %q, want open", got)
 	}
 
-	if err := s.ProveGoal(ctx, goal, primaryNode); err != nil {
+	if err := s.ProveGoal(ctx, expID, goal, primaryNode); err != nil {
 		t.Fatalf("ProveGoal(live): %v", err)
 	}
 	if got := goalState(t, s, goal); got != "met" {
@@ -520,7 +520,7 @@ func TestConcurrentMergeAndProveGoalDoNotDeadlock(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-start
-			proveErr = s.ProveGoal(ctx, goal, n2)
+			proveErr = s.ProveGoal(ctx, expID, goal, n2)
 		})
 		close(start)
 		wg.Wait()
@@ -552,7 +552,7 @@ func TestConcurrentCrossedProveGoalsDoNotDeadlock(t *testing.T) {
 		for _, p := range [][2]int64{{g1, g2}, {g2, g1}} {
 			wg.Go(func() {
 				<-start
-				errs <- s.ProveGoal(ctx, p[0], p[1])
+				errs <- s.ProveGoal(ctx, expID, p[0], p[1])
 			})
 		}
 		close(start)

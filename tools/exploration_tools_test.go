@@ -98,7 +98,7 @@ func (m *explorationMockStore) AddEdge(_ context.Context, _ int64, _ string, _ i
 	return m.edgeErr
 }
 
-func (m *explorationMockStore) ProveGoal(_ context.Context, _, _ int64) error {
+func (m *explorationMockStore) ProveGoal(_ context.Context, _, _, _ int64) error {
 	return m.proveErr
 }
 

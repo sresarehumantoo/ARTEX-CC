@@ -126,7 +126,7 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (bodies stored as blobs are not searched)", factID, trafficID)), nil
 			}
 			merge, observed := verifiedFields(node, FactVerifiedTraffic, trafficID)
-			if err := store.UpdateNodeFields(ctx, factID, "", merge); err != nil {
+			if err := store.UpdateNodeFields(ctx, explorationID, factID, "", merge); err != nil {
 				return errResult("bind_fact_traffic failed: " + err.Error()), nil
 			}
 			return textResult(verifiedMessage(factID, "exchange "+trafficID, observed)), nil

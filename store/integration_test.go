@@ -240,7 +240,7 @@ func TestNodeLifecycle(t *testing.T) {
 		t.Fatalf("UpdateNodeState: %v", err)
 	}
 
-	if err := s.UpdateNodeFields(ctx, nodeID, "done", map[string]any{"result": "success"}); err != nil {
+	if err := s.UpdateNodeFields(ctx, expID, nodeID, "done", map[string]any{"result": "success"}); err != nil {
 		t.Fatalf("UpdateNodeFields: %v", err)
 	}
 

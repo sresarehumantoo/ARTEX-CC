@@ -167,19 +167,19 @@ func (s *Store) UpdateNodeState(ctx context.Context, nodeID int64, state string)
 	return err
 }
 
-// ClaimIntent atomically marks an intent running and owned by owner. It
-// succeeds when the intent is open, when it is running with no live claim, or
-// when owner already holds the claim (a renewal).
-func (s *Store) ClaimIntent(ctx context.Context, nodeID int64, owner string, lease time.Duration) (*tools.IntentClaim, error) {
+// ClaimIntent atomically marks an intent of explorationID running and owned
+// by owner. It succeeds when the intent is open, when it is running with no
+// live claim, or when owner already holds the claim (a renewal).
+func (s *Store) ClaimIntent(ctx context.Context, explorationID, nodeID int64, owner string, lease time.Duration) (*tools.IntentClaim, error) {
 	claim := &tools.IntentClaim{NodeID: nodeID, Owner: owner}
 	// A claim that fails leaves its target changes owned by the live holder,
 	// so recording their unowned window first is a no-op then.
 	err := s.QueryRowContext(ctx,
 		`WITH prev AS (
 			SELECT id, state, owner, claim_expires_at
-			FROM exploration_nodes WHERE id = $1 AND kind = 'intent'
+			FROM exploration_nodes WHERE id = $1 AND kind = 'intent' AND exploration_id = $4
 			FOR UPDATE
-		), `+closeUnownedWindowsCTE(`tc.intent_id = $1 AND n.state IN ('open', 'running')`)+`
+		), `+closeUnownedWindowsCTE(`tc.intent_id = $1 AND n.exploration_id = $4 AND n.state IN ('open', 'running')`)+`
 		UPDATE exploration_nodes n
 		SET state = 'running', owner = $2, claim_expires_at = now() + make_interval(secs => $3), claim_renewed_at = now()
 		FROM prev
@@ -191,7 +191,7 @@ func (s *Store) ClaimIntent(ctx context.Context, nodeID int64, owner string, lea
 				AND prev.claim_expires_at IS NOT NULL AND prev.claim_expires_at > now(),
 			prev.state = 'running' AND prev.owner IS DISTINCT FROM $2 AND COALESCE(prev.owner, '') <> '',
 			COALESCE(prev.owner, '')`,
-		nodeID, owner, lease.Seconds(),
+		nodeID, owner, lease.Seconds(), explorationID,
 	).Scan(&claim.ExpiresAt, &claim.Renewed, &claim.TookOver, &claim.PreviousOwner)
 	if err == nil {
 		return claim, nil
@@ -203,8 +203,8 @@ func (s *Store) ClaimIntent(ctx context.Context, nodeID int64, owner string, lea
 	var kind, state, holder string
 	var expires sql.NullTime
 	err = s.QueryRowContext(ctx,
-		`SELECT kind, state, COALESCE(owner, ''), claim_expires_at FROM exploration_nodes WHERE id = $1`,
-		nodeID,
+		`SELECT kind, state, COALESCE(owner, ''), claim_expires_at FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`,
+		nodeID, explorationID,
 	).Scan(&kind, &state, &holder, &expires)
 	switch {
 	case err == sql.ErrNoRows:
@@ -329,10 +329,11 @@ func (s *Store) ReleaseHolderClaims(ctx context.Context, holder string) (int64, 
 	return res.RowsAffected()
 }
 
-// UpdateNodeFields sets the node state when state is set and merges
-// payloadMerge into its payload, removing the keys whose value is nil, in one
-// statement so a concurrent reopen sees either none or all of the change.
-func (s *Store) UpdateNodeFields(ctx context.Context, nodeID int64, state string, payloadMerge map[string]any) error {
+// UpdateNodeFields sets the state of a node of explorationID when state is
+// set and merges payloadMerge into its payload, removing the keys whose value
+// is nil, in one statement so a concurrent reopen sees either none or all of
+// the change.
+func (s *Store) UpdateNodeFields(ctx context.Context, explorationID, nodeID int64, state string, payloadMerge map[string]any) error {
 	var sets []string
 	var args []any
 	if state != "" {
@@ -364,11 +365,21 @@ func (s *Store) UpdateNodeFields(ctx context.Context, nodeID int64, state string
 	if len(sets) == 0 {
 		return nil
 	}
-	args = append(args, nodeID)
-	_, err := s.ExecContext(ctx,
-		fmt.Sprintf("UPDATE exploration_nodes SET %s WHERE id = $%d", strings.Join(sets, ", "), len(args)),
+	args = append(args, nodeID, explorationID)
+	res, err := s.ExecContext(ctx,
+		fmt.Sprintf("UPDATE exploration_nodes SET %s WHERE id = $%d AND exploration_id = $%d", strings.Join(sets, ", "), len(args)-1, len(args)),
 		args...)
-	return err
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("node %d: %w", nodeID, tools.ErrNodeNotFound)
+	}
+	return nil
 }
 
 func (s *Store) AddEdge(ctx context.Context, from int64, rel string, to int64) error {
@@ -382,13 +393,14 @@ func (s *Store) AddEdge(ctx context.Context, from int64, rel string, to int64) e
 	return s.Link(explorationID, from, rel, to)
 }
 
-// ProveGoal links evidenceID to goalID with a proves edge and marks the goal
-// met, refusing evidence that is dismissed or a merged finding. The evidence
-// row lock makes a concurrent dismissal either wait for the edge (and revoke
-// it) or commit first (and be seen here). Goal nodes are locked after other
-// nodes and in id order, as merges and dismissals lock them, so evidence that
-// is itself a goal is locked alongside goalID rather than before it.
-func (s *Store) ProveGoal(ctx context.Context, goalID, evidenceID int64) error {
+// ProveGoal links evidenceID to goalID, both nodes of explorationID, with a
+// proves edge and marks the goal met, refusing evidence that is dismissed or
+// a merged finding. The evidence row lock makes a concurrent dismissal either
+// wait for the edge (and revoke it) or commit first (and be seen here). Goal
+// nodes are locked after other nodes and in id order, as merges and
+// dismissals lock them, so evidence that is itself a goal is locked alongside
+// goalID rather than before it.
+func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID int64) error {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -396,21 +408,34 @@ func (s *Store) ProveGoal(ctx context.Context, goalID, evidenceID int64) error {
 	defer tx.Rollback() //nolint:errcheck
 
 	if _, err := tx.ExecContext(ctx,
-		`SELECT id FROM exploration_nodes WHERE id = $1 AND kind <> $2 FOR SHARE`,
-		evidenceID, KindGoal); err != nil {
+		`SELECT id FROM exploration_nodes WHERE id = $1 AND kind <> $2 AND exploration_id = $3 FOR SHARE`,
+		evidenceID, KindGoal, explorationID); err != nil {
 		return fmt.Errorf("lock evidence node %d: %w", evidenceID, err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`SELECT id FROM exploration_nodes WHERE id = $1 OR (id = $2 AND kind = $3)
+		`SELECT id FROM exploration_nodes WHERE (id = $1 OR (id = $2 AND kind = $3)) AND exploration_id = $4
 		 ORDER BY id FOR NO KEY UPDATE`,
-		goalID, evidenceID, KindGoal); err != nil {
+		goalID, evidenceID, KindGoal, explorationID); err != nil {
 		return fmt.Errorf("lock goal %d: %w", goalID, err)
 	}
-	var explorationID int64
+	var isGoal bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT kind = $3 FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`, goalID, explorationID, KindGoal,
+	).Scan(&isGoal)
+	if err == sql.ErrNoRows || (err == nil && !isGoal) {
+		return fmt.Errorf("goal_id %d is not a goal in this engagement", goalID)
+	}
+	if err != nil {
+		return fmt.Errorf("goal %d: %w", goalID, err)
+	}
 	var state string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT exploration_id, state FROM exploration_nodes WHERE id = $1`, evidenceID,
-	).Scan(&explorationID, &state); err != nil {
+	err = tx.QueryRowContext(ctx,
+		`SELECT state FROM exploration_nodes WHERE id = $1 AND exploration_id = $2`, evidenceID, explorationID,
+	).Scan(&state)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("evidence_id %d is not a node in this engagement", evidenceID)
+	}
+	if err != nil {
 		return fmt.Errorf("evidence node %d: %w", evidenceID, err)
 	}
 	var deadFinding bool
@@ -1045,9 +1070,10 @@ func (s *Store) AddIntents(ctx context.Context, explorationID int64, intents []t
 		return nil, err
 	}
 
-	var assetIDs []int64
+	var assetIDs, parentIDs []int64
 	for _, it := range intents {
 		assetIDs = append(assetIDs, it.AssetIDs...)
+		parentIDs = append(parentIDs, it.ParentIDs...)
 	}
 	assetExists := map[int64]bool{}
 	if len(assetIDs) > 0 {
@@ -1068,6 +1094,11 @@ func (s *Store) AddIntents(ctx context.Context, explorationID int64, intents []t
 			return nil, err
 		}
 	}
+	parentExists, err := queryIDs(ctx, tx,
+		`SELECT id FROM exploration_nodes WHERE id = ANY($1) AND exploration_id = $2`, parentIDs, explorationID)
+	if err != nil {
+		return nil, err
+	}
 
 	res := &tools.IntentsResult{IDs: make([]int64, len(intents)), Errors: map[int]string{}}
 	matched := map[int64]bool{}
@@ -1076,6 +1107,12 @@ items:
 		for _, a := range it.AssetIDs {
 			if !assetExists[a] {
 				res.Errors[i] = fmt.Sprintf("asset_id %d does not exist", a)
+				continue items
+			}
+		}
+		for _, p := range it.ParentIDs {
+			if !parentExists[p] {
+				res.Errors[i] = fmt.Sprintf("parent_id %d does not exist", p)
 				continue items
 			}
 		}

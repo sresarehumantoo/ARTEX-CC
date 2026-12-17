@@ -32,7 +32,7 @@ func TestRenewIntentClaimsOnlyForHolder(t *testing.T) {
 		t.Fatalf("AddNode: %v", err)
 	}
 	for id, owner := range map[int64]string{own: "sess-a", sub: "sess-a/owner:x", other: "sess-ab"} {
-		if _, err := s.ClaimIntent(ctx, id, owner, time.Minute); err != nil {
+		if _, err := s.ClaimIntent(ctx, expID, id, owner, time.Minute); err != nil {
 			t.Fatalf("ClaimIntent(%d, %s): %v", id, owner, err)
 		}
 	}
@@ -55,7 +55,7 @@ func TestRenewIntentClaimsOnlyForHolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddNode: %v", err)
 	}
-	if _, err := s.ClaimIntent(ctx, sibling, "sess-a/owner:y", time.Minute); err != nil {
+	if _, err := s.ClaimIntent(ctx, expID, sibling, "sess-a/owner:y", time.Minute); err != nil {
 		t.Fatalf("ClaimIntent: %v", err)
 	}
 	_, siblingBefore := claimExpiry(t, s, sibling)
@@ -89,7 +89,7 @@ func TestRenewIntentClaimsLapsedAndTakenOver(t *testing.T) {
 		t.Fatalf("AddNode: %v", err)
 	}
 	for _, id := range []int64{lapsed, taken, done} {
-		if _, err := s.ClaimIntent(ctx, id, "sess-a", time.Minute); err != nil {
+		if _, err := s.ClaimIntent(ctx, expID, id, "sess-a", time.Minute); err != nil {
 			t.Fatalf("ClaimIntent: %v", err)
 		}
 	}
@@ -97,10 +97,10 @@ func TestRenewIntentClaimsLapsedAndTakenOver(t *testing.T) {
 		`UPDATE exploration_nodes SET claim_expires_at = now() - interval '1 minute' WHERE id IN ($1, $2)`, lapsed, taken); err != nil {
 		t.Fatalf("expire claims: %v", err)
 	}
-	if _, err := s.ClaimIntent(ctx, taken, "sess-b", time.Minute); err != nil {
+	if _, err := s.ClaimIntent(ctx, expID, taken, "sess-b", time.Minute); err != nil {
 		t.Fatalf("takeover: %v", err)
 	}
-	if err := s.UpdateNodeFields(ctx, done, "done", nil); err != nil {
+	if err := s.UpdateNodeFields(ctx, expID, done, "done", nil); err != nil {
 		t.Fatalf("UpdateNodeFields: %v", err)
 	}
 	_, takenBefore := claimExpiry(t, s, taken)

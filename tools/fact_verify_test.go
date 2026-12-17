@@ -19,7 +19,7 @@ func (m *factVerifyStore) ListHints(_ context.Context, _ int64) ([]Hint, error) 
 	return m.hints, nil
 }
 
-func (m *factVerifyStore) UpdateNodeFields(_ context.Context, _ int64, _ string, merge map[string]any) error {
+func (m *factVerifyStore) UpdateNodeFields(_ context.Context, _, _ int64, _ string, merge map[string]any) error {
 	m.updated = merge
 	return nil
 }

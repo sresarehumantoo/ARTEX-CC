@@ -339,7 +339,7 @@ func makeBindFactEvidence(es *evidence.Store, store Store, taskID, explorationID
 					"quote output lines the target produced rather than ones repeating a command, or prove the goal with a finding", factID, why)), nil
 			}
 			merge, observed := verifiedFields(node, FactVerifiedEvidence, evidenceID)
-			if err := store.UpdateNodeFields(ctx, factID, "", merge); err != nil {
+			if err := store.UpdateNodeFields(ctx, explorationID, factID, "", merge); err != nil {
 				return errResult("bind_fact_evidence failed: " + err.Error()), nil
 			}
 			return textResult(verifiedMessage(factID, "the output of evidence "+evidenceID, observed)), nil
