@@ -260,10 +260,16 @@ func isHex(c byte) bool {
 }
 
 func isWord(r rune) bool {
-	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) || kanaMark(r) {
 		return false
 	}
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// kanaMark reports the prolonged sound mark and the half-width one and voiced
+// sound marks, which are letters of script Common rather than Katakana.
+func kanaMark(r rune) bool {
+	return r == 0x30FC || r == 0xFF70 || r == 0xFF9E || r == 0xFF9F
 }
 
 func (e *Engine) replace(c *compiled, v string) string {
