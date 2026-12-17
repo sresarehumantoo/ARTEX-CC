@@ -60,10 +60,21 @@ func (c *credStore) ExportEngagementData(context.Context, int64) (*tools.Engagem
 	}, nil
 }
 
+func (c *credStore) GetEngagement(_ context.Context, id int64) (*tools.EngagementDetail, error) {
+	return &tools.EngagementDetail{EngagementSummary: tools.EngagementSummary{
+		ID: id, ExplorationID: id, Goal: "log in as admin with Correct-Horse-9, not Tr0ub4dor&3",
+	}}, nil
+}
+
 func callText(t *testing.T, srv *Server, name string) (string, bool) {
 	t.Helper()
+	return callTextArgs(t, srv, name, `{}`)
+}
+
+func callTextArgs(t *testing.T, srv *Server, name, args string) (string, bool) {
+	t.Helper()
 	resp := srv.MCPServer().HandleMessage(context.Background(), json.RawMessage(
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`))
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`))
 	b, err := json.Marshal(resp)
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +201,20 @@ func TestToolResultsMaskedForTheEngagementTheCallStartedIn(t *testing.T) {
 	srv = New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true))
 	if got, _ := callText(t, srv, "switched_mid_call"); got != "engagement 1 login: [REDACTED:credential]" {
 		t.Errorf("got %q, want engagement 1's password masked", got)
+	}
+}
+
+func TestSwitchEngagementMaskedWithBothEngagementsPasswords(t *testing.T) {
+	t.Parallel()
+	st := &credStore{byTask: map[int64][]tools.Credential{
+		1: {{ID: 1, Password: "Tr0ub4dor&3"}},
+		2: {{ID: 2, Password: "Correct-Horse-9"}},
+	}}
+	srv := New(tools.NewRegistry(), WithEngagement(st, 1, 1), WithMaskCredentials(true))
+	got, isErr := callTextArgs(t, srv, "switch_engagement", `{"task_id":2}`)
+	want := "switched to engagement 2 (exploration 2): log in as admin with [REDACTED:credential], not [REDACTED:credential]"
+	if got != want || isErr {
+		t.Errorf("got %q (error %v), want %q", got, isErr, want)
 	}
 }
 

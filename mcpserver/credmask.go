@@ -32,14 +32,22 @@ func WithMaskCredentials(on bool) Option {
 // maskCredentials masks, in every text block of res, each stored password of
 // engagement taskID that redact.Distinctive accepts, wherever it appears as a
 // whole token. taskID is read as the call starts, since switch_engagement can
-// change the active engagement while a tool runs. The credential tools and
-// the password fields of export_engagement's credential records are left as
-// they are. When the passwords cannot be listed the result is withheld.
+// change the active engagement while a tool runs. switch_engagement's own
+// result describes the engagement it switched to, so that engagement's
+// passwords are masked in it too. The credential tools and the password
+// fields of export_engagement's credential records are left as they are.
+// When the passwords cannot be listed the result is withheld.
 func (s *Server) maskCredentials(ctx context.Context, taskID int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
 	if !s.maskCreds || res == nil || credentialTools[tool] {
 		return res
 	}
-	e, err := s.credentialMasker(ctx, taskID, tool)
+	taskIDs := []int64{taskID}
+	if tool == "switch_engagement" {
+		if now, _ := s.ActiveEngagement(); now != taskID {
+			taskIDs = append(taskIDs, now)
+		}
+	}
+	e, err := s.credentialMasker(ctx, taskIDs, tool)
 	if err != nil {
 		slog.Warn("tool result withheld: stored passwords could not be listed to mask them", "tool", tool, "err", err)
 		return mcp.NewToolResultError(redact.SkippedMarker + " tool result withheld: ARTEX_MCP_MASK_CREDENTIALS is on and the stored passwords could not be listed to mask them")
@@ -62,7 +70,7 @@ func (s *Server) maskResourceText(ctx context.Context, taskID int64, text string
 	if !s.maskCreds {
 		return text, nil
 	}
-	e, err := s.credentialMasker(ctx, taskID, "")
+	e, err := s.credentialMasker(ctx, []int64{taskID}, "")
 	if err != nil {
 		slog.Warn("resource withheld: stored passwords could not be listed to mask them", "err", err)
 		return "", errors.New(redact.SkippedMarker + " resource withheld: ARTEX_MCP_MASK_CREDENTIALS is on and the stored passwords could not be listed to mask them")
@@ -74,13 +82,22 @@ func (s *Server) maskResourceText(ctx context.Context, taskID int64, text string
 }
 
 // credentialMasker returns nil when there is nothing to mask.
-func (s *Server) credentialMasker(ctx context.Context, taskID int64, tool string) (*redact.Engine, error) {
-	if s.store == nil || taskID <= 0 {
+func (s *Server) credentialMasker(ctx context.Context, taskIDs []int64, tool string) (*redact.Engine, error) {
+	if s.store == nil {
 		return nil, nil
 	}
-	passwords, unreadable, err := s.store.CredentialPasswords(ctx, taskID)
-	if err != nil {
-		return nil, err
+	var passwords []string
+	unreadable := 0
+	for _, id := range taskIDs {
+		if id <= 0 {
+			continue
+		}
+		p, n, err := s.store.CredentialPasswords(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		passwords = append(passwords, p...)
+		unreadable += n
 	}
 	if unreadable > 0 && !s.unreadableSeen.Swap(true) {
 		slog.Warn("stored passwords that cannot be decrypted are not masked in tool results", "count", unreadable)
