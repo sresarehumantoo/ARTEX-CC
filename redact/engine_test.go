@@ -424,6 +424,7 @@ func TestJSONObjectKeys(t *testing.T) {
 		{"regex matches keys", []Rule{{ID: "r", In: j, Regex: `sk-[a-z0-9]+`}}, `{"sk-abc1":"v"}`, `{"[REDACTED:secret]":"v"}`},
 		{"keyed rule leaves keys", []Rule{{ID: "r", In: j, Keys: []string{"*token*"}, Regex: `.+`}}, `{"access_token":"abc"}`, `{"access_token":"[REDACTED:secret]"}`},
 		{"path rule leaves keys", []Rule{{ID: "r", In: j, JSONPaths: []string{"a"}, Regex: `.+`}}, `{"a":{"b":1}}`, `{"a":{"b":1}}`},
+		{"body rule leaves keys", []Rule{{ID: "t", In: []string{"body"}, Values: []string{"SecretPassw0rd!"}}, {ID: "k", In: j, Keys: []string{"pw"}}}, `{"SecretPassw0rd!":1,"pw":"x"}`, `{"SecretPassw0rd!":1,"pw":"[REDACTED:secret]"}`},
 		{"except_keys rule leaves keys", []Rule{{ID: "r", In: j, ExceptKeys: []string{"id"}, Regex: `.+`}}, `{"id":"1","name":"x"}`, `{"id":"1","name":"[REDACTED:secret]"}`},
 		{"whole value rule leaves keys", []Rule{{ID: "r", In: j, Keys: []string{"*"}}}, `{"k":"v"}`, `{"k":"[REDACTED:secret]"}`},
 		{"keyed rules still see the original key", []Rule{{ID: "r", In: j, Values: []string{"pw-SecretPassw0rd"}}, {ID: "k", In: j, Keys: []string{"pw-*"}, Type: "k"}}, `{"pw-SecretPassw0rd":"v"}`, `{"[REDACTED:secret]":"[REDACTED:k]"}`},
