@@ -96,6 +96,10 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 	if _, err := s.MergeFindings(ctx, otherTask, other, []int64{otherMerged}); err != nil {
 		t.Fatal(err)
 	}
+	otherDone, err := s.AddNode(ctx, otherExp, KindIntent, map[string]any{"summary": "done"}, 5, "done", "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	content := base64.StdEncoding.EncodeToString([]byte("poc"))
 
 	before, otherBefore := snapshot(taskID, expID), snapshot(otherTask, otherExp)
@@ -114,7 +118,15 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 		{"cancel_intent", otherIntent, func(id int64) map[string]any {
 			return map[string]any{"node_id": id, "reason": "stale", "owner": "sess-a"}
 		}},
+		{"start_intent", otherDone, func(id int64) map[string]any { return map[string]any{"node_id": id, "owner": "sess-a"} }},
+		{"complete_intent", otherDone, func(id int64) map[string]any {
+			return map[string]any{"node_id": id, "result": "done", "owner": "sess-a"}
+		}},
+		{"cancel_intent", otherDone, func(id int64) map[string]any {
+			return map[string]any{"node_id": id, "reason": "stale", "owner": "sess-a"}
+		}},
 		{"add_intent", otherFact, func(id int64) map[string]any { return map[string]any{"summary": "next", "parent_ids": []int64{id}} }},
+		{"add_intent", otherGoal, func(id int64) map[string]any { return map[string]any{"summary": "next", "parent_ids": []int64{id}} }},
 		{"record_fact", otherIntent, func(id int64) map[string]any {
 			return map[string]any{"facts": []map[string]any{{"summary": "seen", "intent_id": id}}}
 		}},
