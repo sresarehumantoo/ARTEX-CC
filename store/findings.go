@@ -392,14 +392,14 @@ const mergeAttempts = 5
 var errMergeChainChanged = errors.New("merge chain changed")
 
 // mergeChain returns the merged_into chain above id, read without locks. It
-// stops at a missing finding or a repeated id, leaving those errors to the
-// locked walk.
-func mergeChain(ctx context.Context, tx *sql.Tx, id int64) ([]int64, error) {
+// stops at a finding that is missing or not taskID's, or at a repeated id,
+// leaving those errors to the locked walk.
+func mergeChain(ctx context.Context, tx *sql.Tx, taskID, id int64) ([]int64, error) {
 	var chain []int64
 	seen := map[int64]bool{id: true}
 	for {
 		var next sql.NullInt64
-		err := tx.QueryRowContext(ctx, "SELECT merged_into FROM findings WHERE id = $1", id).Scan(&next)
+		err := tx.QueryRowContext(ctx, "SELECT merged_into FROM findings WHERE id = $1 AND task_id = $2", id, taskID).Scan(&next)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (!next.Valid || seen[next.Int64])) {
 			return chain, nil
 		}
@@ -419,7 +419,7 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	}
 	defer tx.Rollback()
 
-	chain, err := mergeChain(ctx, tx, primaryID)
+	chain, err := mergeChain(ctx, tx, taskID, primaryID)
 	if err != nil {
 		return nil, err
 	}
@@ -440,6 +440,9 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			}
 			if slices.Contains(secondaryIDs, id) {
 				return nil, fmt.Errorf("secondary finding %d: %w", id, err)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("primary finding %d was merged into finding %d, which is not a finding of this engagement; pick a live finding as primary_id", primaryID, id)
 			}
 			return nil, fmt.Errorf("finding %d (merge target of %d): %w", id, primaryID, err)
 		}
@@ -542,7 +545,7 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	}
 
 	// A primary without an endpoint of its own takes over the fingerprint of
-	// the lowest merged id of its engagement that has one, so the merge does
+	// the lowest merged id that has one, so the merge does
 	// not let the same issue be filed again. A primary superseded by a reopen
 	// does not, as reopening cleared its fingerprint for the redo.
 	if len(merging) > 0 {
@@ -551,7 +554,6 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			       parameter = s.parameter, operation = s.operation
 			FROM (SELECT fingerprint, method, path, parameter, operation FROM findings
 			      WHERE id = ANY($2) AND fingerprint IS NOT NULL
-			        AND task_id = (SELECT task_id FROM findings WHERE id = $1)
 			      ORDER BY id LIMIT 1) s
 			WHERE p.id = $1 AND p.fingerprint IS NULL
 			  AND p.method = '' AND p.path = '' AND p.parameter = '' AND p.operation = ''

@@ -160,21 +160,12 @@ func TestMergeLeavesPrimaryKeylessDB(t *testing.T) {
 	s := testDB(t)
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "fingerprint-merge-keep")
-	otherTask, otherExp := testEngagement(t, s, "fingerprint-merge-other")
 	wantKeyless := func(what string, id int64, path string) {
 		t.Helper()
 		if fp, p := findingFingerprint(t, s, id), findingPath(t, s, id); fp != "" || p != path {
 			t.Errorf("%s: primary has fingerprint %q at %q, want none at %q", what, fp, p, path)
 		}
 	}
-
-	addAt(t, s, otherTask, otherExp, "fp-x", "/held")
-	crossPrimary := addAt(t, s, otherTask, otherExp, "", "")
-	crossSecondary := addAt(t, s, taskID, expID, "fp-x", "/elsewhere")
-	if _, err := s.MergeFindings(ctx, otherTask, crossPrimary, []int64{crossSecondary}); err == nil {
-		t.Fatal("merged another engagement's secondary")
-	}
-	wantKeyless("another engagement's secondary", crossPrimary, "")
 
 	intent := doneIntent(t, s, expID, "found")
 	superseded, _, err := s.AddFinding(ctx, tools.FindingInput{

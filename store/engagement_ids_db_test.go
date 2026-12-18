@@ -92,6 +92,10 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 	own, ownNode := finding(taskID, expID)
 	otherGoal, otherFact, otherIntent := node(otherExp, KindGoal), node(otherExp, KindFact), node(otherExp, KindIntent)
 	other, otherNode := finding(otherTask, otherExp)
+	otherMerged, _ := finding(otherTask, otherExp)
+	if _, err := s.MergeFindings(ctx, otherTask, other, []int64{otherMerged}); err != nil {
+		t.Fatal(err)
+	}
 	content := base64.StdEncoding.EncodeToString([]byte("poc"))
 
 	before, otherBefore := snapshot(taskID, expID), snapshot(otherTask, otherExp)
@@ -123,6 +127,9 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 		}},
 		{"merge_findings", other, func(id int64) map[string]any {
 			return map[string]any{"primary_id": own, "finding_ids": []int64{own, id}}
+		}},
+		{"merge_findings", otherMerged, func(id int64) map[string]any {
+			return map[string]any{"primary_id": id, "finding_ids": []int64{id, own}}
 		}},
 		{"bind_finding_traffic", other, func(id int64) map[string]any { return map[string]any{"finding_id": id, "snapshot_id": "ex-1"} }},
 		{"save_evidence", other, func(id int64) map[string]any {
@@ -237,6 +244,17 @@ func TestStoreWritesRefuseOtherEngagementsIDs(t *testing.T) {
 	}
 	if _, err := s.MergeFindings(ctx, taskID, own, []int64{other}); err == nil {
 		t.Error("MergeFindings accepted another engagement's finding")
+	}
+	legacy, _, err := s.AddFinding(ctx, tools.FindingInput{TaskID: taskID, ExplorationID: expID, VulnClass: "xss", Severity: "low", Summary: "xss"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ExecContext(ctx, `UPDATE findings SET merged_into = $1 WHERE id = $2`, other, legacy); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("primary finding %d was merged into finding %d, which is not a finding of this engagement", legacy, other)
+	if _, err := s.MergeFindings(ctx, taskID, legacy, []int64{own}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("MergeFindings into a finding merged across engagements: %v", err)
 	}
 	if err := s.BindFindingTraffic(ctx, taskID, other, "ex-1", "proof", "", 0); err == nil {
 		t.Error("BindFindingTraffic accepted another engagement's finding")
