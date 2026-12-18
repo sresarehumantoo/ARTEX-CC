@@ -124,7 +124,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			findingID, nodeID, err := store.AddFinding(ctx, input)
 			var dup *DuplicateFindingError
 			if errors.As(err, &dup) {
-				renewHeldIntents(ctx, store, a.Owner, []int64{input.IntentID})
+				renewHeldIntents(ctx, store, explorationID, a.Owner, []int64{input.IntentID})
 				assets := slices.Compact(slices.Sorted(slices.Values(input.AssetIDs)))
 				return jsonResult(map[string]any{
 					"duplicate_of": dup.Existing.ID,
@@ -146,7 +146,7 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			renewHeldIntents(ctx, store, a.Owner, []int64{input.IntentID})
+			renewHeldIntents(ctx, store, explorationID, a.Owner, []int64{input.IntentID})
 
 			resp := map[string]any{"finding_id": findingID, "node_id": nodeID}
 			if len(dupes) > 0 {

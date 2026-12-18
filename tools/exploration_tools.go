@@ -317,7 +317,7 @@ func makeRecordFact(store Store, explorationID int64) Tool {
 			}
 
 			ids, errs := runBatch(a.Facts, recordOne)
-			renewHeldIntents(ctx, store, a.Owner, worked)
+			renewHeldIntents(ctx, store, explorationID, a.Owner, worked)
 			isBatch := len(a.Facts) > 1
 			return singleOrBatchReturn(ids, errs, isBatch, "fact")
 		},

@@ -220,13 +220,13 @@ func (s *Store) ClaimIntent(ctx context.Context, explorationID, nodeID int64, ow
 	}
 }
 
-// RenewIntentClaims extends the lease on the given intents that are still
-// running under holder or an owner subdividing it, including lapsed claims
-// nobody has taken over. Claims renewed by their holder within the last half
-// lease, with more than half a lease left, are not touched, which keeps each
-// write from bumping the intent in list_changes.
-func (s *Store) RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder string, lease time.Duration) error {
-	const held = `n.id = ANY($1) AND n.kind = 'intent' AND n.state = 'running'
+// RenewIntentClaims extends the lease on the given intents of explorationID
+// that are still running under holder or an owner subdividing it, including
+// lapsed claims nobody has taken over. Claims renewed by their holder within
+// the last half lease, with more than half a lease left, are not touched,
+// which keeps each write from bumping the intent in list_changes.
+func (s *Store) RenewIntentClaims(ctx context.Context, explorationID int64, nodeIDs []int64, holder string, lease time.Duration) error {
+	const held = `n.id = ANY($1) AND n.exploration_id = $4 AND n.kind = 'intent' AND n.state = 'running'
 		AND (n.owner = $2 OR starts_with(n.owner, $2 || '/owner:')) AND n.claim_expires_at IS NOT NULL`
 	_, err := s.ExecContext(ctx,
 		`WITH `+closeUnownedWindowsCTE(`tc.intent_id = ANY($1) AND `+held)+`
@@ -235,7 +235,7 @@ func (s *Store) RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder s
 		 WHERE `+held+`
 		   AND (n.claim_expires_at < now() + make_interval(secs => $3 / 2)
 		     OR COALESCE(n.claim_renewed_at, '-infinity') < now() - make_interval(secs => $3 / 2))`,
-		nodeIDs, holder, lease.Seconds())
+		nodeIDs, holder, lease.Seconds(), explorationID)
 	return err
 }
 

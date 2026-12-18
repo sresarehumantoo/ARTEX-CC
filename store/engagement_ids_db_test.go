@@ -200,6 +200,40 @@ func TestToolsRefuseOtherEngagementsIDs(t *testing.T) {
 	}
 }
 
+func TestRecordCoverageRenewsOnlyThisEngagementsClaims(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "engagement-ids-renew")
+	_, otherExp := testEngagement(t, s, "engagement-ids-renew-other")
+	reg := tools.NewRegistry()
+	tools.RegisterAll(reg, s, taskID, expID)
+	tool, _ := reg.Lookup("record_coverage")
+	holder, err := tools.ClaimOwner(ctx, "sess-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name    string
+		exp     int64
+		renewed bool
+	}{{"other engagement's", otherExp, false}, {"this engagement's", expID, true}} {
+		intent := addIntent(t, s, c.exp, c.name)
+		if _, err := s.ClaimIntent(ctx, c.exp, intent, holder, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		in, _ := json.Marshal(map[string]any{"surface": "/login", "risk_area": "sqli", "outcome": "needs_follow_up", "intent_id": intent, "owner": "sess-a"})
+		if r, err := tool.Run(ctx, in); err != nil || r.IsError {
+			t.Fatalf("record_coverage: %v %+v", err, r)
+		}
+		_, expires := claimExpiry(t, s, intent)
+		if renewed := time.Until(expires.Time) > 2*time.Minute; renewed != c.renewed {
+			t.Errorf("%s intent: claim expires in %s, renewed %v, want %v", c.name, time.Until(expires.Time), renewed, c.renewed)
+		}
+	}
+}
+
 func TestStoreWritesRefuseOtherEngagementsIDs(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)

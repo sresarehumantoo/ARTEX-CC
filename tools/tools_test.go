@@ -79,7 +79,7 @@ func (m *mockStore) ClaimIntent(_ context.Context, _, id int64, owner string, le
 	return &IntentClaim{NodeID: id, Owner: owner, ExpiresAt: time.Now().Add(lease)}, nil
 }
 
-func (m *mockStore) RenewIntentClaims(_ context.Context, _ []int64, _ string, _ time.Duration) error {
+func (m *mockStore) RenewIntentClaims(_ context.Context, _ int64, _ []int64, _ string, _ time.Duration) error {
 	return nil
 }
 

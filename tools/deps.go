@@ -38,7 +38,7 @@ type Store interface {
 	AddFact(ctx context.Context, explorationID, intentID int64, payload map[string]any, anchors []int64) (int64, error)
 	UpdateNodeState(ctx context.Context, nodeID int64, state string) error
 	ClaimIntent(ctx context.Context, explorationID, nodeID int64, owner string, lease time.Duration) (*IntentClaim, error)
-	RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder string, lease time.Duration) error
+	RenewIntentClaims(ctx context.Context, explorationID int64, nodeIDs []int64, holder string, lease time.Duration) error
 	ListNodes(ctx context.Context, explorationID int64, kind string, limit int) ([]Node, error)
 	NodeDetail(ctx context.Context, nodeID int64) (*Node, error)
 	ExplorationNode(ctx context.Context, explorationID, nodeID int64) (*Node, error)

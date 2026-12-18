@@ -36,7 +36,7 @@ func TestRenewIntentClaimsRefreshesRenewedAt(t *testing.T) {
 	}
 	_, freshUpdated := renewedAt(t, s, fresh)
 
-	if err := s.RenewIntentClaims(ctx, []int64{stale, fresh}, "sess-a", time.Hour); err != nil {
+	if err := s.RenewIntentClaims(ctx, expID, []int64{stale, fresh}, "sess-a", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if renewed, _ := renewedAt(t, s, stale); time.Since(renewed) > time.Minute {

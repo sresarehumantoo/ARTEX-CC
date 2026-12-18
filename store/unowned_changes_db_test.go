@@ -168,13 +168,13 @@ func TestRenewAfterLapseRecordsWindow(t *testing.T) {
 	change := recordOn(t, s, expID, intent, "svc")
 	lapseClaim(t, s, intent, 3*time.Minute)
 
-	if err := s.RenewIntentClaims(ctx, []int64{intent}, "sess-b", time.Hour); err != nil {
+	if err := s.RenewIntentClaims(ctx, expID, []int64{intent}, "sess-b", time.Hour); err != nil {
 		t.Fatalf("RenewIntentClaims: %v", err)
 	}
 	if c := changeByID(t, s, expID, change.ID); c.Unowned != "claim_lapsed" || c.MaxUnownedSeconds != 0 {
 		t.Errorf("another holder's renewal touched the change: %+v", c)
 	}
-	if err := s.RenewIntentClaims(ctx, []int64{intent}, "sess-a", time.Hour); err != nil {
+	if err := s.RenewIntentClaims(ctx, expID, []int64{intent}, "sess-a", time.Hour); err != nil {
 		t.Fatalf("RenewIntentClaims: %v", err)
 	}
 	c := changeByID(t, s, expID, change.ID)
