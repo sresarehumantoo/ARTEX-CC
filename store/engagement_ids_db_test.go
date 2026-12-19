@@ -542,6 +542,73 @@ func TestStoreWritesRefuseOtherEngagementsAssetsAndNodes(t *testing.T) {
 	}
 }
 
+func TestAssetIDBatchesKeepThisEngagementsItems(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "engagement-assets-batch")
+	otherTask, _ := testEngagement(t, s, "engagement-assets-batch-other")
+	reg := tools.NewRegistry()
+	tools.RegisterAll(reg, s, taskID, expID)
+	own, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "root_domain", Domain: "engagement-assets-batch-own.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.InsertAsset(ctx, otherTask, tools.AssetInput{Type: "root_domain", Domain: "engagement-assets-batch-other.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := fmt.Sprintf("asset_id %d is not an asset of this engagement; record it with insert_assets first", other)
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"record_fact", map[string]any{"facts": []map[string]any{
+			{"summary": "kept fact", "asset_ids": []int64{own}}, {"summary": "refused fact", "asset_ids": []int64{own, other}},
+		}}},
+		{"add_intent", map[string]any{"intents": []map[string]any{
+			{"summary": "kept intent", "asset_ids": []int64{own}}, {"summary": "refused intent", "asset_ids": []int64{own, other}},
+		}}},
+		{"add_hint", map[string]any{"hints": []map[string]any{
+			{"text": "kept hint", "asset_ids": []int64{own}}, {"text": "refused hint", "asset_ids": []int64{own, other}},
+		}}},
+	} {
+		tool, _ := reg.Lookup(c.tool)
+		raw, err := json.Marshal(c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := tool.Run(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			IDs    []int64           `json:"ids"`
+			Errors map[string]string `json:"errors"`
+		}
+		if err := json.Unmarshal([]byte(r.Content), &out); r.IsError || err != nil {
+			t.Fatalf("%s: %s", c.tool, r.Content)
+		}
+		if len(out.IDs) != 2 || out.IDs[0] == 0 || out.IDs[1] != 0 || len(out.Errors) != 1 || out.Errors["1"] != want {
+			t.Errorf("%s = %s", c.tool, r.Content)
+		}
+	}
+
+	var kept, refused, anchored int
+	if err := s.QueryRowContext(ctx, `SELECT
+		COUNT(*) FILTER (WHERE COALESCE(payload->>'summary', payload->>'text') LIKE 'kept %'),
+		COUNT(*) FILTER (WHERE COALESCE(payload->>'summary', payload->>'text') LIKE 'refused %'),
+		(SELECT COUNT(*) FROM exploration_anchors an JOIN exploration_nodes n ON n.id = an.node_id
+		 WHERE n.exploration_id = $1 AND an.asset_id = $2)
+		FROM exploration_nodes WHERE exploration_id = $1`, expID, other).Scan(&kept, &refused, &anchored); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 3 || refused != 0 || anchored != 0 {
+		t.Errorf("batches left %d kept nodes, %d refused nodes and %d anchors on the other engagement's asset", kept, refused, anchored)
+	}
+}
+
 func TestUntestedAssetOfAnotherEngagementAnchorsAfterInsertAssets(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
