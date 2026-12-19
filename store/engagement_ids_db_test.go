@@ -328,3 +328,216 @@ func TestStoreWritesRefuseOtherEngagementsIDs(t *testing.T) {
 		t.Errorf("this engagement's edges = %v, %v", edges, err)
 	}
 }
+
+func TestToolsRefuseOtherEngagementsAssetsAndNodes(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "engagement-assets")
+	otherTask, otherExp := testEngagement(t, s, "engagement-assets-other")
+	reg := tools.NewRegistry()
+	tools.RegisterAll(reg, s, taskID, expID)
+	run := func(name string, in map[string]any) tools.Result {
+		t.Helper()
+		tool, ok := reg.Lookup(name)
+		if !ok {
+			t.Fatalf("%s not registered", name)
+		}
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := tool.Run(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	asset := func(domain string, tasks ...int64) int64 {
+		t.Helper()
+		var id int64
+		for _, task := range tasks {
+			var err error
+			if id, err = s.InsertAsset(ctx, task, tools.AssetInput{Type: "root_domain", Domain: domain}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	snapshot := func(task, exp int64) string {
+		t.Helper()
+		var out string
+		if err := s.QueryRowContext(ctx, `SELECT json_build_array(
+			(SELECT json_agg(n ORDER BY n.id) FROM exploration_nodes n WHERE n.exploration_id = $2),
+			(SELECT json_agg(e ORDER BY e.src_id, e.rel, e.dst_id) FROM exploration_edges e WHERE e.exploration_id = $2),
+			(SELECT json_agg(an ORDER BY an.node_id, an.asset_id) FROM exploration_anchors an
+			 JOIN exploration_nodes n ON n.id = an.node_id WHERE n.exploration_id = $2),
+			(SELECT json_agg(f ORDER BY f.id) FROM findings f WHERE f.task_id = $1),
+			(SELECT json_agg(a ORDER BY a.id) FROM activity a WHERE a.exploration_id = $2))::text`,
+			task, exp).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	listed := func(in map[string]any) []int64 {
+		t.Helper()
+		r := run("list_assets", in)
+		var out struct {
+			Assets []tools.Asset `json:"assets"`
+		}
+		if err := json.Unmarshal([]byte(r.Content), &out); r.IsError || err != nil {
+			t.Fatalf("list_assets %v: %s", in, r.Content)
+		}
+		var ids []int64
+		for _, a := range out.Assets {
+			ids = append(ids, a.ID)
+		}
+		return ids
+	}
+
+	own := asset("engagement-assets-own.example", taskID)
+	shared := asset("engagement-assets-shared.example", otherTask, taskID)
+	other := asset("engagement-assets-other.example", otherTask)
+	ownNode, err := s.AddNode(ctx, expID, KindFact, map[string]any{"summary": "own"}, 5, "confirmed", "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherNode, err := s.AddNode(ctx, otherExp, KindFact, map[string]any{"summary": "other"}, 5, "confirmed", "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, otherBefore := snapshot(taskID, expID), snapshot(otherTask, otherExp)
+	for _, c := range []struct {
+		tool string
+		id   int64
+		args func(id int64) map[string]any
+	}{
+		{"add_intent", other, func(id int64) map[string]any {
+			return map[string]any{"summary": "probe", "asset_ids": []int64{own, id}}
+		}},
+		{"record_fact", other, func(id int64) map[string]any {
+			return map[string]any{"facts": []map[string]any{{"summary": "seen", "asset_ids": []int64{own, id}}}}
+		}},
+		{"report_finding", other, func(id int64) map[string]any {
+			return map[string]any{"vulnclass": "xss", "severity": "low", "summary": "xss", "asset_ids": []int64{own, id}}
+		}},
+		{"add_hint", other, func(id int64) map[string]any {
+			return map[string]any{"text": "look here", "asset_ids": []int64{own, id}}
+		}},
+		{"log_activity", otherNode, func(id int64) map[string]any { return map[string]any{"action": "note", "node_id": id} }},
+	} {
+		errOf := func(id int64) string {
+			t.Helper()
+			r := run(c.tool, c.args(id))
+			if !r.IsError {
+				t.Errorf("%s accepted id %d: %s", c.tool, id, r.Content)
+			}
+			return strings.ReplaceAll(r.Content, strconv.FormatInt(id, 10), "ID")
+		}
+		if foreign, missing := errOf(c.id), errOf(c.id+1_000_000); foreign != missing {
+			t.Errorf("%s: other engagement's id gets %q, a missing id %q", c.tool, foreign, missing)
+		}
+	}
+	if after := snapshot(otherTask, otherExp); after != otherBefore {
+		t.Errorf("refused calls changed the other engagement:\nbefore %s\nafter  %s", otherBefore, after)
+	}
+	if after := snapshot(taskID, expID); after != before {
+		t.Errorf("refused calls changed this engagement:\nbefore %s\nafter  %s", before, after)
+	}
+	for _, id := range []int64{other, other + 1_000_000} {
+		if ids := listed(map[string]any{"id": id}); len(ids) != 0 {
+			t.Errorf("list_assets id %d = %v", id, ids)
+		}
+	}
+	if ids := listed(map[string]any{"ids": []int64{own, shared, other}}); len(ids) != 2 || ids[0] != own || ids[1] != shared {
+		t.Errorf("list_assets ids [%d %d %d] = %v", own, shared, other, ids)
+	}
+
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"add_intent", map[string]any{"summary": "probe", "asset_ids": []int64{own, shared}}},
+		{"record_fact", map[string]any{"facts": []map[string]any{{"summary": "seen", "asset_ids": []int64{own, shared}}}}},
+		{"report_finding", map[string]any{"vulnclass": "xss", "severity": "low", "summary": "xss", "asset_ids": []int64{own, shared}}},
+		{"add_hint", map[string]any{"text": "look here", "asset_ids": []int64{own, shared}}},
+		{"log_activity", map[string]any{"action": "note", "node_id": ownNode}},
+	} {
+		if r := run(c.tool, c.args); r.IsError {
+			t.Errorf("%s on this engagement's ids: %s", c.tool, r.Content)
+		}
+	}
+	var anchored, logged int
+	if err := s.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM exploration_anchors an JOIN exploration_nodes n ON n.id = an.node_id
+		 WHERE n.exploration_id = $1 AND an.asset_id IN ($2, $3)),
+		(SELECT COUNT(*) FROM activity WHERE exploration_id = $1 AND node_id = $4)`,
+		expID, own, shared, ownNode).Scan(&anchored, &logged); err != nil || anchored != 8 || logged != 1 {
+		t.Errorf("this engagement's calls left %d anchors and %d activity rows, %v; want 8 and 1", anchored, logged, err)
+	}
+	if ids := listed(map[string]any{"id": shared}); len(ids) != 1 || ids[0] != shared {
+		t.Errorf("list_assets id %d = %v", shared, ids)
+	}
+	if after := snapshot(otherTask, otherExp); after != otherBefore {
+		t.Errorf("calls on this engagement changed the other one:\nbefore %s\nafter  %s", otherBefore, after)
+	}
+}
+
+func TestStoreWritesRefuseOtherEngagementsAssetsAndNodes(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "engagement-assets-store")
+	otherTask, otherExp := testEngagement(t, s, "engagement-assets-store-other")
+	other, err := s.InsertAsset(ctx, otherTask, tools.AssetInput{Type: "root_domain", Domain: "engagement-assets-store-other.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherNode, err := s.AddNode(ctx, otherExp, KindFact, map[string]any{"summary": "other"}, 5, "confirmed", "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := fmt.Sprintf("asset_id %d does not exist", other)
+	if _, err := s.AddNode(ctx, expID, KindHint, map[string]any{"text": "h"}, 0, "active", "agent", []int64{other}); err == nil || err.Error() != want {
+		t.Errorf("AddNode anchored to another engagement's asset: %v", err)
+	}
+	if _, err := s.AddFact(ctx, expID, 0, map[string]any{"summary": "f"}, []int64{other}); err == nil || err.Error() != want {
+		t.Errorf("AddFact anchored to another engagement's asset: %v", err)
+	}
+	res, err := s.AddIntents(ctx, expID, []tools.IntentInput{{Summary: "next", Priority: 5, AssetIDs: []int64{other}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Errors[0] != want {
+		t.Errorf("AddIntents with another engagement's asset: %+v", res)
+	}
+	if _, _, err := s.AddFinding(ctx, tools.FindingInput{
+		TaskID: taskID, ExplorationID: expID, VulnClass: "xss", Severity: "low", Summary: "xss", AssetIDs: []int64{other},
+	}); err == nil || err.Error() != want {
+		t.Errorf("AddFinding with another engagement's asset: %v", err)
+	}
+	if _, err := s.LogActivity(ctx, expID, tools.ActivityEntry{Kind: "note", NodeID: otherNode}); !errors.Is(err, tools.ErrNodeNotFound) {
+		t.Errorf("LogActivity on another engagement's node: %v", err)
+	}
+	if assets, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, ID: other}); err != nil || len(assets) != 0 {
+		t.Errorf("ListAssets by id of another engagement's asset = %+v, %v", assets, err)
+	}
+	if assets, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, IDs: []int64{other}}); err != nil || len(assets) != 0 {
+		t.Errorf("ListAssets by ids of another engagement's asset = %+v, %v", assets, err)
+	}
+
+	var nodes, anchors, findings, activity int
+	if err := s.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id = $2 AND state <> 'origin'),
+		(SELECT COUNT(*) FROM exploration_anchors an JOIN exploration_nodes n ON n.id = an.node_id WHERE n.exploration_id = $2),
+		(SELECT COUNT(*) FROM findings WHERE task_id = $1),
+		(SELECT COUNT(*) FROM activity WHERE exploration_id = $2)`,
+		taskID, expID).Scan(&nodes, &anchors, &findings, &activity); err != nil {
+		t.Fatal(err)
+	}
+	if nodes != 0 || anchors != 0 || findings != 0 || activity != 0 {
+		t.Errorf("refused writes left %d nodes, %d anchors, %d findings and %d activity rows", nodes, anchors, findings, activity)
+	}
+}
