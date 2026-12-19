@@ -136,6 +136,8 @@ func engagementAssetIDs(ctx context.Context, tx *sql.Tx, explorationID int64, id
 		ids, explorationID)
 }
 
+const assetNotInEngagement = "asset_id %d is not an asset of this engagement; record it with insert_assets first"
+
 // checkAssetsTx fails on the first of ids that is not an asset of the task of
 // explorationID.
 func checkAssetsTx(ctx context.Context, tx *sql.Tx, explorationID int64, ids []int64) error {
@@ -148,7 +150,7 @@ func checkAssetsTx(ctx context.Context, tx *sql.Tx, explorationID int64, ids []i
 	}
 	for _, a := range ids {
 		if !known[a] {
-			return fmt.Errorf("asset_id %d does not exist", a)
+			return fmt.Errorf(assetNotInEngagement, a)
 		}
 	}
 	return nil
@@ -1120,7 +1122,7 @@ items:
 	for i, it := range intents {
 		for _, a := range it.AssetIDs {
 			if !assetExists[a] {
-				res.Errors[i] = fmt.Sprintf("asset_id %d does not exist", a)
+				res.Errors[i] = fmt.Sprintf(assetNotInEngagement, a)
 				continue items
 			}
 		}

@@ -499,7 +499,7 @@ func TestStoreWritesRefuseOtherEngagementsAssetsAndNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := fmt.Sprintf("asset_id %d does not exist", other)
+	want := fmt.Sprintf("asset_id %d is not an asset of this engagement; record it with insert_assets first", other)
 	if _, err := s.AddNode(ctx, expID, KindHint, map[string]any{"text": "h"}, 0, "active", "agent", []int64{other}); err == nil || err.Error() != want {
 		t.Errorf("AddNode anchored to another engagement's asset: %v", err)
 	}
@@ -539,5 +539,79 @@ func TestStoreWritesRefuseOtherEngagementsAssetsAndNodes(t *testing.T) {
 	}
 	if nodes != 0 || anchors != 0 || findings != 0 || activity != 0 {
 		t.Errorf("refused writes left %d nodes, %d anchors, %d findings and %d activity rows", nodes, anchors, findings, activity)
+	}
+}
+
+func TestUntestedAssetOfAnotherEngagementAnchorsAfterInsertAssets(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "engagement-assets-untested")
+	otherTask, _ := testEngagement(t, s, "engagement-assets-untested-other")
+	reg := tools.NewRegistry()
+	tools.RegisterAll(reg, s, taskID, expID)
+	run := func(name string, in map[string]any) tools.Result {
+		t.Helper()
+		tool, ok := reg.Lookup(name)
+		if !ok {
+			t.Fatalf("%s not registered", name)
+		}
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := tool.Run(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	untested := func() []int64 {
+		t.Helper()
+		r := run("list_untested_assets", map[string]any{"page_size": 100})
+		var out struct {
+			Assets []tools.Asset `json:"assets"`
+		}
+		if err := json.Unmarshal([]byte(r.Content), &out); r.IsError || err != nil {
+			t.Fatalf("list_untested_assets: %s", r.Content)
+		}
+		var ids []int64
+		for _, a := range out.Assets {
+			ids = append(ids, a.ID)
+		}
+		return ids
+	}
+
+	root := fmt.Sprintf("untested%d.example", time.Now().UnixNano())
+	if _, err := s.AddTaskScope(ctx, taskID, "root_domain", root, "", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	asset, err := s.InsertAsset(ctx, otherTask, tools.AssetInput{Type: "subdomain", Domain: "www." + root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := untested(); len(ids) != 1 || ids[0] != asset {
+		t.Fatalf("list_untested_assets = %v, want [%d]", ids, asset)
+	}
+
+	fact := map[string]any{"facts": []map[string]any{{"summary": "www answers", "asset_ids": []int64{asset}}}}
+	want := fmt.Sprintf("asset_id %d is not an asset of this engagement; record it with insert_assets first", asset)
+	if r := run("record_fact", fact); !r.IsError || r.Content != want {
+		t.Errorf("record_fact before insert_assets: %s", r.Content)
+	}
+	r := run("insert_assets", map[string]any{"assets": []map[string]any{{"type": "subdomain", "domain": "www." + root}}})
+	var inserted struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &inserted); r.IsError || err != nil || len(inserted.Results) != 1 || inserted.Results[0].ID != asset {
+		t.Fatalf("insert_assets: %s", r.Content)
+	}
+	if r := run("record_fact", fact); r.IsError {
+		t.Errorf("record_fact after insert_assets: %s", r.Content)
+	}
+	if ids := untested(); len(ids) != 0 {
+		t.Errorf("list_untested_assets after anchoring = %v", ids)
 	}
 }
