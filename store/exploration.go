@@ -128,7 +128,36 @@ func (s *Store) AddFact(ctx context.Context, explorationID, intentID int64, payl
 	return id, tx.Commit()
 }
 
+// engagementAssetIDs returns the ids among ids of assets recorded for the
+// task of explorationID, which list_assets lists for it.
+func engagementAssetIDs(ctx context.Context, tx *sql.Tx, explorationID int64, ids []int64) (map[int64]bool, error) {
+	return queryIDs(ctx, tx,
+		`SELECT a.id FROM assets a JOIN tasks t ON t.id = ANY(a.task_ids) WHERE a.id = ANY($1) AND t.exploration_id = $2`,
+		ids, explorationID)
+}
+
+// checkAssetsTx fails on the first of ids that is not an asset of the task of
+// explorationID.
+func checkAssetsTx(ctx context.Context, tx *sql.Tx, explorationID int64, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	known, err := engagementAssetIDs(ctx, tx, explorationID, ids)
+	if err != nil {
+		return err
+	}
+	for _, a := range ids {
+		if !known[a] {
+			return fmt.Errorf("asset_id %d does not exist", a)
+		}
+	}
+	return nil
+}
+
 func addNodeTx(ctx context.Context, tx *sql.Tx, explorationID int64, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	if err := checkAssetsTx(ctx, tx, explorationID, anchors); err != nil {
+		return 0, err
+	}
 	raw, _ := json.Marshal(payload)
 	var id int64
 	if err := tx.QueryRowContext(ctx,
@@ -1075,24 +1104,9 @@ func (s *Store) AddIntents(ctx context.Context, explorationID int64, intents []t
 		assetIDs = append(assetIDs, it.AssetIDs...)
 		parentIDs = append(parentIDs, it.ParentIDs...)
 	}
-	assetExists := map[int64]bool{}
-	if len(assetIDs) > 0 {
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM assets WHERE id = ANY($1)`, assetIDs)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			assetExists[id] = true
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
+	assetExists, err := engagementAssetIDs(ctx, tx, explorationID, assetIDs)
+	if err != nil {
+		return nil, err
 	}
 	parentExists, err := queryIDs(ctx, tx,
 		`SELECT id FROM exploration_nodes WHERE id = ANY($1) AND exploration_id = $2`, parentIDs, explorationID)

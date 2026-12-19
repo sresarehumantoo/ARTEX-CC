@@ -68,6 +68,9 @@ func TestAddNode_WithAnchors(t *testing.T) {
 	ctx := context.Background()
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT a\.id FROM assets a JOIN tasks t`).
+		WithArgs([]int64{100, 200}, int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)).AddRow(int64(200)))
 	mock.ExpectQuery(`INSERT INTO exploration_nodes`).
 		WithArgs(int64(1), "fact", `{"text":"found"}`, 3, "confirmed", "worker").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(20)))

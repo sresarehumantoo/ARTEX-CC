@@ -69,6 +69,9 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 			return 0, 0, err
 		}
 	}
+	if err := checkAssetsTx(ctx, tx, f.ExplorationID, f.AssetIDs); err != nil {
+		return 0, 0, err
+	}
 
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO findings (task_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report,

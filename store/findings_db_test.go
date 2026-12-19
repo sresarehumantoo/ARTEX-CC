@@ -62,6 +62,9 @@ func TestAddFindingWithAssetIDsMock(t *testing.T) {
 	ctx := context.Background()
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT a\.id FROM assets a JOIN tasks t`).
+		WithArgs([]int64{10, 20}, int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(20)))
 	mock.ExpectQuery(`INSERT INTO findings`).
 		WithArgs(int64(1), "sqli", "SQL Injection", "critical", "SQLi found", "", "", "[10,20]", FindingStatusPending, "", "", "", "", "").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(99))
