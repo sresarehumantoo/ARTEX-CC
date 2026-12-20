@@ -87,6 +87,9 @@ type Store interface {
 	// Finding-traffic bindings
 	BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error
 	ListFindingTraffic(ctx context.Context, findingID int64) ([]TrafficBinding, error)
+	// ListFindingTrafficByFinding returns the bindings of each of findingIDs
+	// in one query, keyed by finding id; a finding with none has no key.
+	ListFindingTrafficByFinding(ctx context.Context, findingIDs []int64) (map[int64][]TrafficBinding, error)
 	// BoundSnapshotIDs lists every traffic snapshot some finding cites.
 	BoundSnapshotIDs(ctx context.Context) ([]string, error)
 	FindingTrafficCount(ctx context.Context, findingID int64) (int, error)

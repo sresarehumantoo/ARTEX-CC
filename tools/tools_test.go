@@ -286,6 +286,10 @@ func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]TrafficBin
 	return nil, nil
 }
 
+func (m *mockStore) ListFindingTrafficByFinding(_ context.Context, _ []int64) (map[int64][]TrafficBinding, error) {
+	return nil, nil
+}
+
 func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }

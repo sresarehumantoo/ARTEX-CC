@@ -28,25 +28,55 @@ func payloadID(v any) int64 {
 }
 
 // leadFindingBacked reports whether a lead finding has recorded evidence behind
-// it: at least one traffic binding whose role is proof or verification. A
-// baseline or supporting binding does not count, since neither claims the
-// exchange shows the issue.
+// it and, when it has not, what is missing.
 func leadFindingBacked(ctx context.Context, store Store, findingID int64) (bool, string, error) {
 	if findingID <= 0 {
 		return false, "the node does not name the finding it stands for", nil
 	}
-	bindings, err := store.ListFindingTraffic(ctx, findingID)
+	backing, err := leadFindingsBacking(ctx, store, []int64{findingID})
 	if err != nil {
 		return false, "", err
 	}
+	b := backing[findingID]
+	return b.backed, b.why, nil
+}
+
+// leadBacking is whether a lead finding has recorded evidence behind it and,
+// when it has not, what is missing.
+type leadBacking struct {
+	backed bool
+	why    string
+}
+
+// leadFindingsBacking reports, for each lead finding, whether it has at least
+// one traffic binding whose role is proof or verification. A baseline or
+// supporting binding does not count, since neither claims the exchange shows
+// the issue. prove_goal and generate_report both read it, so the two agree on
+// what backs a lead.
+func leadFindingsBacking(ctx context.Context, store Store, findingIDs []int64) (map[int64]leadBacking, error) {
+	out := make(map[int64]leadBacking, len(findingIDs))
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	traffic, err := store.ListFindingTrafficByFinding(ctx, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range findingIDs {
+		out[id] = trafficBacking(traffic[id])
+	}
+	return out, nil
+}
+
+func trafficBacking(bindings []TrafficBinding) leadBacking {
 	for _, b := range bindings {
 		switch strings.ToLower(strings.TrimSpace(b.Role)) {
 		case "proof", "verification":
-			return true, "", nil
+			return leadBacking{backed: true}
 		}
 	}
 	if len(bindings) == 0 {
-		return false, "no traffic is bound to it; reproduce the match through the recording proxy and bind that exchange with bind_finding_traffic using role proof or verification, or dismiss_finding it as a false positive", nil
+		return leadBacking{why: "no traffic is bound to it; reproduce the match through the recording proxy and bind that exchange with bind_finding_traffic using role proof or verification, or dismiss_finding it as a false positive"}
 	}
-	return false, "the traffic bound to it is only baseline or supporting; bind the exchange that demonstrates the issue with bind_finding_traffic using role proof or verification, or dismiss_finding it as a false positive", nil
+	return leadBacking{why: "the traffic bound to it is only baseline or supporting; bind the exchange that demonstrates the issue with bind_finding_traffic using role proof or verification, or dismiss_finding it as a false positive"}
 }

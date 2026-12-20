@@ -312,6 +312,30 @@ func (s *Store) ListFindingTraffic(ctx context.Context, findingID int64) ([]tool
 	return out, rows.Err()
 }
 
+func (s *Store) ListFindingTrafficByFinding(ctx context.Context, findingIDs []int64) (map[int64][]tools.TrafficBinding, error) {
+	out := make(map[int64][]tools.TrafficBinding)
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.QueryContext(ctx, `
+		SELECT id, finding_id, snapshot_id, role, note, position
+		FROM finding_traffic_bindings
+		WHERE finding_id = ANY($1)
+		ORDER BY finding_id, position, id`, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b tools.TrafficBinding
+		if err := rows.Scan(&b.ID, &b.FindingID, &b.SnapshotID, &b.Role, &b.Note, &b.Position); err != nil {
+			return nil, err
+		}
+		out[b.FindingID] = append(out[b.FindingID], b)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) FindingTrafficCount(ctx context.Context, findingID int64) (int, error) {
 	var count int
 	err := s.QueryRowContext(ctx, `SELECT COUNT(*) FROM finding_traffic_bindings WHERE finding_id = $1`, findingID).Scan(&count)

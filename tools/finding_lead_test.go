@@ -14,8 +14,12 @@ type leadMockStore struct {
 	traffic []TrafficBinding
 }
 
-func (m *leadMockStore) ListFindingTraffic(_ context.Context, _ int64) ([]TrafficBinding, error) {
-	return m.traffic, nil
+func (m *leadMockStore) ListFindingTrafficByFinding(_ context.Context, _ []int64) (map[int64][]TrafficBinding, error) {
+	out := map[int64][]TrafficBinding{}
+	for _, b := range m.traffic {
+		out[b.FindingID] = append(out[b.FindingID], b)
+	}
+	return out, nil
 }
 
 // newLeadSetup returns a registry whose goal 1 is open and whose finding 2 is a
