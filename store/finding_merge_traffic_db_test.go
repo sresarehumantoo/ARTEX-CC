@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -288,5 +289,67 @@ func TestMergeChainCarriesTrafficBindingsToRoot(t *testing.T) {
 	}
 	if got := findingBindings(t, s, d); !slices.Equal(got, want) {
 		t.Errorf("new root bindings = %+v, want %+v", got, want)
+	}
+}
+
+// TestBindDuringMergeCopyDoesNotDeadlock: a bind_finding_traffic of an exchange
+// the merge is copying onto the same primary waits for the merge instead of
+// inserting first and then waiting on the primary's row lock, which the merge
+// holds while it waits on that insert.
+func TestBindDuringMergeCopyDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "merge-traffic-bind-race")
+	p, _ := addTestFinding(t, s, taskID, expID)
+	sec, _ := addTestFinding(t, s, taskID, expID)
+	bindAll(t, s, taskID, sec, boundTraffic{snapshot: "shared", role: "proof", position: 0})
+
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := lockFindingTx(ctx, tx, taskID, p); err != nil {
+		t.Fatal(err)
+	}
+	var mergePID int
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&mergePID); err != nil {
+		t.Fatal(err)
+	}
+
+	bound := make(chan error, 1)
+	go func() {
+		bound <- s.BindFindingTraffic(ctx, taskID, p, "shared", "supporting", "bound during the merge", 0)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting bool
+		if err := s.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, mergePID,
+		).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("bind did not wait on the merge's lock of the primary")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := copyTrafficBindingsTx(ctx, tx, sec, p); err != nil {
+		t.Fatalf("copyTrafficBindingsTx: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := <-bound; err != nil {
+		t.Fatalf("BindFindingTraffic: %v", err)
+	}
+	want := []boundTraffic{{snapshot: "shared", role: "supporting", note: "bound during the merge", position: 0}}
+	if got := findingBindings(t, s, p); !slices.Equal(got, want) {
+		t.Errorf("primary bindings = %+v, want the later bind's %+v", got, want)
 	}
 }

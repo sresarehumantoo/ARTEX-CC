@@ -255,9 +255,12 @@ func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) 
 }
 
 func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error {
+	// Locking the finding before inserting waits out a merge copying bindings
+	// onto it; the foreign key check would lock it only after the insert, and
+	// the merge's copy of the same exchange would then wait on that insert.
 	res, err := s.ExecContext(ctx, `
 		INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position)
-		SELECT id, $2, $3, $4, $5 FROM findings WHERE id = $1 AND task_id = $6
+		SELECT id, $2, $3, $4, $5 FROM findings WHERE id = $1 AND task_id = $6 FOR KEY SHARE
 		ON CONFLICT (finding_id, snapshot_id) DO UPDATE
 		SET role = EXCLUDED.role, note = EXCLUDED.note, position = EXCLUDED.position`,
 		findingID, snapshotID, role, note, position, taskID)
