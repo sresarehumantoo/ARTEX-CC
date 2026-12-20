@@ -213,6 +213,9 @@ func (m *mockStore) BindFindingTraffic(context.Context, int64, int64, string, st
 func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]tools.TrafficBinding, error) {
 	return m.listFindingTraff, nil
 }
+func (m *mockStore) ListFindingTrafficByFinding(context.Context, []int64) (map[int64][]tools.TrafficBinding, error) {
+	return nil, nil
+}
 
 func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
