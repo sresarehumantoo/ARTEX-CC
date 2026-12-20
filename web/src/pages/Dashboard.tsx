@@ -594,9 +594,9 @@ function RecentFindings({ findings }: { findings: Record<string, unknown>[] }) {
                     {summary}
                   </p>
                   <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[11px] font-medium text-muted-foreground capitalize">{severity}</span>
+                    <span className="text-xs font-medium text-muted-foreground capitalize">{severity}</span>
                     {vulnclass && (
-                      <span className="text-[11px] text-muted-foreground truncate">{vulnclass}</span>
+                      <span className="text-xs text-muted-foreground truncate">{vulnclass}</span>
                     )}
                   </div>
                 </div>

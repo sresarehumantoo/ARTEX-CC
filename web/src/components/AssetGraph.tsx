@@ -109,7 +109,7 @@ function AssetNode({ data }: NodeProps & { data: { asset: Asset } }) {
       <div className="font-mono truncate max-w-[160px] text-foreground">
         {asset.label}
       </div>
-      <div className={`text-[10px] mt-0.5 ${colors.text}`}>{asset.type}</div>
+      <div className={`text-xs mt-0.5 ${colors.text}`}>{asset.type}</div>
       <Handle type="source" position={Position.Right} className="!bg-slate-400 !w-1.5 !h-1.5" />
     </div>
   )

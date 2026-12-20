@@ -505,7 +505,7 @@ export default function Findings() {
                         <TableCell className="max-w-md truncate text-xs text-muted-foreground">
                           {f.summary}
                           {f.location && (
-                            <div className="truncate font-mono text-[11px] text-muted-foreground">{formatLocation(f.location)}</div>
+                            <div className="truncate font-mono text-xs text-muted-foreground">{formatLocation(f.location)}</div>
                           )}
                         </TableCell>
                         <TableCell>

@@ -307,7 +307,7 @@ export default function Traffic() {
             type="button"
             onClick={() => setBodySearch(b => !b)}
             className={cn(
-              'rounded px-2 py-1 text-[10px] font-medium whitespace-nowrap',
+              'rounded px-2 py-1 text-xs font-medium whitespace-nowrap',
               bodySearch
                 ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400'
                 : 'bg-muted text-muted-foreground hover:text-foreground',
@@ -356,7 +356,7 @@ export default function Traffic() {
           <div className="overflow-x-auto">
           <Table className="min-w-[800px]">
             <TableHeader>
-              <TableRow className="text-[11px]">
+              <TableRow className="text-xs">
                 <SortableHead col="time" label="Time" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-16" />
                 <TableHead>Host</TableHead>
                 <TableHead className="w-16">Method</TableHead>
@@ -498,7 +498,7 @@ function TagLabel({ row }: { row: TrafficExchange }) {
 function MethodBadge({ method }: { method: string }) {
   const variant = METHOD_VARIANT[method.toUpperCase()] ?? 'default'
   return (
-    <Badge variant={variant} className="text-[10px] px-1.5 py-0">
+    <Badge variant={variant} className="text-xs px-1.5 py-0">
       {method}
     </Badge>
   )
@@ -551,7 +551,7 @@ function HttpPanel({ label, content, showCurl }: { label: string; content: strin
             <button
               type="button"
               onClick={copyCurl}
-              className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground dark:text-slate-300"
+              className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground dark:text-slate-300"
             >
               <Terminal className="h-3 w-3" />
               {copiedCurl ? 'Copied' : 'curl'}
@@ -560,7 +560,7 @@ function HttpPanel({ label, content, showCurl }: { label: string; content: strin
           <button
             type="button"
             onClick={copy}
-            className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground dark:text-slate-300"
+            className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground dark:text-slate-300"
           >
             <Clipboard className="h-3 w-3" />
             {copied ? 'Copied' : 'Copy'}

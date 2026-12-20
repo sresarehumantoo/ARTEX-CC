@@ -82,9 +82,9 @@ export default function Chat() {
       {conversation ? (
         <div className={`${PANE} flex min-h-0 min-w-0 flex-col`}>
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <Badge className="px-1.5 py-0 text-[10px]">{conversation.model}</Badge>
+            <Badge className="px-1.5 py-0 text-xs">{conversation.model}</Badge>
             {(conversation.account_id || accounts.length > 0) && (
-              <Badge variant="outline" className="px-1.5 py-0 text-[10px]" title="Claude account">
+              <Badge variant="outline" className="px-1.5 py-0 text-xs" title="Claude account">
                 {accountLabel(accounts, conversation.account_id)}
               </Badge>
             )}
