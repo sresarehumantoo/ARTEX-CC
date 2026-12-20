@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -290,6 +292,34 @@ func TestEvidenceExecConfigRefusesInvalidSettings(t *testing.T) {
 				t.Fatalf("evidenceExecConfig() = %+v, nil; want an error", ec)
 			}
 		})
+	}
+}
+
+func TestChatCommandsWithoutDrop(t *testing.T) {
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		t.Skip("as root on Linux, commands drop to executor users")
+	}
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	for mode, capture := range map[string]bool{"": false, "auto": false, "on": true, "off": false} {
+		t.Setenv("ARTEX_CHAT_SHELL", mode)
+		ec, err := evidenceExecConfig()
+		if err != nil || ec.RefuseChat == capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: evidenceExecConfig = %+v, %v; want RefuseChat %v", mode, ec, err, !capture)
+		}
+		logs.Reset()
+		r := api.NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+		if _, err := setupRunnerShell(r, "127.0.0.1:9400"); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(logs.String(), "chat agents have no command execution") && strings.Contains(logs.String(), "ARTEX_CHAT_SHELL=on"); got == capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: log = %s", mode, logs.String())
+		}
+		if warned := strings.Contains(logs.String(), "Bash and capture_command_output commands run as the server's own user"); warned != capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: log = %s, want the warning %v", mode, logs.String(), capture)
+		}
 	}
 }
 
