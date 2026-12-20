@@ -21,7 +21,7 @@ import type { ChatEvent } from '../lib/chat-types'
 
 const PANE = 'rounded-xl bg-card ring-1 ring-foreground/10'
 const PILL_TRIGGER =
-  "gap-1.5 rounded-full border-border/60 bg-muted/30 pr-2 pl-3 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-8 data-[size=sm]:rounded-full dark:bg-muted/30 dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3.5"
+  "gap-1.5 rounded-full border-border/60 bg-muted/30 pr-2 pl-3 text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-8 data-[size=sm]:rounded-full dark:bg-muted/30 dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3.5"
 
 function lastUsage(events: ChatEvent[]) {
   for (let i = events.length - 1; i >= 0; i--) {
