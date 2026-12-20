@@ -176,6 +176,7 @@ func TestRunnerHookGatesCaptureCommandOutput(t *testing.T) {
 	}
 	store := &mockStore{inScope: []string{"in.scope"}}
 	h := newHookHarness(t, WithApprovalTimeout(200*time.Millisecond))
+	h.r.shell.Capture = true
 	h.a.store = store
 	if _, err := h.a.loadRules(); err != nil {
 		t.Fatal(err)
@@ -233,6 +234,7 @@ func TestCaptureGate(t *testing.T) {
 func TestRunnerHookCommandKey(t *testing.T) {
 	t.Chdir(t.TempDir())
 	h := newHookHarness(t)
+	h.r.shell.Capture = true
 	h.a.store = &mockStore{inScope: []string{"in.scope"}}
 	conv, err := h.a.chat.Create(CreateConversationRequest{})
 	if err != nil {

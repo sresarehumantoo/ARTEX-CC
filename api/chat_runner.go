@@ -494,7 +494,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		"--mcp-config", mcpConfig,
 		"--strict-mcp-config",
 		"--settings", settingsFile,
-		"--disallowedTools", "Monitor",
+		"--disallowedTools", r.disallowedTools(),
 		"--allowedTools", "mcp__artex__*",
 	}
 	args = append(args, r.shellArgs()...)
@@ -525,6 +525,9 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	var appendPrompts []string
 	if systemPrompt != "" {
 		appendPrompts = append(appendPrompts, systemPrompt)
+	}
+	if !r.shell.Capture {
+		appendPrompts = append(appendPrompts, noCommandsNote)
 	}
 	switch settings.SubagentStrategy {
 	case "parallel":

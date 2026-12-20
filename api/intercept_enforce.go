@@ -1041,6 +1041,10 @@ func unquotedCommand(gc *gateCache, cmd string) string {
 	return b.String()
 }
 
+// captureWithheld is why a conversation may not run capture_command_output
+// where commands cannot drop to an executor user.
+const captureWithheld = "Blocked: command execution is not available in this setup. This ARTEX server cannot run commands as a separate unprivileged user, so chat conversations may not use capture_command_output. If the work needs a command run, tell the operator."
+
 // captureTool runs a shell command like Bash, so the hook gates it the same
 // way.
 const captureTool = "mcp__" + builtinMCPName + "__capture_command_output"
@@ -1299,6 +1303,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	}
 	if call.ToolName == "Monitor" {
 		return deny("Blocked: chat conversations run shell commands only through Bash, where the ARTEX scope gate checks them. Use Bash, with run_in_background for a long-running command."), nil
+	}
+	if call.ToolName == captureTool && !runner.shell.Capture {
+		return deny(captureWithheld), nil
 	}
 	if ws, ok, err := a.shellWorkspace(runner, call); ok {
 		if err != nil {

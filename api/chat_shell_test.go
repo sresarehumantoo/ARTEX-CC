@@ -2394,6 +2394,89 @@ func TestResolveShell(t *testing.T) {
 	}
 }
 
+func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
+	for _, mode := range []string{ShellAuto, ShellOn, ShellOff} {
+		for _, euid := range []int{0, 1000} {
+			canDrop := runtime.GOOS == "linux" && euid == 0
+			wantBash := mode == ShellOn || mode == ShellAuto && canDrop
+			wantCapture := mode == ShellOn || canDrop
+			name := fmt.Sprintf("%s/canDrop=%v", mode, canDrop)
+			cfg, warn, err := ResolveShell(func(k string) string {
+				if k == "ARTEX_CHAT_SHELL" {
+					return mode
+				}
+				return ""
+			}, euid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Enabled != wantBash || cfg.Capture != wantCapture {
+				t.Errorf("%s: ResolveShell = %+v, want Bash %v, capture %v", name, cfg, wantBash, wantCapture)
+			}
+			if wantWarn := mode == ShellOn && !canDrop; (warn != "") != wantWarn || wantWarn && !strings.Contains(warn, "capture_command_output") {
+				t.Errorf("%s: warning = %q", name, warn)
+			}
+
+			argsFile := filepath.Join(t.TempDir(), "args")
+			bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\n' "$a"; done > '`+argsFile+`.tmp'; mv '`+argsFile+`.tmp' '`+argsFile+`'; cat >/dev/null`+"\n")
+			dataDir := t.TempDir()
+			r := NewRunner(bin, "/tmp/mcp.json", dataDir, 2)
+			if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Drop = false // the drop needs root, which the test does not have
+			if err := r.SetShell(cfg); err != nil {
+				t.Fatal(err)
+			}
+			a := New(&mockStore{}, nil, 1, 1, WithDataDir(dataDir), WithRunner(r))
+			conv, err := a.chat.Create(CreateConversationRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { b, _ := os.ReadFile(argsFile); return len(b) > 0 })
+			r.StopAll(context.Background())
+			b, _ := os.ReadFile(argsFile)
+			args := strings.Split(strings.TrimSpace(string(b)), "\n")
+
+			i := slices.Index(args, "--disallowedTools")
+			if i < 0 {
+				t.Fatalf("%s: args = %v, want --disallowedTools", name, args)
+			}
+			wantDisallowed := "Monitor"
+			if !wantCapture {
+				wantDisallowed += ",mcp__artex__capture_command_output"
+			}
+			if args[i+1] != wantDisallowed {
+				t.Errorf("%s: --disallowedTools %s, want %s", name, args[i+1], wantDisallowed)
+			}
+			i = slices.Index(args, "--allowedTools")
+			if hasBash := i >= 0 && i+2 < len(args) && args[i+1] == "mcp__artex__*" && args[i+2] == "Bash"; hasBash != wantBash {
+				t.Errorf("%s: args = %v, want Bash %v", name, args, wantBash)
+			}
+			var note bool
+			for i, a := range args {
+				if a == "--append-system-prompt" && i+1 < len(args) && args[i+1] == noCommandsNote {
+					note = true
+				}
+			}
+			if note == wantCapture {
+				t.Errorf("%s: command execution note = %v, want %v", name, note, !wantCapture)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(`{"tool_name":"mcp__artex__capture_command_output","tool_input":{"command":"id"}}`))
+			req.Header.Set("X-Artex-Runner-Token", r.HookToken(conv.ID))
+			rec := httptest.NewRecorder()
+			a.RunnerHookHandler().ServeHTTP(rec, req)
+			if refused := strings.Contains(rec.Body.String(), "command execution is not available"); rec.Code != http.StatusOK || refused == wantCapture {
+				t.Errorf("%s: capture_command_output hook = %d %s", name, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
 func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\n' "$a"; done > '`+argsFile+`.tmp'; mv '`+argsFile+`.tmp' '`+argsFile+`'; cat >/dev/null`+"\n")
@@ -2405,7 +2488,7 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetShell(ShellConfig{Enabled: true}); err != nil {
+	if err := r.SetShell(ShellConfig{Enabled: true, Capture: true}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { r.StopAll(context.Background()) })
