@@ -17,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks a stored password used as a JSON object key in a tool result, as in `{"SecretPassw0rd!":1}` (#680). Only values were matched before.
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks a tool result with the passwords of the engagement that was active as the server began handling the call (#680). It read the engagement after the tool ran, so a `switch_engagement` in between masked the old engagement's result with the new one's passwords and left its own shown. `switch_engagement`'s own result is masked with the passwords of both the engagement it switched from and the one its `task_id` names.
 - `ARTEX_MCP_MASK_CREDENTIALS` now masks stored passwords in the `artex://engagement` resource too, whose engagement description and constraints could hold them (#680). If the passwords cannot be listed, reading the resource fails with a `[redaction-skipped]` error instead of showing it unmasked.
+- A web UI page that crashes no longer leaves "Something went wrong" in the main pane after navigating to another page (#728). One error boundary wraps every page and kept its error until "Try again" was clicked, so a crash on one page made the whole UI look down. Navigating to another page now clears it, and only the page that failed shows the error.
 
 ## [0.14.1] - 2026-12-15
 
