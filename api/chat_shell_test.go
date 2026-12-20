@@ -2445,7 +2445,10 @@ func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("%s: args = %v, want --disallowedTools", name, args)
 			}
-			wantDisallowed := "Monitor"
+			wantDisallowed := "Monitor,PowerShell"
+			if !wantBash {
+				wantDisallowed += ",Bash"
+			}
 			if !wantCapture {
 				wantDisallowed += ",mcp__artex__capture_command_output"
 			}
@@ -2469,12 +2472,24 @@ func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
 				t.Errorf("%s: command execution note = %v, want %v", name, note, !wantCapture)
 			}
 
-			req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(`{"tool_name":"mcp__artex__capture_command_output","tool_input":{"command":"id"}}`))
-			req.Header.Set("X-Artex-Runner-Token", r.HookToken(conv.ID))
-			rec := httptest.NewRecorder()
-			a.RunnerHookHandler().ServeHTTP(rec, req)
-			if refused := strings.Contains(rec.Body.String(), "command execution is not available"); rec.Code != http.StatusOK || refused == wantCapture {
-				t.Errorf("%s: capture_command_output hook = %d %s", name, rec.Code, rec.Body.String())
+			hook := func(tool string) string {
+				req := httptest.NewRequest(http.MethodPost, "/runner/pretooluse", strings.NewReader(`{"tool_name":"`+tool+`","tool_input":{"command":"id"}}`))
+				req.Header.Set("X-Artex-Runner-Token", r.HookToken(conv.ID))
+				rec := httptest.NewRecorder()
+				a.RunnerHookHandler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Errorf("%s: %s hook = %d %s", name, tool, rec.Code, rec.Body.String())
+				}
+				return rec.Body.String()
+			}
+			if d := hook("mcp__artex__capture_command_output"); strings.Contains(d, "command execution is not available") == wantCapture {
+				t.Errorf("%s: capture_command_output hook = %s", name, d)
+			}
+			if d := hook("Bash"); strings.Contains(d, "no Bash tool") == wantBash {
+				t.Errorf("%s: Bash hook = %s", name, d)
+			}
+			if d := hook("PowerShell"); !strings.Contains(d, `"decision":"deny"`) {
+				t.Errorf("%s: PowerShell hook = %s", name, d)
 			}
 		}
 	}
@@ -2564,8 +2579,8 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	if rec := post(r.HookToken(conv.ID), `{"tool_name":"Monitor","tool_input":{"command":"cat f"}}`); !strings.Contains(rec.Body.String(), `"decision":"deny"`) {
 		t.Errorf("Monitor = %d %s", rec.Code, rec.Body.String())
 	}
-	if i := slices.Index(args, "--disallowedTools"); i < 0 || args[i+1] != "Monitor" {
-		t.Errorf("args = %v, want --disallowedTools Monitor", args)
+	if i := slices.Index(args, "--disallowedTools"); i < 0 || args[i+1] != "Monitor,PowerShell" {
+		t.Errorf("args = %v, want --disallowedTools Monitor,PowerShell", args)
 	}
 	if err := os.WriteFile(filepath.Join(dataDir, chatWorkspacesDir, conv.ID, "x.sh"), []byte("dig internal.example\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -2623,6 +2638,7 @@ func TestRunnerLoadsNoSettingsSourceButItsOwn(t *testing.T) {
 func TestRunnerHookApprovals(t *testing.T) {
 	dataDir := t.TempDir()
 	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	r.shell = ShellConfig{Enabled: true, Capture: true}
 	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
 		t.Fatal(err)
 	}
@@ -2697,6 +2713,7 @@ func TestRunnerHookApprovals(t *testing.T) {
 func TestRunnerHookBoundsScopeChecks(t *testing.T) {
 	dataDir := t.TempDir()
 	r := NewRunner("claude", "/tmp/mcp.json", dataDir, 1)
+	r.shell = ShellConfig{Enabled: true, Capture: true}
 	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
 		t.Fatal(err)
 	}

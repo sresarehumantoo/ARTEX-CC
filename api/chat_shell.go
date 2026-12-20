@@ -349,14 +349,20 @@ func (r *Runner) shellArgs() []string {
 	return []string{"Bash"}
 }
 
-// disallowedTools is what Start turns off, comma-separated: Monitor, which
-// runs shell commands outside the scope gate, and capture_command_output
-// unless the conversations may run commands.
+// disallowedTools is what Start turns off, comma-separated: Monitor and
+// PowerShell, which run commands outside the scope gate and the privilege
+// drop, Bash without the chat shell, since Claude Code runs commands it
+// reads as read-only without permission, and capture_command_output unless
+// the conversations may run commands.
 func (r *Runner) disallowedTools() string {
-	if r.shell.Capture {
-		return "Monitor"
+	tools := []string{"Monitor", "PowerShell"}
+	if !r.shell.Enabled {
+		tools = append(tools, "Bash")
 	}
-	return "Monitor," + captureTool
+	if !r.shell.Capture {
+		tools = append(tools, captureTool)
+	}
+	return strings.Join(tools, ",")
 }
 
 // noCommandsNote tells a conversation without Bash or capture_command_output

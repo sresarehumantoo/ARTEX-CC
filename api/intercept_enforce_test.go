@@ -234,7 +234,7 @@ func TestCaptureGate(t *testing.T) {
 func TestRunnerHookCommandKey(t *testing.T) {
 	t.Chdir(t.TempDir())
 	h := newHookHarness(t)
-	h.r.shell.Capture = true
+	h.r.shell = ShellConfig{Enabled: true, Capture: true}
 	h.a.store = &mockStore{inScope: []string{"in.scope"}}
 	conv, err := h.a.chat.Create(CreateConversationRequest{})
 	if err != nil {

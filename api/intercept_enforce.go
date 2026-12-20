@@ -1304,6 +1304,12 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	if call.ToolName == "Monitor" {
 		return deny("Blocked: chat conversations run shell commands only through Bash, where the ARTEX scope gate checks them. Use Bash, with run_in_background for a long-running command."), nil
 	}
+	if call.ToolName == "PowerShell" {
+		return deny("Blocked: chat conversations run shell commands only through Bash, where the ARTEX scope gate checks them."), nil
+	}
+	if call.ToolName == "Bash" && !runner.shell.Enabled {
+		return deny("Blocked: this server gives chat conversations no Bash tool (ARTEX_CHAT_SHELL)."), nil
+	}
 	if call.ToolName == captureTool && !runner.shell.Capture {
 		return deny(captureWithheld), nil
 	}
