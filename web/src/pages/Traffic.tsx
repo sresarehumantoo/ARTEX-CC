@@ -381,13 +381,13 @@ export default function Traffic() {
                   <TableCell className="whitespace-nowrap text-muted-foreground">
                     {relativeTime(row.ts)}
                   </TableCell>
-                  <TableCell className="max-w-[200px] truncate font-mono text-foreground">
+                  <TableCell className="max-w-[200px] truncate font-mono text-foreground" title={row.host}>
                     {row.host}
                   </TableCell>
                   <TableCell>
                     <MethodBadge method={row.method} />
                   </TableCell>
-                  <TableCell className="max-w-[200px] sm:max-w-xs md:max-w-md truncate font-mono text-muted-foreground">
+                  <TableCell className="max-w-[200px] sm:max-w-xs md:max-w-md truncate font-mono text-muted-foreground" title={displayUrl(row)}>
                     <HighlightText text={displayUrl(row)} query={!bodySearch ? debouncedQuery : ''} />
                   </TableCell>
                   <TableCell>

@@ -279,7 +279,7 @@ function ActivitySummary({ activity }: { activity: Activity[] }) {
               <td className="py-1.5 px-3">
                 <Badge variant={a.is_error ? 'critical' : 'default'}>{a.kind}</Badge>
               </td>
-              <td className="py-1.5 px-3 text-muted-foreground max-w-lg truncate">{a.summary}</td>
+              <td className="py-1.5 px-3 text-muted-foreground max-w-lg truncate" title={a.summary}>{a.summary}</td>
             </tr>
           ))}
         </tbody>

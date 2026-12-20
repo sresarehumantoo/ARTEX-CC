@@ -501,11 +501,11 @@ export default function Findings() {
                         <TableCell>
                           <Badge variant={SEVERITY_VARIANT[f.severity]}>{f.severity}</Badge>
                         </TableCell>
-                        <TableCell className="max-w-[150px] truncate font-medium text-foreground">{f.vulnclass}</TableCell>
-                        <TableCell className="max-w-md truncate text-muted-foreground">
+                        <TableCell className="max-w-[150px] truncate font-medium text-foreground" title={f.vulnclass}>{f.vulnclass}</TableCell>
+                        <TableCell className="max-w-md truncate text-muted-foreground" title={f.summary}>
                           {f.summary}
                           {f.location && (
-                            <div className="truncate font-mono text-xs text-muted-foreground">{formatLocation(f.location)}</div>
+                            <div className="truncate font-mono text-xs text-muted-foreground" title={formatLocation(f.location)}>{formatLocation(f.location)}</div>
                           )}
                         </TableCell>
                         <TableCell>

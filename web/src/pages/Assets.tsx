@@ -157,7 +157,7 @@ function AllColumns({ asset }: { asset: Asset }) {
   return (
     <>
       <td className="px-3 py-2"><TypeBadge type={asset.type} /></td>
-      <td className="px-3 py-2 text-foreground truncate max-w-sm">{asset.label}</td>
+      <td className="px-3 py-2 text-foreground truncate max-w-sm" title={asset.label}>{asset.label}</td>
       <td className="px-3 py-2 text-muted-foreground font-mono tabular-nums">{asset.id}</td>
     </>
   )
@@ -168,7 +168,7 @@ function DomainColumns({ asset }: { asset: Asset }) {
     <>
       <td className="px-3 py-2 text-foreground">{asset.label}</td>
       <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.record_type)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.record_value)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.record_value)}>{dataStr(asset.data.record_value)}</td>
     </>
   )
 }
@@ -177,7 +177,7 @@ function IPColumns({ asset }: { asset: Asset }) {
   return (
     <>
       <td className="px-3 py-2 text-foreground font-mono">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.domains)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.domains)}>{dataStr(asset.data.domains)}</td>
       <td className="px-3 py-2 text-muted-foreground tabular-nums">{dataStr(asset.data.open_ports)}</td>
     </>
   )
@@ -189,7 +189,7 @@ function SubdomainColumns({ asset }: { asset: Asset }) {
       <td className="px-3 py-2 text-foreground">{asset.label}</td>
       <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.root_domain)}</td>
       <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.record_type)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.record_value)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.record_value)}>{dataStr(asset.data.record_value)}</td>
     </>
   )
 }
@@ -197,10 +197,10 @@ function SubdomainColumns({ asset }: { asset: Asset }) {
 function ServiceColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground truncate max-w-xs">{asset.label}</td>
+      <td className="px-3 py-2 text-foreground truncate max-w-xs" title={asset.label}>{asset.label}</td>
       <td className="px-3 py-2 text-muted-foreground tabular-nums">{dataStr(asset.data.status_code)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-[200px]">{dataStr(asset.data.technologies)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.title)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-[200px]" title={dataStr(asset.data.technologies)}>{dataStr(asset.data.technologies)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.title)}>{dataStr(asset.data.title)}</td>
     </>
   )
 }
@@ -211,7 +211,7 @@ function EndpointColumns({ asset }: { asset: Asset }) {
   return (
     <>
       <td className="px-3 py-2"><MethodBadge method={method} /></td>
-      <td className="px-3 py-2 text-foreground truncate max-w-md font-mono">{asset.label}</td>
+      <td className="px-3 py-2 text-foreground truncate max-w-md font-mono" title={asset.label}>{asset.label}</td>
       <td className="px-3 py-2 text-muted-foreground">{params}</td>
     </>
   )
@@ -332,7 +332,7 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
                       <span className="text-sm font-medium text-foreground truncate">{f.vulnclass}</span>
                     </div>
                     {f.location && (
-                      <p className="mb-1 truncate font-mono text-xs text-muted-foreground">{formatLocation(f.location)}</p>
+                      <p className="mb-1 truncate font-mono text-xs text-muted-foreground" title={formatLocation(f.location)}>{formatLocation(f.location)}</p>
                     )}
                     <p className="text-xs text-muted-foreground line-clamp-2">{f.summary}</p>
                   </Link>

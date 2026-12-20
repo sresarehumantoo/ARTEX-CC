@@ -218,7 +218,7 @@ function GapsList({ gaps }: { gaps: CoverageGap[] }) {
       {gaps.map((g, i) => (
         <div key={i} className="flex items-center gap-2 md:gap-3 px-2 md:px-3 py-2 rounded-md bg-muted flex-wrap min-w-0">
           <GapKindBadge kind={g.kind} />
-          {g.surface && <span className="text-sm text-foreground min-w-0 truncate">{g.surface}</span>}
+          {g.surface && <span className="text-sm text-foreground min-w-0 truncate" title={g.surface}>{g.surface}</span>}
           <span className="text-sm text-muted-foreground min-w-0 truncate">{g.risk_area}</span>
         </div>
       ))}
