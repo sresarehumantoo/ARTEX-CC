@@ -2418,7 +2418,7 @@ func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
 			}
 
 			argsFile := filepath.Join(t.TempDir(), "args")
-			bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\n' "$a"; done > '`+argsFile+`.tmp'; mv '`+argsFile+`.tmp' '`+argsFile+`'; cat >/dev/null`+"\n")
+			bin := writeFakeClaude(t, `for a in "$@"; do printf '%s\0' "$a"; done > '`+argsFile+`.tmp'; mv '`+argsFile+`.tmp' '`+argsFile+`'; cat >/dev/null`+"\n")
 			dataDir := t.TempDir()
 			r := NewRunner(bin, "/tmp/mcp.json", dataDir, 2)
 			if err := r.SetHooks("http://127.0.0.1:9400/runner/pretooluse"); err != nil {
@@ -2433,13 +2433,13 @@ func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+			if err := r.Start(context.Background(), conv.ID, "", "", "Answer in one line."); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, func() bool { b, _ := os.ReadFile(argsFile); return len(b) > 0 })
 			r.StopAll(context.Background())
 			b, _ := os.ReadFile(argsFile)
-			args := strings.Split(strings.TrimSpace(string(b)), "\n")
+			args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
 
 			i := slices.Index(args, "--disallowedTools")
 			if i < 0 {
@@ -2456,13 +2456,16 @@ func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
 			if hasBash := i >= 0 && i+2 < len(args) && args[i+1] == "mcp__artex__*" && args[i+2] == "Bash"; hasBash != wantBash {
 				t.Errorf("%s: args = %v, want Bash %v", name, args, wantBash)
 			}
-			var note bool
+			var appended []string
 			for i, a := range args {
-				if a == "--append-system-prompt" && i+1 < len(args) && args[i+1] == noCommandsNote {
-					note = true
+				if a == "--append-system-prompt" && i+1 < len(args) {
+					appended = append(appended, args[i+1])
 				}
 			}
-			if note == wantCapture {
+			if len(appended) != 1 || !strings.Contains(appended[0], "Answer in one line.") || !strings.Contains(appended[0], "Limit concurrent subagents to 3.") {
+				t.Fatalf("%s: --append-system-prompt values = %q, want one holding every entry", name, appended)
+			}
+			if note := strings.Contains(appended[0], noCommandsNote); note == wantCapture {
 				t.Errorf("%s: command execution note = %v, want %v", name, note, !wantCapture)
 			}
 

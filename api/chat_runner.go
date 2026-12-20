@@ -540,8 +540,9 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	case "per_agent":
 		appendPrompts = append(appendPrompts, "Use each agent preset's configured model for subagents.")
 	}
-	for _, p := range appendPrompts {
-		args = append(args, "--append-system-prompt", p)
+	// Claude Code keeps only the last --append-system-prompt, so they go in one.
+	if len(appendPrompts) > 0 {
+		args = append(args, "--append-system-prompt", strings.Join(appendPrompts, "\n\n"))
 	}
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
