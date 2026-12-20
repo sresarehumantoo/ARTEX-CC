@@ -244,7 +244,7 @@ What it does not cover: DNS to the system's resolvers stays open, so a payload c
 
 `ARTEX_CHAT_SHELL=off` takes the shell away: `claude` starts with `Bash` turned off, and the hook refuses it, since Claude Code would otherwise run commands it reads as read-only, such as `id` or `ps aux`, without asking. Chat agents keep `capture_command_output` where its commands drop to the base executor uid, and get it nowhere else. `ARTEX_CHAT_SHELL=on` gives them both `Bash` and `capture_command_output` even where the server cannot drop privileges, such as `serve` run as your own user; the commands then run as that user and can read the data directory and act as any identity, so `serve` logs a warning. Use that only where agents never see untrusted target content.
 
-Claude Code's `PowerShell` tool, which it offers on Windows, is turned off in every mode and refused by the hook, as is `Monitor`: neither runs through the scope gate or the privilege drop, which wrap only `Bash`. On Windows, `ARTEX_CHAT_SHELL=on` therefore gives chat agents a shell only where Claude Code finds Git Bash.
+Claude Code's `PowerShell` tool, which Claude Code can offer (on Windows by default where Git Bash is missing, and on other systems when Claude Code turns it on), is turned off in every mode and refused by the hook, as is `Monitor`: neither would run through the scope gate or the privilege drop, which wrap only `Bash`. On Windows, `ARTEX_CHAT_SHELL=on` therefore gives chat agents a shell only where Claude Code finds Git Bash.
 
 #### Running as an ordinary user
 
