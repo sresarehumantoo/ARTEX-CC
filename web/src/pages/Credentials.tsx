@@ -168,11 +168,11 @@ export default function Credentials() {
             <table className="w-full text-left min-w-[600px]">
               <thead>
                 <tr className="border-b border-border bg-muted">
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Domain</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Username</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Password</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Source</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Note</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Domain</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Username</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Password</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Source</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-muted-foreground">Note</th>
                 </tr>
               </thead>
               <tbody>

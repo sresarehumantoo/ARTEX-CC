@@ -103,7 +103,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
             >
               <CollapsibleTrigger
                 className={cn(
-                  'items-center justify-between w-full px-3 py-1 text-xs font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground',
+                  'items-center justify-between w-full px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground',
                   mobileOpen ? 'flex' : (collapsed ? 'hidden' : 'hidden md:flex'),
                 )}
               >

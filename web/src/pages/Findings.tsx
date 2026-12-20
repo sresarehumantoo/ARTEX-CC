@@ -662,28 +662,28 @@ function DetailPanel({
 
         {detail.location && (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Endpoint</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Endpoint</h3>
             <p className="break-all font-mono text-sm text-foreground">{formatLocation(detail.location)}</p>
           </div>
         )}
 
         <div>
-          <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Summary</h3>
+          <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Summary</h3>
           <p className="text-sm leading-relaxed text-foreground">{detail.summary}</p>
         </div>
 
         <div className="flex gap-4">
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Status</h3>
             <StatusText finding={detail} />
           </div>
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">State</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">State</h3>
             <span className="text-sm text-foreground">{detail.state}</span>
           </div>
           {detail.node_id && (
             <div>
-              <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Node</h3>
+              <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Node</h3>
               <div className="flex items-center gap-1.5">
                 <span className="font-mono text-sm text-foreground">{detail.node_id}</span>
               </div>
@@ -700,14 +700,14 @@ function DetailPanel({
 
         {detail.dismissed && (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Dismiss reason</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Dismiss reason</h3>
             <p className="text-sm text-muted-foreground">{detail.dismiss_reason || 'No reason given'}</p>
           </div>
         )}
 
         {detail.superseded_by_reopen ? (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Superseded</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Superseded</h3>
             <p className="text-sm text-muted-foreground">
               Intent{' '}
               <Link to={`/graph?focus=${detail.superseded_by_reopen}`} className="font-mono hover:text-emerald-500">
@@ -720,14 +720,14 @@ function DetailPanel({
 
         {detail.merged_into > 0 && (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Merged into</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Merged into</h3>
             <span className="font-mono text-sm text-foreground">#{detail.merged_into}</span>
           </div>
         )}
 
         {detail.traffic_bindings && detail.traffic_bindings.length > 0 && (
           <div>
-            <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
               Traffic evidence ({detail.traffic_bindings.length})
             </h3>
             <div className="flex flex-col gap-2">

@@ -144,11 +144,11 @@ function CoverageMatrix({ entries }: { entries: CoverageEntry[] }) {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border">
-            <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider sticky left-0 bg-background">
+            <th className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground sticky left-0 bg-background">
               Surface
             </th>
             {riskAreas.map(ra => (
-              <th key={ra} className="px-3 py-2 text-left text-xs font-medium text-muted-foreground uppercase tracking-wider whitespace-nowrap">
+              <th key={ra} className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground first-letter:uppercase whitespace-nowrap">
                 {ra}
               </th>
             ))}
@@ -385,7 +385,7 @@ export default function Coverage() {
         ) : (
           <>
             <section>
-              <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-3">
+              <h2 className="text-sm font-semibold text-muted-foreground mb-3">
                 Coverage Matrix
               </h2>
               <div className="border border-border rounded-lg overflow-hidden">
@@ -397,7 +397,7 @@ export default function Coverage() {
             </section>
 
             <section>
-              <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-3">
+              <h2 className="text-sm font-semibold text-muted-foreground mb-3">
                 Gaps
                 {gapCount > 0 && (
                   <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/30 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
@@ -409,7 +409,7 @@ export default function Coverage() {
             </section>
 
             <section>
-              <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-3">
+              <h2 className="text-sm font-semibold text-muted-foreground mb-3">
                 Unexamined Risk Classes
                 {unexaminedCount > 0 && (
                   <span className="ml-2 inline-flex items-center rounded-full bg-violet-100 dark:bg-violet-900/30 px-2 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">
@@ -423,7 +423,7 @@ export default function Coverage() {
         )}
 
         <section>
-          <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-3">
+          <h2 className="text-sm font-semibold text-muted-foreground mb-3">
             Structural Gaps
           </h2>
           {gapsError ? (

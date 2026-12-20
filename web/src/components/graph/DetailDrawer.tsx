@@ -32,7 +32,7 @@ function PayloadField({ label, value }: { label: string; value: unknown }) {
   const display = typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
   return (
     <div className="mb-2">
-      <dt className="text-xs uppercase tracking-wide text-muted-foreground mb-0.5">{label}</dt>
+      <dt className="text-xs font-medium first-letter:uppercase text-muted-foreground mb-0.5">{label}</dt>
       <dd className="text-sm text-foreground whitespace-pre-wrap break-words">{display}</dd>
     </div>
   )
@@ -192,7 +192,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
 
         {hasLinks && (
           <div className="mt-3 pt-3 border-t border-border">
-            <h4 className="text-xs uppercase tracking-wide text-muted-foreground mb-2">Links</h4>
+            <h4 className="text-xs font-semibold text-muted-foreground mb-2">Links</h4>
             {node.kind === 'finding' && typeof payload.finding_id === 'number' && (
               <Link
                 to={`/findings?id=${payload.finding_id}`}
@@ -216,7 +216,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
 
         {neighbors.length > 0 && (
           <div className="mt-3 pt-3 border-t border-border">
-            <h4 className="text-xs uppercase tracking-wide text-muted-foreground mb-2">Connections</h4>
+            <h4 className="text-xs font-semibold text-muted-foreground mb-2">Connections</h4>
             {[...groupedByRel.entries()].map(([rel, items]) => (
               <div key={rel} className="mb-2">
                 <span className="text-xs font-medium text-muted-foreground">{rel}</span>

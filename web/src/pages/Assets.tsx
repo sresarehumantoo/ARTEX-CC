@@ -290,7 +290,7 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
           <div className="space-y-2">
             {Object.entries(asset.data).map(([key, val]) => (
               <div key={key} className="flex flex-col gap-0.5">
-                <span className="text-xs text-muted-foreground uppercase tracking-wider">{key.replace(/_/g, ' ')}</span>
+                <span className="text-xs text-muted-foreground first-letter:uppercase">{key.replace(/_/g, ' ')}</span>
                 <span className="text-sm text-foreground break-all">
                   {typeof val === 'object' && val !== null ? (
                     <pre className="text-xs bg-muted rounded p-2 overflow-x-auto whitespace-pre-wrap">
@@ -530,7 +530,7 @@ export default function Assets() {
                   {headers.map((h) => (
                     <th
                       key={h}
-                      className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider"
+                      className="px-3 py-2 text-xs font-semibold text-muted-foreground"
                     >
                       {h}
                     </th>
