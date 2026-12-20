@@ -865,7 +865,7 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 		apiOpts = append(apiOpts, api.WithApprovalTimeout(approvalTimeout))
-		if chatShell, err = setupRunnerShell(runner, *listen); err != nil {
+		if chatShell, err = setupRunnerShell(runner, *listen, os.Geteuid()); err != nil {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)
 		}
@@ -1571,9 +1571,10 @@ func listenPorts(addrs ...string) []int {
 
 // setupRunnerShell gives chat conversations the Bash tool and
 // capture_command_output per ARTEX_CHAT_SHELL, behind the scope hook on this
-// server's listener, and reports whether they have Bash.
-func setupRunnerShell(runner *api.Runner, listen string) (bool, error) {
-	cfg, warning, err := api.ResolveShell(os.Getenv, os.Geteuid())
+// server's listener, and reports whether they have Bash. euid is the
+// server's effective user id.
+func setupRunnerShell(runner *api.Runner, listen string, euid int) (bool, error) {
+	cfg, warning, err := api.ResolveShell(os.Getenv, euid)
 	if err != nil {
 		return false, err
 	}

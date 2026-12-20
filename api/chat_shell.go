@@ -157,6 +157,11 @@ func (r *Runner) SetShell(cfg ShellConfig) error {
 	return nil
 }
 
+// Shell is the configuration SetShell last set.
+func (r *Runner) Shell() ShellConfig {
+	return r.shell
+}
+
 // writeShellScript writes the wrapper conversation id's claude runs every
 // Bash command and hook through: artex-cc exec-shell, which keeps only an
 // allowlisted environment, adds the conversation's shell env file, and
