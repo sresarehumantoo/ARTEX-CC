@@ -206,7 +206,7 @@ function EngagementTab() {
           <button
             type="button"
             onClick={() => refetchEng()}
-            className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+            className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
           >
             Try again
           </button>
@@ -271,7 +271,7 @@ function EngagementTab() {
                 <button
                   type="button"
                   onClick={() => refetchCon()}
-                  className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+                  className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
                 >
                   Try again
                 </button>
@@ -289,7 +289,7 @@ function EngagementTab() {
           <CollapsibleSection title="Credentials" icon={Lock} defaultOpen={false}>
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <span>{engagement?.task_credentials?.length ?? 0} credentials stored</span>
-              <Link to="/credentials" className="text-emerald-500 hover:text-emerald-400 text-xs">View all</Link>
+              <Link to="/credentials" className="text-xs text-emerald-700 hover:text-emerald-900 dark:text-emerald-400 dark:hover:text-emerald-300">View all</Link>
             </div>
           </CollapsibleSection>
 

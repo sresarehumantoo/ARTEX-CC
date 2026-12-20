@@ -390,7 +390,7 @@ export default function Report() {
   if (isError) {
     return (
       <div className="p-6">
-        <p className="text-sm text-rose-400">
+        <p className="text-sm text-rose-700 dark:text-rose-400">
           Failed to load report data. Check that all API endpoints are reachable.
         </p>
       </div>

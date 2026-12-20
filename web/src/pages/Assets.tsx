@@ -25,12 +25,12 @@ const ASSET_TYPES = [
 ] as const
 
 const TYPE_COLORS: Record<string, string> = {
-  root_domain: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
-  subdomain: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/25',
-  ip: 'bg-violet-500/15 text-violet-400 border-violet-500/25',
-  service: 'bg-blue-500/15 text-blue-400 border-blue-500/25',
-  endpoint: 'bg-amber-500/15 text-amber-400 border-amber-500/25',
-  app: 'bg-rose-500/15 text-rose-400 border-rose-500/25',
+  root_domain: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
+  subdomain: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-500/25',
+  ip: 'bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/25',
+  service: 'bg-blue-500/15 text-blue-700 dark:text-blue-400 border-blue-500/25',
+  endpoint: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/25',
+  app: 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/25',
   company: 'bg-slate-500/15 text-muted-foreground border-slate-500/25',
 }
 
@@ -92,10 +92,10 @@ function AssetTypeBar({ assets }: { assets: Asset[] }) {
 }
 
 const SEVERITY_COLORS: Record<string, string> = {
-  critical: 'bg-rose-500/15 text-rose-400 border-rose-500/25',
-  high: 'bg-orange-500/15 text-orange-400 border-orange-500/25',
-  medium: 'bg-amber-500/15 text-amber-400 border-amber-500/25',
-  low: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
+  critical: 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/25',
+  high: 'bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-500/25',
+  medium: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/25',
+  low: 'bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/25',
   info: 'bg-slate-500/15 text-muted-foreground border-slate-500/25',
 }
 
@@ -125,11 +125,11 @@ function TypeBadge({ type }: { type: string }) {
 
 function MethodBadge({ method }: { method: string }) {
   const colors: Record<string, string> = {
-    GET: 'bg-emerald-500/15 text-emerald-400',
-    POST: 'bg-blue-500/15 text-blue-400',
-    PUT: 'bg-amber-500/15 text-amber-400',
-    DELETE: 'bg-rose-500/15 text-rose-400',
-    PATCH: 'bg-violet-500/15 text-violet-400',
+    GET: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
+    POST: 'bg-blue-500/15 text-blue-700 dark:text-blue-400',
+    PUT: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
+    DELETE: 'bg-rose-500/15 text-rose-700 dark:text-rose-400',
+    PATCH: 'bg-violet-500/15 text-violet-700 dark:text-violet-400',
     OPTIONS: 'bg-slate-500/15 text-muted-foreground',
     HEAD: 'bg-slate-500/15 text-muted-foreground',
   }
@@ -496,7 +496,7 @@ export default function Assets() {
               <button
                 type="button"
                 onClick={() => refetch()}
-                className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+                className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
               >
                 Try again
               </button>

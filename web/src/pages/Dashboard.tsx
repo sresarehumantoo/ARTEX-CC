@@ -104,7 +104,7 @@ function ActivityFeed({ items }: { items: Activity[] }) {
           <div className="flex items-start gap-3 rounded-md px-3 py-2 hover:bg-accent">
             <div className="mt-0.5 shrink-0">
               {a.is_error ? (
-                <AlertCircle className="h-4 w-4 text-rose-400" />
+                <AlertCircle className="h-4 w-4 text-rose-700 dark:text-rose-400" />
               ) : (
                 <Wrench className="h-4 w-4 text-muted-foreground" />
               )}
@@ -655,7 +655,7 @@ export function Dashboard() {
           <button
             type="button"
             onClick={() => engagement.refetch()}
-            className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+            className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
           >
             Try again
           </button>
@@ -757,7 +757,7 @@ export function Dashboard() {
               <button
                 type="button"
                 onClick={() => activity.refetch()}
-                className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+                className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
               >
                 Try again
               </button>

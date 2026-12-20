@@ -102,10 +102,10 @@ function OutcomeFilter({ entries, active, onToggle }: {
 function GapKindBadge({ kind }: { kind: string }) {
   const label = GAP_KIND_LABELS[kind] ?? kind
   const colorMap: Record<string, string> = {
-    needs_follow_up: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
-    unrecorded_risk_class: 'bg-violet-500/10 text-violet-400 border-violet-500/20',
-    missing_evidence: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
-    missing_reason: 'bg-orange-500/10 text-orange-400 border-orange-500/20',
+    needs_follow_up: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20',
+    unrecorded_risk_class: 'bg-violet-500/10 text-violet-700 dark:text-violet-400 border-violet-500/20',
+    missing_evidence: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/20',
+    missing_reason: 'bg-orange-500/10 text-orange-700 dark:text-orange-400 border-orange-500/20',
   }
   return (
     <span className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium', colorMap[kind] ?? 'bg-slate-500/10 text-muted-foreground border-slate-500/20')}>
@@ -375,7 +375,7 @@ export default function Coverage() {
             <button
               type="button"
               onClick={() => refetchStats()}
-              className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+              className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
             >
               Try again
             </button>
@@ -432,7 +432,7 @@ export default function Coverage() {
               <button
                 type="button"
                 onClick={() => refetchGaps()}
-                className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+                className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
               >
                 Try again
               </button>

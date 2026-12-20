@@ -26,10 +26,10 @@ const METHOD_VARIANT: Record<string, BadgeVariant> = {
 }
 
 function statusColor(code: number): string {
-  if (code >= 200 && code < 300) return 'text-emerald-400'
-  if (code >= 300 && code < 400) return 'text-blue-400'
-  if (code >= 400 && code < 500) return 'text-amber-400'
-  if (code >= 500) return 'text-rose-400'
+  if (code >= 200 && code < 300) return 'text-emerald-700 dark:text-emerald-400'
+  if (code >= 300 && code < 400) return 'text-blue-700 dark:text-blue-400'
+  if (code >= 400 && code < 500) return 'text-amber-700 dark:text-amber-400'
+  if (code >= 500) return 'text-rose-700 dark:text-rose-400'
   return 'text-muted-foreground'
 }
 
@@ -238,7 +238,7 @@ export default function Traffic() {
           <button
             type="button"
             onClick={() => refetch()}
-            className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+            className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
           >
             Try again
           </button>
@@ -309,8 +309,8 @@ export default function Traffic() {
             className={cn(
               'rounded px-2 py-1 text-[10px] font-medium whitespace-nowrap',
               bodySearch
-                ? 'bg-amber-500/20 text-amber-400'
-                : 'bg-slate-800 text-muted-foreground hover:text-foreground dark:text-slate-300',
+                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400'
+                : 'bg-muted text-muted-foreground hover:text-foreground',
             )}
             title={bodySearch ? 'Searching request/response bodies' : 'Searching URLs'}
           >
@@ -374,7 +374,7 @@ export default function Traffic() {
                   data-row-id={row.id}
                   className={cn(
                     'cursor-pointer text-[13px] leading-tight',
-                    selectedId === row.id && 'bg-slate-800',
+                    selectedId === row.id && 'bg-accent',
                   )}
                   onClick={() => setSelectedId(selectedId === row.id ? null : row.id)}
                 >
@@ -490,7 +490,7 @@ export default function Traffic() {
 function TagLabel({ row }: { row: TrafficExchange }) {
   if (row.tag_valid === undefined) return null
   if (!row.tag_valid) {
-    return <span className="text-rose-400" title="The tag's MAC did not verify">invalid</span>
+    return <span className="text-rose-700 dark:text-rose-400" title="The tag's MAC did not verify">invalid</span>
   }
   return <span title="Claimed by the client process, not verified">{row.identity}</span>
 }
@@ -606,9 +606,9 @@ function highlightHeaders(text: string): React.ReactNode {
           if (reqMatch) {
             return (
               <span key={i}>
-                <span className="text-emerald-500 font-semibold">{reqMatch[1]}</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{reqMatch[1]}</span>
                 {' '}
-                <span className="text-blue-400">{reqMatch[2]}</span>
+                <span className="text-blue-700 dark:text-blue-400">{reqMatch[2]}</span>
                 {reqMatch[3] && <span className="text-muted-foreground"> {reqMatch[3]}</span>}
                 {'\n'}
               </span>
@@ -617,7 +617,7 @@ function highlightHeaders(text: string): React.ReactNode {
           const resMatch = line.match(/^(HTTP\/\S+)\s+(\d{3})\s*(.*)$/)
           if (resMatch) {
             const code = parseInt(resMatch[2], 10)
-            const codeColor = code < 300 ? 'text-emerald-500' : code < 400 ? 'text-blue-400' : code < 500 ? 'text-amber-500' : 'text-rose-500'
+            const codeColor = code < 300 ? 'text-emerald-700 dark:text-emerald-400' : code < 400 ? 'text-blue-700 dark:text-blue-400' : code < 500 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400'
             return (
               <span key={i}>
                 <span className="text-muted-foreground">{resMatch[1]}</span>
@@ -633,9 +633,9 @@ function highlightHeaders(text: string): React.ReactNode {
         if (colonIdx > 0 && i > 0) {
           return (
             <span key={i}>
-              <span className="text-violet-400">{line.slice(0, colonIdx)}</span>
+              <span className="text-violet-700 dark:text-violet-400">{line.slice(0, colonIdx)}</span>
               <span className="text-muted-foreground">:</span>
-              <span className="text-slate-300 ">{line.slice(colonIdx + 1)}</span>
+              <span className="text-foreground">{line.slice(colonIdx + 1)}</span>
               {'\n'}
             </span>
           )
@@ -660,7 +660,7 @@ function formatBody(body: string): React.ReactNode {
     }
   }
 
-  return <span className="text-slate-300 ">{body}</span>
+  return <span className="text-foreground">{body}</span>
 }
 
 function highlightJson(json: string): React.ReactNode {
@@ -671,7 +671,7 @@ function highlightJson(json: string): React.ReactNode {
       return (
         <span key={i}>
           {indent}
-          <span className="text-violet-400">"{key}"</span>
+          <span className="text-violet-700 dark:text-violet-400">"{key}"</span>
           <span className="text-muted-foreground">{colon}</span>
           {highlightJsonValue(value)}
           {'\n'}
@@ -686,10 +686,10 @@ function highlightJsonValue(value: string): React.ReactNode {
   const trimmed = value.trimEnd().replace(/,$/, '')
   const trailing = value.slice(trimmed.length)
 
-  if (trimmed.startsWith('"')) return <><span className="text-amber-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
-  if (trimmed === 'true' || trimmed === 'false') return <><span className="text-emerald-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
-  if (trimmed === 'null') return <><span className="text-rose-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
-  if (/^-?\d/.test(trimmed)) return <><span className="text-blue-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
+  if (trimmed.startsWith('"')) return <><span className="text-amber-700 dark:text-amber-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
+  if (trimmed === 'true' || trimmed === 'false') return <><span className="text-emerald-700 dark:text-emerald-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
+  if (trimmed === 'null') return <><span className="text-rose-700 dark:text-rose-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
+  if (/^-?\d/.test(trimmed)) return <><span className="text-blue-700 dark:text-blue-400">{trimmed}</span><span className="text-muted-foreground">{trailing}</span></>
   return <span className="text-muted-foreground">{value}</span>
 }
 
