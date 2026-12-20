@@ -2488,8 +2488,10 @@ func TestRunnerWithholdsCaptureWithoutDrop(t *testing.T) {
 			if d := hook("Bash"); strings.Contains(d, "no Bash tool") == wantBash {
 				t.Errorf("%s: Bash hook = %s", name, d)
 			}
-			if d := hook("PowerShell"); !strings.Contains(d, `"decision":"deny"`) {
-				t.Errorf("%s: PowerShell hook = %s", name, d)
+			for _, tool := range []string{"PowerShell", "Monitor"} {
+				if d := hook(tool); !strings.Contains(d, `"decision":"deny"`) || strings.Contains(d, "only through Bash") != wantBash {
+					t.Errorf("%s: %s hook = %s", name, tool, d)
+				}
 			}
 		}
 	}

@@ -1293,6 +1293,9 @@ func (a *API) RunnerHookHandler() http.Handler {
 
 func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall) (hookDecision, error) {
 	var risk *RiskReport
+	if msg := withheld(runner.shell, call.ToolName); msg != "" {
+		return deny(msg), nil
+	}
 	if call.ToolName == "Bash" || a.changesState(call.ToolName) {
 		if msg := runner.usageGate(ctx, call.Conversation); msg != "" {
 			return deny(msg), nil
@@ -1300,18 +1303,6 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	}
 	if call.ambiguousCommand() {
 		return deny("Blocked: this call's input has more than one key that reads as command, differing only in case. Send the command once, as command."), nil
-	}
-	if call.ToolName == "Monitor" {
-		return deny("Blocked: chat conversations run shell commands only through Bash, where the ARTEX scope gate checks them. Use Bash, with run_in_background for a long-running command."), nil
-	}
-	if call.ToolName == "PowerShell" {
-		return deny("Blocked: chat conversations run shell commands only through Bash, where the ARTEX scope gate checks them."), nil
-	}
-	if call.ToolName == "Bash" && !runner.shell.Enabled {
-		return deny("Blocked: this server gives chat conversations no Bash tool (ARTEX_CHAT_SHELL)."), nil
-	}
-	if call.ToolName == captureTool && !runner.shell.Capture {
-		return deny(captureWithheld), nil
 	}
 	if ws, ok, err := a.shellWorkspace(runner, call); ok {
 		if err != nil {
@@ -1342,6 +1333,26 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 		return a.awaitApproval(ctx, call, rule, risk, runner.processDone(call.Conversation))
 	}
 	return hookDecision{Decision: "allow"}, nil
+}
+
+// withheld is why a conversation with shell may never use tool, or empty.
+func withheld(shell ShellConfig, tool string) string {
+	switch {
+	case tool == "Monitor" || tool == "PowerShell":
+		if !shell.Enabled {
+			return "Blocked: chat conversations may not run shell commands through " + tool + ", and this server gives them no Bash tool (ARTEX_CHAT_SHELL)."
+		}
+		msg := "Blocked: chat conversations run shell commands only through Bash, where the ARTEX scope gate checks them."
+		if tool == "Monitor" {
+			msg += " Use Bash, with run_in_background for a long-running command."
+		}
+		return msg
+	case tool == "Bash" && !shell.Enabled:
+		return "Blocked: this server gives chat conversations no Bash tool (ARTEX_CHAT_SHELL)."
+	case tool == captureTool && !shell.Capture:
+		return captureWithheld
+	}
+	return ""
 }
 
 // shellWorkspace is where call runs a shell command, when it runs one, or

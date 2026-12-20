@@ -147,6 +147,12 @@ func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
 		}
 	}
 
+	for _, tool := range []string{"Bash", "PowerShell", "Monitor", captureTool} {
+		if d := h.call(t, id, tool); d.Decision != "deny" || d.Reason == gateBeforeUsage {
+			t.Errorf("withheld %s before the first reading = %+v, want its own refusal", tool, d)
+		}
+	}
+
 	rc := h.rc(id)
 	rc.toolResulted.Store(true)
 	rc.readUsage.Store(true)
