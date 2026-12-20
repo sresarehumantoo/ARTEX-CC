@@ -48,12 +48,13 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --font-heading: var(--font-sans);
-  --font-sans: "Atkinson Hyperlegible Next Variable", system-ui, sans-serif;
+  --font-sans: var(--ui-font);
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
 }
 
 :root {
   color-scheme: light;
+  --ui-font: "Atkinson Hyperlegible Next Variable", system-ui, sans-serif;
   --radius: 0.625rem;
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.145 0 0);
@@ -126,6 +127,9 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+html[data-font="geist"] {
+  --ui-font: "Geist Variable", system-ui, sans-serif;
+}
 
 @layer base {
   * {
