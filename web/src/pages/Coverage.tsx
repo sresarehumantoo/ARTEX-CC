@@ -144,11 +144,11 @@ function CoverageMatrix({ entries }: { entries: CoverageEntry[] }) {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border">
-            <th className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground sticky left-0 bg-background">
+            <th className="px-3 py-2 text-left font-semibold text-muted-foreground sticky left-0 bg-background">
               Surface
             </th>
             {riskAreas.map(ra => (
-              <th key={ra} className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground first-letter:uppercase whitespace-nowrap">
+              <th key={ra} className="px-3 py-2 text-left font-semibold text-muted-foreground first-letter:uppercase whitespace-nowrap">
                 {ra}
               </th>
             ))}

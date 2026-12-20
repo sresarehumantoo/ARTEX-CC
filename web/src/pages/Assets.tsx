@@ -156,9 +156,9 @@ function dataStr(val: unknown): string {
 function AllColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-xs"><TypeBadge type={asset.type} /></td>
-      <td className="px-3 py-2 text-xs text-foreground truncate max-w-sm">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground font-mono text-xs tabular-nums">{asset.id}</td>
+      <td className="px-3 py-2"><TypeBadge type={asset.type} /></td>
+      <td className="px-3 py-2 text-foreground truncate max-w-sm">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground font-mono tabular-nums">{asset.id}</td>
     </>
   )
 }
@@ -166,9 +166,9 @@ function AllColumns({ asset }: { asset: Asset }) {
 function DomainColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-xs text-foreground">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs">{dataStr(asset.data.record_type)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs truncate max-w-xs">{dataStr(asset.data.record_value)}</td>
+      <td className="px-3 py-2 text-foreground">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.record_type)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.record_value)}</td>
     </>
   )
 }
@@ -176,9 +176,9 @@ function DomainColumns({ asset }: { asset: Asset }) {
 function IPColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground font-mono text-xs">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs truncate max-w-xs">{dataStr(asset.data.domains)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs tabular-nums">{dataStr(asset.data.open_ports)}</td>
+      <td className="px-3 py-2 text-foreground font-mono">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.domains)}</td>
+      <td className="px-3 py-2 text-muted-foreground tabular-nums">{dataStr(asset.data.open_ports)}</td>
     </>
   )
 }
@@ -186,10 +186,10 @@ function IPColumns({ asset }: { asset: Asset }) {
 function SubdomainColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-xs text-foreground">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs">{dataStr(asset.data.root_domain)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs">{dataStr(asset.data.record_type)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs truncate max-w-xs">{dataStr(asset.data.record_value)}</td>
+      <td className="px-3 py-2 text-foreground">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.root_domain)}</td>
+      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.record_type)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.record_value)}</td>
     </>
   )
 }
@@ -197,10 +197,10 @@ function SubdomainColumns({ asset }: { asset: Asset }) {
 function ServiceColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground text-xs truncate max-w-xs">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs tabular-nums">{dataStr(asset.data.status_code)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs truncate max-w-[200px]">{dataStr(asset.data.technologies)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs truncate max-w-xs">{dataStr(asset.data.title)}</td>
+      <td className="px-3 py-2 text-foreground truncate max-w-xs">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground tabular-nums">{dataStr(asset.data.status_code)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-[200px]">{dataStr(asset.data.technologies)}</td>
+      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs">{dataStr(asset.data.title)}</td>
     </>
   )
 }
@@ -210,9 +210,9 @@ function EndpointColumns({ asset }: { asset: Asset }) {
   const params = Array.isArray(asset.data.params) ? asset.data.params.length : 0
   return (
     <>
-      <td className="px-3 py-2 text-xs"><MethodBadge method={method} /></td>
-      <td className="px-3 py-2 text-foreground text-xs truncate max-w-md font-mono">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs">{params}</td>
+      <td className="px-3 py-2"><MethodBadge method={method} /></td>
+      <td className="px-3 py-2 text-foreground truncate max-w-md font-mono">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground">{params}</td>
     </>
   )
 }
@@ -220,9 +220,9 @@ function EndpointColumns({ asset }: { asset: Asset }) {
 function AppColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-xs text-foreground">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs font-mono">{dataStr(asset.data.bundle_id)}</td>
-      <td className="px-3 py-2 text-muted-foreground text-xs">{dataStr(asset.data.category)}</td>
+      <td className="px-3 py-2 text-foreground">{asset.label}</td>
+      <td className="px-3 py-2 text-muted-foreground font-mono">{dataStr(asset.data.bundle_id)}</td>
+      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.category)}</td>
     </>
   )
 }
@@ -524,13 +524,13 @@ export default function Assets() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left min-w-[600px]">
+            <table className="w-full text-left text-sm min-w-[600px]">
               <thead>
                 <tr className="border-b border-border bg-muted">
                   {headers.map((h) => (
                     <th
                       key={h}
-                      className="px-3 py-2 text-xs font-semibold text-muted-foreground"
+                      className="px-3 py-2 font-semibold text-muted-foreground"
                     >
                       {h}
                     </th>

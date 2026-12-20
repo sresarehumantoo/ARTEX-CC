@@ -356,7 +356,7 @@ export default function Traffic() {
           <div className="overflow-x-auto">
           <Table className="min-w-[800px]">
             <TableHeader>
-              <TableRow className="text-xs">
+              <TableRow>
                 <SortableHead col="time" label="Time" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-16" />
                 <TableHead>Host</TableHead>
                 <TableHead className="w-16">Method</TableHead>
@@ -373,33 +373,33 @@ export default function Traffic() {
                   key={row.id}
                   data-row-id={row.id}
                   className={cn(
-                    'cursor-pointer text-[13px] leading-tight',
+                    'cursor-pointer leading-tight',
                     selectedId === row.id && 'bg-accent',
                   )}
                   onClick={() => setSelectedId(selectedId === row.id ? null : row.id)}
                 >
-                  <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                  <TableCell className="whitespace-nowrap text-muted-foreground">
                     {relativeTime(row.ts)}
                   </TableCell>
-                  <TableCell className="max-w-[200px] truncate font-mono text-xs text-foreground">
+                  <TableCell className="max-w-[200px] truncate font-mono text-foreground">
                     {row.host}
                   </TableCell>
                   <TableCell>
                     <MethodBadge method={row.method} />
                   </TableCell>
-                  <TableCell className="max-w-[200px] sm:max-w-xs md:max-w-md truncate font-mono text-xs text-muted-foreground">
+                  <TableCell className="max-w-[200px] sm:max-w-xs md:max-w-md truncate font-mono text-muted-foreground">
                     <HighlightText text={displayUrl(row)} query={!bodySearch ? debouncedQuery : ''} />
                   </TableCell>
                   <TableCell>
                     <StatusCode code={row.status} />
                   </TableCell>
-                  <TableCell className="max-w-[120px] truncate text-xs text-muted-foreground">
+                  <TableCell className="max-w-[120px] truncate text-muted-foreground">
                     {shortContentType(row.content_type)}
                   </TableCell>
-                  <TableCell className="max-w-[140px] truncate font-mono text-xs text-muted-foreground">
+                  <TableCell className="max-w-[140px] truncate font-mono text-muted-foreground">
                     <TagLabel row={row} />
                   </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                  <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
                     {formatBytes(row.resp_len)}
                   </TableCell>
                 </TableRow>
