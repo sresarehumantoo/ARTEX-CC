@@ -23,7 +23,7 @@ func makeExportEngagement(store Store, defaultTaskID int64) Tool {
 		Name:     "export_engagement",
 		Category: CategoryReporting,
 		Description: "Export the current engagement (or a specific one). " +
-			"Includes assets, exploration graph, findings, credentials, coverage, scope, and finished command capture metadata. " +
+			"Includes assets, exploration graph, findings, credentials, coverage, and scope; json includes finished command capture metadata. " +
 			"Format: json (default) returns the full export object; csv returns per-entity CSV tables (assets, findings, nodes).",
 		ReadOnly: true,
 		Schema: obj(map[string]any{

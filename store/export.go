@@ -557,7 +557,7 @@ func (s *Store) exportCommandCaptures(ctx context.Context, taskID int64) ([]map[
 	rows, err := s.QueryContext(ctx,
 		`SELECT id, evidence_id, command, description, sha256, output_offset, finished_at
 		 FROM command_captures
-		 WHERE task_id = $1 AND finished_at IS NOT NULL
+		 WHERE task_id = $1 AND finished_at IS NOT NULL AND evidence_id IS NOT NULL
 		 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err

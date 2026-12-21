@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `export_engagement` JSON exports now include a `command_captures` section listing each finished `capture_command_output` run of the engagement (`id`, `evidence_id`, `command`, optional `description`, `sha256`, `output_offset` and `finished_at`) so reviewers can trace a fact's `verified_evidence_id` back to its command and evidence hash (#704). `sha256` is the hash of the whole evidence file, header included, and `output_offset` is the byte offset where the command output starts in that file. Evidence files themselves are not included in the bundle, and CSV exports do not carry `command_captures`. `import_engagement` ignores `command_captures` rather than inserting bundle rows into the capture store, so a fact verified on the source server arrives unverified and cannot be re-bound after import.
+
 ## [0.14.2] - 2026-12-21
 
 ### Security

@@ -102,8 +102,8 @@ func TestExportEngagementData(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "evidence_id", "command", "description", "sha256", "output_offset", "finished_at",
 		}).
-			AddRow(int64(7), "ev-1", "nmap 10.10.10.10", "port scan", "abc123", int64(64), finishedAt).
-			AddRow(int64(8), "ev-2", "whoami", "", "def456", int64(32), finishedAt))
+			AddRow(int64(7), "ev0123456789abcdef", "nmap 10.10.10.10", "port scan", "abc123", int64(64), finishedAt).
+			AddRow(int64(8), "evfedcba9876543210", "whoami", "", "def456", int64(32), finishedAt))
 
 	export, err := s.ExportEngagementData(ctx(), 1)
 	if err != nil {
@@ -129,12 +129,12 @@ func TestExportEngagementData(t *testing.T) {
 	}
 	c0, c1 := export.CommandCaptures[0], export.CommandCaptures[1]
 	wantTime := finishedAt.UTC().Format(time.RFC3339Nano)
-	if c0["id"] != int64(7) || c0["evidence_id"] != "ev-1" || c0["command"] != "nmap 10.10.10.10" ||
+	if c0["id"] != int64(7) || c0["evidence_id"] != "ev0123456789abcdef" || c0["command"] != "nmap 10.10.10.10" ||
 		c0["description"] != "port scan" || c0["sha256"] != "abc123" || c0["output_offset"] != int64(64) ||
 		c0["finished_at"] != wantTime {
 		t.Errorf("CommandCaptures[0] = %v", c0)
 	}
-	if _, ok := c1["description"]; ok || c1["evidence_id"] != "ev-2" {
+	if _, ok := c1["description"]; ok || c1["evidence_id"] != "evfedcba9876543210" {
 		t.Errorf("CommandCaptures[1] = %v, want no description key", c1)
 	}
 	if _, ok := c0["windows"]; ok {
@@ -421,13 +421,13 @@ func TestImportEngagementData_IgnoresCommandCaptures(t *testing.T) {
 				"id": float64(1), "kind": "fact", "state": "origin", "priority": float64(0), "origin": "system",
 				"payload": map[string]any{
 					"text":                 "root",
-					"verified_evidence_id": "ev-1",
+					"verified_evidence_id": "ev0123456789abcdef",
 				},
 			},
 		},
 		CommandCaptures: []map[string]any{
 			{
-				"id": float64(7), "evidence_id": "ev-1", "command": "nmap 10.10.10.10",
+				"id": float64(7), "evidence_id": "ev0123456789abcdef", "command": "nmap 10.10.10.10",
 				"description": "port scan", "sha256": "abc123", "output_offset": float64(64),
 				"finished_at": "2026-12-20T12:34:56.000000789Z",
 			},

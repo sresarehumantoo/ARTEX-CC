@@ -61,7 +61,7 @@ func TestExportEngagementJSONCommandCaptures(t *testing.T) {
 		Version: 1,
 		Goal:    "captures",
 		CommandCaptures: []map[string]any{{
-			"id": int64(7), "evidence_id": "ev-1", "command": "id",
+			"id": int64(7), "evidence_id": "ev0123456789abcdef", "command": "id",
 			"sha256": "abc123", "output_offset": int64(16),
 			"finished_at": "2026-12-20T12:34:56Z",
 		}},
@@ -77,7 +77,7 @@ func TestExportEngagementJSONCommandCaptures(t *testing.T) {
 	if r.IsError {
 		t.Fatalf("expected success, got error: %s", r.Content)
 	}
-	if !strings.Contains(r.Content, `"command_captures":[{"command":"id","evidence_id":"ev-1","finished_at":"2026-12-20T12:34:56Z","id":7,"output_offset":16,"sha256":"abc123"}]`) {
+	if !strings.Contains(r.Content, `"command_captures":[{"command":"id","evidence_id":"ev0123456789abcdef","finished_at":"2026-12-20T12:34:56Z","id":7,"output_offset":16,"sha256":"abc123"}]`) {
 		t.Errorf("unexpected command_captures JSON: %s", r.Content)
 	}
 }
