@@ -473,6 +473,80 @@ func TestMergeMovesCaptureBindingsAfterPrimary(t *testing.T) {
 	}
 }
 
+// TestMergeIntoLeadLeavesPreLeadCaptureBehind: a capture taken before a lead
+// was imported stays on the merged finding instead of moving onto the lead,
+// while a capture taken after the lead still moves and keeps dense positions.
+func TestMergeIntoLeadLeavesPreLeadCaptureBehind(t *testing.T) {
+	t.Parallel()
+	h := newFindingEvidenceHarness(t, "own the box")
+	tools.RegisterFindingTools(h.reg, h.s, h.task, h.expID)
+	addOther := func(name string) int64 {
+		t.Helper()
+		id, _, err := h.s.AddFinding(h.ctx, tools.FindingInput{
+			TaskID: h.task, ExplorationID: h.expID, VulnClass: "cve-2021-44228",
+			Name: name, Severity: "critical", Summary: name, Evidence: "ev", Worker: "worker",
+		})
+		if err != nil {
+			t.Fatalf("AddFinding(%s): %v", name, err)
+		}
+		return id
+	}
+	boundIDs := func(findingID int64) ([]string, []int) {
+		t.Helper()
+		list, err := h.s.ListFindingEvidence(h.ctx, findingID)
+		if err != nil {
+			t.Fatalf("ListFindingEvidence(%d): %v", findingID, err)
+		}
+		ids := make([]string, len(list))
+		pos := make([]int, len(list))
+		for i, b := range list {
+			ids[i], pos[i] = b.EvidenceID, b.Position
+		}
+		return ids, pos
+	}
+
+	other := addOther("reported-pre-only")
+	before := h.capture(0, "id", "captured before the lead")
+	lead, leadNode := h.lead("Log4Shell")
+	if r := h.run("bind_finding_evidence", map[string]any{"finding_id": other, "evidence_id": before}); r.IsError {
+		t.Fatalf("bind before: %s", r.Content)
+	}
+	if r := h.run("merge_findings", map[string]any{"finding_ids": []int64{lead, other}, "primary_id": lead}); r.IsError {
+		t.Fatalf("merge pre-lead only: %s", r.Content)
+	}
+	if got, _ := boundIDs(lead); len(got) != 0 {
+		t.Errorf("lead holds %v, want none", got)
+	}
+	if got, _ := boundIDs(other); !slices.Equal(got, []string{before}) {
+		t.Errorf("merged finding holds %v, want [%s]", got, before)
+	}
+	if r := h.proveGoal(leadNode); !r.IsError || !strings.Contains(r.Content, "still a lead") {
+		t.Errorf("prove_goal after merging pre-lead capture = %q, want it still a lead", r.Content)
+	}
+
+	other2 := addOther("reported-mixed")
+	before2 := h.capture(0, "id", "captured before second lead")
+	lead2, lead2Node := h.lead("Log4j RCE")
+	after2 := h.capture(other2, "whoami", "captured after second lead")
+	for _, id := range []string{before2, after2} {
+		if r := h.run("bind_finding_evidence", map[string]any{"finding_id": other2, "evidence_id": id}); r.IsError {
+			t.Fatalf("bind %s: %s", id, r.Content)
+		}
+	}
+	if r := h.run("merge_findings", map[string]any{"finding_ids": []int64{lead2, other2}, "primary_id": lead2}); r.IsError {
+		t.Fatalf("merge mixed: %s", r.Content)
+	}
+	if got, pos := boundIDs(lead2); !slices.Equal(got, []string{after2}) || !slices.Equal(pos, []int{0}) {
+		t.Errorf("second lead holds %v at %v, want [%s] at [0]", got, pos, after2)
+	}
+	if got, _ := boundIDs(other2); !slices.Equal(got, []string{before2}) {
+		t.Errorf("second merged finding holds %v, want [%s]", got, before2)
+	}
+	if r := h.proveGoal(lead2Node); r.IsError {
+		t.Errorf("prove_goal with post-lead capture: %s", r.Content)
+	}
+}
+
 // TestBindFindingEvidenceWaitsOutAMerge: a merge that commits between the
 // tool's read of the finding and this insert cannot leave the capture on the
 // merged finding. The insert waits for the merge, inserts nothing, and the

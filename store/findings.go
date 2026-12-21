@@ -924,7 +924,10 @@ func copyTrafficBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 // moveFindingEvidenceTx moves the capture bindings of a merged finding to
 // toFinding, after its own and in their order, so a scanner lead whose goal
 // proofs move keeps the capture that backs it. One capture backs one finding,
-// so the rows move rather than being copied and the merged finding keeps none.
+// so the rows move rather than being copied and the merged finding keeps none
+// of the ones that move. A merge into a scanner lead leaves behind any capture
+// that started before the lead was imported, the same rule
+// bind_finding_evidence enforces.
 func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
 	// Postgres refuses a window function in an UPDATE's SET clause, so the
 	// rows are numbered in a subquery and the kept finding's next position is
@@ -932,11 +935,16 @@ func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE finding_evidence_bindings b
 		SET finding_id = $2, position = base.next + s.ord - 1
-		FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS ord
-		      FROM finding_evidence_bindings WHERE finding_id = $1) s,
+		FROM (SELECT feb.id, ROW_NUMBER() OVER (ORDER BY feb.position, feb.id) AS ord
+		      FROM finding_evidence_bindings feb
+		      WHERE feb.finding_id = $1
+		        AND NOT EXISTS (
+		            SELECT 1 FROM findings p
+		            JOIN command_captures c ON c.evidence_id = feb.evidence_id
+		            WHERE p.id = $2 AND p.status = $3 AND c.started_at < p.created_at)) s,
 		     (SELECT COALESCE(MAX(position) + 1, 0) AS next
 		      FROM finding_evidence_bindings WHERE finding_id = $2) base
-		WHERE b.id = s.id`, findingID, toFinding); err != nil {
+		WHERE b.id = s.id`, findingID, toFinding, FindingStatusLead); err != nil {
 		return fmt.Errorf("move capture bindings of finding %d: %w", findingID, err)
 	}
 	return nil

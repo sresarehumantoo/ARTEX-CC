@@ -483,8 +483,8 @@ func TestMergeFindingsMock(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`UPDATE finding_evidence_bindings b`).
-		WithArgs(int64(20), int64(10)).
+	mock.ExpectExec(`(?s)UPDATE finding_evidence_bindings b.*NOT EXISTS.*JOIN command_captures c.*p\.status = \$3 AND c\.started_at < p\.created_at`).
+		WithArgs(int64(20), int64(10), FindingStatusLead).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	mock.ExpectExec(`UPDATE findings p SET fingerprint`).
