@@ -150,6 +150,9 @@ var modelCatalog = []ModelOption{
 	{ID: "claude-fable-5-1", Label: "Fable 5.1", Group: "Fable"},
 	{ID: "claude-fable-5", Label: "Fable 5", Group: "Fable"},
 
+	{ID: "claude-opus-5-6", Label: "Opus 5.6", Group: "Claude 5.6"},
+	{ID: "claude-sonnet-5-6", Label: "Sonnet 5.6", Group: "Claude 5.6"},
+
 	{ID: "claude-opus-5-5", Label: "Opus 5.5", Group: "Claude 5.5"},
 	{ID: "claude-sonnet-5-5", Label: "Sonnet 5.5", Group: "Claude 5.5"},
 	{ID: "claude-haiku-5-5", Label: "Haiku 5.5", Group: "Claude 5.5"},

@@ -139,7 +139,7 @@ func TestLLMStatus(t *testing.T) {
 }
 
 func TestValidAgentModelVersioned(t *testing.T) {
-	for _, m := range []string{"", "opus", "fable", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-4-6"} {
+	for _, m := range []string{"", "opus", "fable", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-4-6"} {
 		if !validAgentModel(m) {
 			t.Errorf("expected %q valid", m)
 		}
