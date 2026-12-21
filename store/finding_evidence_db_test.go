@@ -473,77 +473,134 @@ func TestMergeMovesCaptureBindingsAfterPrimary(t *testing.T) {
 	}
 }
 
-// TestMergeIntoLeadLeavesPreLeadCaptureBehind: a capture taken before a lead
-// was imported stays on the merged finding instead of moving onto the lead,
-// while a capture taken after the lead still moves and keeps dense positions.
-func TestMergeIntoLeadLeavesPreLeadCaptureBehind(t *testing.T) {
+// TestMergeIntoLeadRefusesPreLeadCapture: merging into a scanner lead is
+// refused when any secondary holds a capture that started before the lead was
+// imported. The refusal names the capture and suggests using the secondary as
+// primary_id, leaving the goal, its proof, both findings and all capture
+// bindings unchanged.
+func TestMergeIntoLeadRefusesPreLeadCapture(t *testing.T) {
 	t.Parallel()
 	h := newFindingEvidenceHarness(t, "own the box")
 	tools.RegisterFindingTools(h.reg, h.s, h.task, h.expID)
-	addOther := func(name string) int64 {
+	addOther := func(name string) (int64, int64) {
 		t.Helper()
-		id, _, err := h.s.AddFinding(h.ctx, tools.FindingInput{
+		id, nodeID, err := h.s.AddFinding(h.ctx, tools.FindingInput{
 			TaskID: h.task, ExplorationID: h.expID, VulnClass: "cve-2021-44228",
 			Name: name, Severity: "critical", Summary: name, Evidence: "ev", Worker: "worker",
 		})
 		if err != nil {
 			t.Fatalf("AddFinding(%s): %v", name, err)
 		}
-		return id
+		return id, nodeID
 	}
-	boundIDs := func(findingID int64) ([]string, []int) {
+	boundIDs := func(findingID int64) []string {
 		t.Helper()
 		list, err := h.s.ListFindingEvidence(h.ctx, findingID)
 		if err != nil {
 			t.Fatalf("ListFindingEvidence(%d): %v", findingID, err)
 		}
 		ids := make([]string, len(list))
-		pos := make([]int, len(list))
 		for i, b := range list {
-			ids[i], pos[i] = b.EvidenceID, b.Position
+			ids[i] = b.EvidenceID
 		}
-		return ids, pos
+		return ids
+	}
+	proofSources := func(goalID int64) []int64 {
+		t.Helper()
+		rows, err := h.s.QueryContext(h.ctx,
+			`SELECT src_id FROM exploration_edges WHERE dst_id = $1 AND rel = $2 ORDER BY src_id`,
+			goalID, RelProves)
+		if err != nil {
+			t.Fatalf("query proves edges: %v", err)
+		}
+		defer rows.Close()
+		var out []int64
+		for rows.Next() {
+			var src int64
+			if err := rows.Scan(&src); err != nil {
+				t.Fatalf("scan proves edge: %v", err)
+			}
+			out = append(out, src)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("proves edges rows: %v", err)
+		}
+		return out
 	}
 
-	other := addOther("reported-pre-only")
-	before := h.capture(0, "id", "captured before the lead")
-	lead, leadNode := h.lead("Log4Shell")
-	if r := h.run("bind_finding_evidence", map[string]any{"finding_id": other, "evidence_id": before}); r.IsError {
+	// Secondary is a reproduced lead that already proved the goal before a
+	// second lead is imported. Merging it into the later lead must refuse and
+	// leave the goal, its proof, both findings and the capture untouched.
+	earlier, earlierNode := h.lead("Log4Shell")
+	before := h.capture(earlier, "id", "reproduced earlier lead")
+	if r := h.run("bind_finding_evidence", map[string]any{"finding_id": earlier, "evidence_id": before}); r.IsError {
 		t.Fatalf("bind before: %s", r.Content)
 	}
-	if r := h.run("merge_findings", map[string]any{"finding_ids": []int64{lead, other}, "primary_id": lead}); r.IsError {
-		t.Fatalf("merge pre-lead only: %s", r.Content)
+	if r := h.proveGoal(earlierNode); r.IsError {
+		t.Fatalf("prove_goal with earlier lead: %s", r.Content)
 	}
-	if got, _ := boundIDs(lead); len(got) != 0 {
-		t.Errorf("lead holds %v, want none", got)
+	later, laterNode := h.lead("Log4j RCE")
+
+	r := h.run("merge_findings", map[string]any{"finding_ids": []int64{later, earlier}, "primary_id": later})
+	if !r.IsError {
+		t.Fatalf("merge_findings into later lead succeeded: %s", r.Content)
 	}
-	if got, _ := boundIDs(other); !slices.Equal(got, []string{before}) {
-		t.Errorf("merged finding holds %v, want [%s]", got, before)
+	if !strings.Contains(r.Content, before) || !strings.Contains(r.Content, fmt.Sprintf("finding %d as primary_id", earlier)) {
+		t.Errorf("refusal = %q, want capture %s and suggestion to use finding %d as primary_id", r.Content, before, earlier)
 	}
-	if r := h.proveGoal(leadNode); !r.IsError || !strings.Contains(r.Content, "still a lead") {
-		t.Errorf("prove_goal after merging pre-lead capture = %q, want it still a lead", r.Content)
+	if got := goalState(t, h.s, h.goal); got != "met" {
+		t.Errorf("goal state after refused merge = %q, want met", got)
+	}
+	if got := proofSources(h.goal); !slices.Equal(got, []int64{earlierNode}) {
+		t.Errorf("goal proof sources after refused merge = %v, want [%d]", got, earlierNode)
+	}
+	if got := boundIDs(earlier); !slices.Equal(got, []string{before}) {
+		t.Errorf("earlier lead holds %v, want [%s]", got, before)
+	}
+	if got := boundIDs(later); len(got) != 0 {
+		t.Errorf("later lead holds %v, want none", got)
+	}
+	for _, id := range []int64{earlier, later} {
+		f, err := h.s.TaskFinding(h.ctx, h.task, id)
+		if err != nil || f == nil {
+			t.Fatalf("TaskFinding(%d) = %v, %v", id, f, err)
+		}
+		if f.MergedInto != 0 || f.Dismissed {
+			t.Errorf("finding %d changed after refused merge: merged_into=%d dismissed=%v", id, f.MergedInto, f.Dismissed)
+		}
+	}
+	if r := h.proveGoal(laterNode); !r.IsError || !strings.Contains(r.Content, "still a lead") {
+		t.Errorf("prove_goal on later lead after refused merge = %q, want it still a lead", r.Content)
 	}
 
-	other2 := addOther("reported-mixed")
+	// Following the suggestion (using the earlier finding as primary_id) works.
+	if r := h.run("merge_findings", map[string]any{"finding_ids": []int64{later, earlier}, "primary_id": earlier}); r.IsError {
+		t.Fatalf("merge_findings with earlier lead as primary_id: %s", r.Content)
+	}
+
+	// A secondary holding both a pre-lead capture and a post-lead capture is
+	// also refused atomically: neither capture moves.
+	other2, _ := addOther("reported-mixed")
 	before2 := h.capture(0, "id", "captured before second lead")
-	lead2, lead2Node := h.lead("Log4j RCE")
+	lead2, _ := h.lead("Log4j RCE 2")
 	after2 := h.capture(other2, "whoami", "captured after second lead")
 	for _, id := range []string{before2, after2} {
 		if r := h.run("bind_finding_evidence", map[string]any{"finding_id": other2, "evidence_id": id}); r.IsError {
 			t.Fatalf("bind %s: %s", id, r.Content)
 		}
 	}
-	if r := h.run("merge_findings", map[string]any{"finding_ids": []int64{lead2, other2}, "primary_id": lead2}); r.IsError {
-		t.Fatalf("merge mixed: %s", r.Content)
+	r = h.run("merge_findings", map[string]any{"finding_ids": []int64{lead2, other2}, "primary_id": lead2})
+	if !r.IsError {
+		t.Fatalf("merge_findings mixed into lead succeeded: %s", r.Content)
 	}
-	if got, pos := boundIDs(lead2); !slices.Equal(got, []string{after2}) || !slices.Equal(pos, []int{0}) {
-		t.Errorf("second lead holds %v at %v, want [%s] at [0]", got, pos, after2)
+	if !strings.Contains(r.Content, before2) || !strings.Contains(r.Content, fmt.Sprintf("finding %d as primary_id", other2)) {
+		t.Errorf("mixed refusal = %q, want capture %s and suggestion to use finding %d as primary_id", r.Content, before2, other2)
 	}
-	if got, _ := boundIDs(other2); !slices.Equal(got, []string{before2}) {
-		t.Errorf("second merged finding holds %v, want [%s]", got, before2)
+	if got := boundIDs(lead2); len(got) != 0 {
+		t.Errorf("second lead holds %v, want none", got)
 	}
-	if r := h.proveGoal(lead2Node); r.IsError {
-		t.Errorf("prove_goal with post-lead capture: %s", r.Content)
+	if got := boundIDs(other2); !slices.Equal(got, []string{before2, after2}) {
+		t.Errorf("mixed secondary holds %v, want [%s %s]", got, before2, after2)
 	}
 }
 

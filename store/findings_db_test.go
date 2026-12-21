@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -483,8 +484,8 @@ func TestMergeFindingsMock(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`(?s)UPDATE finding_evidence_bindings b.*NOT EXISTS.*JOIN command_captures c.*p\.status = \$3 AND c\.started_at < p\.created_at`).
-		WithArgs(int64(20), int64(10), FindingStatusLead).
+	mock.ExpectExec(`UPDATE finding_evidence_bindings b`).
+		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	mock.ExpectExec(`UPDATE findings p SET fingerprint`).
@@ -511,6 +512,59 @@ func TestMergeFindingsMock(t *testing.T) {
 	}
 	if len(result.AssetIDs) != 2 {
 		t.Errorf("AssetIDs = %v, want [1 2]", result.AssetIDs)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unmet expectations: %v", err)
+	}
+}
+
+func TestMergeFindingsRefusesPreLeadCaptureMock(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	ctx := context.Background()
+	taskID := int64(1)
+	leadTime := time.Now().UTC().Truncate(time.Second)
+	captureTime := leadTime.Add(-time.Minute)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT merged_into FROM findings WHERE id = .+ AND task_id = .+`).
+		WithArgs(int64(10), taskID).
+		WillReturnRows(sqlmock.NewRows([]string{"merged_into"}).AddRow(nil))
+
+	cols := []string{
+		"id", "task_id", "node_id", "vulnclass", "name", "severity",
+		"summary", "evidence", "worker", "asset_ids", "status", "report",
+		"merged_into", "dismissed", "dismiss_reason", "created_at",
+		"method", "path", "parameter", "operation",
+	}
+	mock.ExpectQuery(`SELECT .+ FROM findings WHERE id = .+ FOR UPDATE`).
+		WithArgs(int64(10), taskID).
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(
+			int64(10), &taskID, nil, "xss", "Lead XSS", "high",
+			"summary", "lead evidence", "scanner:nuclei", json.RawMessage("[1]"), FindingStatusLead, "",
+			nil, false, "", leadTime,
+			"", "", "", "",
+		))
+	mock.ExpectQuery(`SELECT .+ FROM findings WHERE id = .+ FOR UPDATE`).
+		WithArgs(int64(20), taskID).
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(
+			int64(20), &taskID, nil, "xss", "Reported XSS", "high",
+			"summary2", "secondary evidence", "worker", json.RawMessage("[2]"), FindingStatusPending, "",
+			nil, false, "", captureTime,
+			"", "", "", "",
+		))
+	mock.ExpectQuery(`(?s)SELECT feb\.finding_id, feb\.evidence_id, c\.started_at.*FROM finding_evidence_bindings feb.*JOIN command_captures c.*c\.started_at < p\.created_at`).
+		WithArgs(int64(10), []int64{20}).
+		WillReturnRows(sqlmock.NewRows([]string{"finding_id", "evidence_id", "started_at"}).
+			AddRow(int64(20), "ev_pre_lead_01", captureTime))
+	mock.ExpectRollback()
+
+	_, err := s.MergeFindings(ctx, taskID, 10, []int64{20})
+	if err == nil {
+		t.Fatal("MergeFindings succeeded, want pre-lead capture refusal")
+	}
+	if !strings.Contains(err.Error(), "ev_pre_lead_01") || !strings.Contains(err.Error(), "finding 20 as primary_id") {
+		t.Errorf("error = %q, want capture id and suggestion to use finding 20 as primary_id", err.Error())
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unmet expectations: %v", err)

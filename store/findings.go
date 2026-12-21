@@ -722,6 +722,9 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			merging = append(merging, secID)
 		}
 	}
+	if err := checkPreLeadCapturesTx(ctx, tx, primary, merging); err != nil {
+		return nil, err
+	}
 	if err := lockMergeNodesTx(ctx, tx, merging); err != nil {
 		return nil, err
 	}
@@ -921,13 +924,44 @@ func copyTrafficBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 	return nil
 }
 
+// checkPreLeadCapturesTx refuses a merge into a scanner lead when any
+// secondary holds a capture that started before the lead was imported, the
+// same rule bind_finding_evidence enforces.
+func checkPreLeadCapturesTx(ctx context.Context, tx *sql.Tx, primary *Finding, secondaries []int64) error {
+	if primary.Status != FindingStatusLead || len(secondaries) == 0 {
+		return nil
+	}
+	var secID int64
+	var evidenceID string
+	var startedAt time.Time
+	err := tx.QueryRowContext(ctx, `
+		SELECT feb.finding_id, feb.evidence_id, c.started_at
+		FROM finding_evidence_bindings feb
+		JOIN command_captures c ON c.evidence_id = feb.evidence_id
+		JOIN findings p ON p.id = $1
+		WHERE feb.finding_id = ANY($2)
+		  AND c.started_at < p.created_at
+		ORDER BY feb.finding_id, feb.position, feb.id
+		LIMIT 1`,
+		primary.ID, secondaries).Scan(&secID, &evidenceID, &startedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check capture bindings for lead %d: %w", primary.ID, err)
+	}
+	return fmt.Errorf(
+		"finding %d holds capture %s, which started at %s, before lead finding %d was imported at %s; "+
+			"merge with finding %d as primary_id instead",
+		secID, evidenceID, startedAt.UTC().Format(time.RFC3339Nano),
+		primary.ID, primary.CreatedAt.UTC().Format(time.RFC3339Nano), secID,
+	)
+}
+
 // moveFindingEvidenceTx moves the capture bindings of a merged finding to
 // toFinding, after its own and in their order, so a scanner lead whose goal
 // proofs move keeps the capture that backs it. One capture backs one finding,
-// so the rows move rather than being copied and the merged finding keeps none
-// of the ones that move. A merge into a scanner lead leaves behind any capture
-// that started before the lead was imported, the same rule
-// bind_finding_evidence enforces.
+// so the rows move rather than being copied and the merged finding keeps none.
 func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
 	// Postgres refuses a window function in an UPDATE's SET clause, so the
 	// rows are numbered in a subquery and the kept finding's next position is
@@ -935,16 +969,11 @@ func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE finding_evidence_bindings b
 		SET finding_id = $2, position = base.next + s.ord - 1
-		FROM (SELECT feb.id, ROW_NUMBER() OVER (ORDER BY feb.position, feb.id) AS ord
-		      FROM finding_evidence_bindings feb
-		      WHERE feb.finding_id = $1
-		        AND NOT EXISTS (
-		            SELECT 1 FROM findings p
-		            JOIN command_captures c ON c.evidence_id = feb.evidence_id
-		            WHERE p.id = $2 AND p.status = $3 AND c.started_at < p.created_at)) s,
+		FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS ord
+		      FROM finding_evidence_bindings WHERE finding_id = $1) s,
 		     (SELECT COALESCE(MAX(position) + 1, 0) AS next
 		      FROM finding_evidence_bindings WHERE finding_id = $2) base
-		WHERE b.id = s.id`, findingID, toFinding, FindingStatusLead); err != nil {
+		WHERE b.id = s.id`, findingID, toFinding); err != nil {
 		return fmt.Errorf("move capture bindings of finding %d: %w", findingID, err)
 	}
 	return nil
