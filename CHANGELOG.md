@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-21
+
 ### Security
 - `get_evidence` now accepts only evidence ids in the form ARTEX generates and reads, writes and lists evidence only inside the evidence directory, refusing symlinks (GHSA-4cqf-wm5p-vgmp). It put the id into a file pattern unchecked, so `*` returned evidence from any engagement, and an id with `../` could read any file the server can read through a planted metadata file and symlink, including from commands that run as an executor user. After upgrading, rotate the identity key (`artex-cc identity rotate`) and the database password.
 - Agent scope auto-approve now applies only to the engagement that opted in, the one in `.artex.json`, whether set by `init --agent-scope-auto-approve` or `ARTEX_AGENT_SCOPE_AUTO_APPROVE` (GHSA-877c-v627-xmv2). Before this, after `switch_engagement`, agents' scope widening of an engagement that never opted in was enforced and marked auto-approved instead of waiting for approval. The same happened to new company lines, from `add_company_scope` or `import_engagement`, when another engagement's scope covered the company. A company line is now auto-approved only when the opted-in engagement is the only one covering the company. `serve` warns and applies the setting to no engagement when `.artex.json` names none or one that no longer exists. Check the Scope tab of other engagements for entries marked auto-approved.
@@ -689,7 +691,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.12.0...v0.13.0
