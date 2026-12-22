@@ -36,6 +36,9 @@ type Server struct {
 	engMu         sync.RWMutex
 	taskID        int64
 	explorationID int64
+	// serveTaskID is the engagement the server started with; unlike taskID it
+	// does not change on switch_engagement.
+	serveTaskID   int64
 	traffic       *traffic.Traffic
 	audit         tools.AuditEmitter
 	evidence      *evidence.Store
@@ -170,6 +173,8 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 		server.WithHooks(hooks),
 	)
 
+	s.serveTaskID = s.taskID
+	tools.KeepServeEngagement(registry, s.serveTaskID)
 	for _, t := range registry.Tools() {
 		s.addTool(t)
 	}

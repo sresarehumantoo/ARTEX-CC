@@ -201,7 +201,8 @@ func makeDeleteEngagement(store Store, activeTaskID int64) Tool {
 		Category: CategoryEngagement,
 		Description: "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). " +
 			"This is irreversible. Both task_id and confirm=true are required. " +
-			"The active engagement cannot be deleted; switch_engagement to another one first.",
+			"The active engagement cannot be deleted; switch_engagement to another one first. " +
+			"The engagement serve started with cannot be deleted while it runs.",
 		Schema: obj(map[string]any{
 			"task_id": intp("task id of the engagement to delete"),
 			"confirm": map[string]any{"type": "boolean", "description": "must be true to confirm deletion"},
@@ -229,6 +230,31 @@ func makeDeleteEngagement(store Store, activeTaskID int64) Tool {
 			}
 			return textResult(fmt.Sprintf("engagement %d deleted", taskID)), nil
 		},
+	}
+}
+
+// KeepServeEngagement makes reg's delete_engagement refuse the engagement serve
+// started with. The REST API, web UI, chat Bash gate and egress rules stay on it
+// after switch_engagement, so the active-engagement guard does not cover it.
+func KeepServeEngagement(reg *Registry, serveTaskID int64) {
+	if serveTaskID <= 0 {
+		return
+	}
+	for i := range reg.tools {
+		if reg.tools[i].Name != "delete_engagement" {
+			continue
+		}
+		run := reg.tools[i].Run
+		reg.tools[i].Run = func(ctx context.Context, in json.RawMessage) (Result, error) {
+			var a struct {
+				TaskID json.RawMessage `json:"task_id"`
+			}
+			if err := json.Unmarshal(in, &a); err == nil && pid(a.TaskID) == serveTaskID {
+				return errResult(fmt.Sprintf("engagement %d is the one serve started with, which the web UI and REST API stay on; "+
+					"point .artex.json at another engagement and restart serve first", serveTaskID)), nil
+			}
+			return run(ctx, in)
+		}
 	}
 }
 

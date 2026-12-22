@@ -36,7 +36,7 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
 # under serve and count toward the executors' process limit.
 # Bump with --build-arg or here, to a version from
 # `npm view @anthropic-ai/claude-code version`.
-ARG CLAUDE_CODE_VERSION=2.1.333
+ARG CLAUDE_CODE_VERSION=2.1.354
 RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tables tini \
     && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force

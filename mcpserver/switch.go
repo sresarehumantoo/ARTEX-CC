@@ -49,6 +49,8 @@ func (s *Server) switchEngagementTool() tools.Tool {
 				tools.RegisterTrafficTools(reg, s.traffic, s.store, eng.ID, eng.ExplorationID, s.audit)
 			}
 
+			tools.KeepServeEngagement(reg, s.serveTaskID)
+
 			// Held across re-registration so concurrent switches cannot leave the
 			// active IDs pointing at one engagement and the tools at another.
 			s.engMu.Lock()

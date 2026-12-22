@@ -304,15 +304,15 @@ targeting live hosts should set `model: claude-opus-5-5` (or another model
 without those restrictions). Local-only targets like VulnApp are less likely to
 trigger safeguards, but pinning the model keeps runs reproducible.
 
-When Opus 5.5's safeguards flag a session, Claude Code withdraws the response
-and moves the whole session to another model (`claude-opus-4-8`), writing a
-`model_refusal_fallback` event to the transcript. The `init` event still names
-the requested model, so the runner reads the model from each assistant message
-instead. It logs a warning as soon as a fallback arrives and again when an
-instance ends on a model other than the one requested, and each entry in the
-scorecard's `runs` records `served_models`, `model_fallbacks` and
-`model_mismatch`, also shown in the coordination summary. Treat a run with a
-mismatch as a run of the model that served it.
+When Opus 5.5's or Opus 5.6's cyber safeguards flag a session, Claude Code
+withdraws the response and moves the whole session to another model
+(`claude-opus-4-8`), writing a `model_refusal_fallback` event to the transcript.
+The `init` event still names the requested model, so the runner reads the model
+from each assistant message instead. It logs a warning as soon as a fallback
+arrives and again when an instance ends on a model other than the one requested,
+and each entry in the scorecard's `runs` records `served_models`,
+`model_fallbacks` and `model_mismatch`, also shown in the coordination summary.
+Treat a run with a mismatch as a run of the model that served it.
 
 ## Auto-mode allow rule
 
