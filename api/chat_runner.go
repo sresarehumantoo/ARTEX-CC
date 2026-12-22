@@ -95,6 +95,10 @@ type runningConv struct {
 	// readUsage is set once the runner has acted on the process's first
 	// rate limit reading.
 	readUsage atomic.Bool
+	// noReadings is set once the usage gate has waited for a reading in vain,
+	// so later calls do not wait again. A reading that arrives after all is
+	// still the first one, which can hold the conversation.
+	noReadings atomic.Bool
 	// toolResulted is set once the process has reported a tool result,
 	// after which claude has sent its first usage reading if it sends any.
 	toolResulted atomic.Bool

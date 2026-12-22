@@ -424,7 +424,7 @@ func (r *Runner) usageGate(ctx context.Context, id string) string {
 	if rc == nil {
 		return ""
 	}
-	if !rc.readUsage.Load() {
+	if !rc.readUsage.Load() && !rc.noReadings.Load() {
 		if !rc.toolResulted.Load() {
 			return gateBeforeUsage
 		}
@@ -435,8 +435,7 @@ func (r *Runner) usageGate(ctx context.Context, id string) string {
 			case <-ctx.Done():
 				return gateBeforeUsage
 			case <-t.C:
-				// No reading came, so this session reports none; stop waiting.
-				rc.readUsage.Store(true)
+				rc.noReadings.Store(true)
 				return ""
 			case <-time.After(25 * time.Millisecond):
 			}
