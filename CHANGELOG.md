@@ -20,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - `delete_engagement` now also refuses the engagement `serve` started with, including after `switch_engagement`, and says to point `.artex.json` at another engagement and restart `serve` first. The REST API, web UI, chat Bash gate and executor egress rules stay on that engagement, so deleting it left them with no data (#758).
 - The Dashboard no longer crashes with `Cannot read properties of undefined (reading 'entries')` when `serve` has no engagement or its configured engagement no longer exists. `/api/engagement` leaves out `coverage` in that case, and the coverage ring read `.entries` off `undefined`; the Dashboard now defaults a missing `coverage` to an empty object, like the other engagement fields, and shows "No coverage data yet".
+- Links in the web UI's collapsed sidebar, and in the icon strip on narrow screens, now have a name for screen readers and show it in a tooltip on hover and keyboard focus (#766). The name says what an item's badge counts, such as `Scope, 1 awaiting approval`; the collapsed sidebar shows only a dot for it.
 
 ## [0.14.2] - 2026-12-21
 

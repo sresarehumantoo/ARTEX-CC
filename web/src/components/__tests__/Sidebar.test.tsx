@@ -33,9 +33,17 @@ function renderSidebar(mobileOpen = true) {
 
 const scopeLink = () => screen.getByRole('link', { name: /Scope/ })
 const findingsLink = () => screen.getByRole('link', { name: /Findings/ })
+const desktopWidth = (matches: boolean) => vi.stubGlobal('matchMedia', () => ({ matches }))
 const badgeDot = (link: HTMLElement) => link.querySelector('span.relative > span.rounded-full')
 
+vi.stubGlobal('ResizeObserver', class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+})
+
 beforeEach(() => {
+  desktopWidth(true)
   getScope.mockResolvedValue([])
   getEngagement.mockResolvedValue(undefined)
   usePreferences.mockReturnValue({ sidebar_collapsed: false, setSidebarCollapsed: vi.fn() })
@@ -57,6 +65,38 @@ describe('Sidebar scope badge', () => {
     getScope.mockRejectedValue(new Error('500 Internal Server Error'))
     await act(() => client.refetchQueries({ queryKey: ['scope'] }))
     await waitFor(() => expect(within(scopeLink()).queryByText('1')).not.toBeInTheDocument())
+  })
+})
+
+describe('Sidebar link names', () => {
+  it('names links after their label, with what the badge counts', async () => {
+    usePreferences.mockReturnValue({ sidebar_collapsed: true, setSidebarCollapsed: vi.fn() })
+    getScope.mockResolvedValue([entry(1, 'task', true)])
+    getEngagement.mockResolvedValue({
+      findings_total: 2,
+      finding_list: [{ severity: 'high' }, { severity: 'low' }],
+    } as unknown as EngagementData)
+    renderSidebar(false)
+
+    expect(await screen.findByRole('link', { name: 'Scope, 1 awaiting approval' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Findings, 2 recorded, some critical or high' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Source (AGPL-3.0)' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the collapsed sidebar', true, true, false, true],
+    ['the narrow icon strip', false, false, false, true],
+    ['the expanded sidebar', false, true, false, false],
+    ['the mobile drawer', false, false, true, false],
+  ])('shows a tooltip on focus only where the label is hidden: %s', async (_, collapsed, wide, mobileOpen, shown) => {
+    usePreferences.mockReturnValue({ sidebar_collapsed: collapsed, setSidebarCollapsed: vi.fn() })
+    desktopWidth(wide)
+    renderSidebar(mobileOpen)
+
+    act(() => screen.getByRole('link', { name: 'Dashboard' }).focus())
+    if (shown) expect(await screen.findByRole('tooltip')).toHaveTextContent('Dashboard')
+    else expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   })
 })
 
