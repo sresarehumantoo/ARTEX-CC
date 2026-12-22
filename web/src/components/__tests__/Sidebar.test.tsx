@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ScopeEntry } from '../../lib/api/scope'
@@ -33,9 +34,22 @@ function renderSidebar(mobileOpen = true) {
 
 const scopeLink = () => screen.getByRole('link', { name: /Scope/ })
 const findingsLink = () => screen.getByRole('link', { name: /Findings/ })
+const desktopWidth = (matches: boolean) => vi.stubGlobal('matchMedia', () => ({ matches }))
 const badgeDot = (link: HTMLElement) => link.querySelector('span.relative > span.rounded-full')
+const groupContent = (label: string) => {
+  const id = screen.getByRole('button', { name: label }).getAttribute('aria-controls')
+  expect(id).toBeTruthy()
+  return document.getElementById(id!)!
+}
+
+vi.stubGlobal('ResizeObserver', class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+})
 
 beforeEach(() => {
+  desktopWidth(true)
   getScope.mockResolvedValue([])
   getEngagement.mockResolvedValue(undefined)
   usePreferences.mockReturnValue({ sidebar_collapsed: false, setSidebarCollapsed: vi.fn() })
@@ -57,6 +71,49 @@ describe('Sidebar scope badge', () => {
     getScope.mockRejectedValue(new Error('500 Internal Server Error'))
     await act(() => client.refetchQueries({ queryKey: ['scope'] }))
     await waitFor(() => expect(within(scopeLink()).queryByText('1')).not.toBeInTheDocument())
+  })
+})
+
+describe('Sidebar link names', () => {
+  it('names links after their label, with what the badge counts', async () => {
+    usePreferences.mockReturnValue({ sidebar_collapsed: true, setSidebarCollapsed: vi.fn() })
+    getScope.mockResolvedValue([entry(1, 'task', true)])
+    getEngagement.mockResolvedValue({
+      findings_total: 2,
+      finding_list: [{ severity: 'high' }, { severity: 'low' }],
+    } as unknown as EngagementData)
+    renderSidebar(false)
+
+    expect(await screen.findByRole('link', { name: 'Scope, 1 awaiting approval' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: 'Findings, 2 recorded, some critical or high' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Source (AGPL-3.0)' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the collapsed sidebar', true, true, false, true],
+    ['the narrow icon strip', false, false, false, true],
+    ['the expanded sidebar', false, true, false, false],
+    ['the mobile drawer', false, false, true, false],
+  ])('shows a tooltip on focus only where the label is hidden: %s', async (_, collapsed, wide, mobileOpen, shown) => {
+    usePreferences.mockReturnValue({ sidebar_collapsed: collapsed, setSidebarCollapsed: vi.fn() })
+    desktopWidth(wide)
+    renderSidebar(mobileOpen)
+
+    act(() => screen.getByRole('link', { name: 'Dashboard' }).focus())
+    if (shown) expect(await screen.findByRole('tooltip')).toHaveTextContent('Dashboard')
+    else expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+  })
+
+  it('closes the tooltip when the link is followed', async () => {
+    usePreferences.mockReturnValue({ sidebar_collapsed: true, setSidebarCollapsed: vi.fn() })
+    renderSidebar(false)
+
+    const link = screen.getByRole('link', { name: 'Chat' })
+    act(() => link.focus())
+    expect(await screen.findByRole('tooltip')).toBeInTheDocument()
+    act(() => link.click())
+    await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument())
   })
 })
 
@@ -99,5 +156,64 @@ describe('Sidebar collapsed badge dots', () => {
     const dot = badgeDot(scopeLink())
     expect(dot).not.toBeNull()
     expect(dot).toHaveClass('md:hidden')
+  })
+})
+
+describe('Sidebar group folding', () => {
+  it('hides closed group items on desktop while keeping them for the mobile rail', async () => {
+    const user = userEvent.setup()
+    renderSidebar(false)
+
+    const content = groupContent('Functions')
+    expect(content).toHaveAttribute('data-state', 'open')
+
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'closed')
+    expect(content).toHaveClass('md:data-[state=closed]:hidden')
+    expect(content).not.toHaveClass('data-[state=closed]:hidden')
+
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'open')
+  })
+
+  it('hides closed group items in the mobile drawer', async () => {
+    const user = userEvent.setup()
+    renderSidebar(true)
+
+    const content = groupContent('Functions')
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'closed')
+    expect(content).toHaveClass('data-[state=closed]:hidden')
+  })
+
+  it('keeps closed group items visible when the desktop sidebar is collapsed', async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Sidebar mobileOpen={false} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(tree)
+
+    const content = groupContent('Functions')
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'closed')
+
+    usePreferences.mockReturnValue({ sidebar_collapsed: true, setSidebarCollapsed: vi.fn() })
+    rerender(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Sidebar mobileOpen={false} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(content).toHaveAttribute('data-state', 'closed')
+    expect(content).not.toHaveClass('data-[state=closed]:hidden')
+    expect(content).not.toHaveClass('md:data-[state=closed]:hidden')
+    expect(within(content).getByRole('link', { name: /Dashboard/ })).toBeInTheDocument()
   })
 })

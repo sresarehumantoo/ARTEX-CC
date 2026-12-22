@@ -119,7 +119,7 @@ func TestBuildDSLWhere(t *testing.T) {
 		{
 			"bare word search",
 			"example",
-			"(domain ILIKE $1 OR ip ILIKE $1 OR url ILIKE $1 OR page_title ILIKE $1)",
+			"(domain ILIKE $1 OR ip ILIKE $1 OR url ILIKE $1 OR " + pageTitleExpr + " ILIKE $1)",
 			1,
 			false,
 		},
@@ -175,7 +175,7 @@ func TestBuildDSLWhere(t *testing.T) {
 		{
 			"status_code numeric",
 			"status_code=200",
-			"status_code = $1",
+			statusCodeExpr + " = $1",
 			1,
 			false,
 		},
@@ -273,7 +273,7 @@ func TestBuildDSLWhere(t *testing.T) {
 		{
 			"unknown field becomes bare search",
 			"custom=val",
-			"(domain ILIKE $1 OR ip ILIKE $1 OR url ILIKE $1 OR page_title ILIKE $1)",
+			"(domain ILIKE $1 OR ip ILIKE $1 OR url ILIKE $1 OR " + pageTitleExpr + " ILIKE $1)",
 			1,
 			false,
 		},
@@ -346,8 +346,8 @@ func TestBuildDSLWhereStatusCodeRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if sql != "status_code > $1" {
-		t.Errorf("sql = %q, want %q", sql, "status_code > $1")
+	if sql != statusCodeExpr+" > $1" {
+		t.Errorf("sql = %q, want %q", sql, statusCodeExpr+" > $1")
 	}
 	if len(args) != 1 {
 		t.Errorf("args count = %d, want 1", len(args))
@@ -426,7 +426,7 @@ func TestBuildDSLWherePortNumericOps(t *testing.T) {
 	}{
 		{"port==443", "port = $1"},
 		{"port!=80", "port IS DISTINCT FROM $1"},
-		{"status_code!=404", "status_code IS DISTINCT FROM $1"},
+		{"status_code!=404", statusCodeExpr + " IS DISTINCT FROM $1"},
 		{"port<1024", "port < $1"},
 		{"port>=8080", "port >= $1"},
 		{"port<=9090", "port <= $1"},
@@ -448,7 +448,7 @@ func TestBuildDSLWhereQuotedBareSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := "(domain ILIKE $1 OR ip ILIKE $1 OR url ILIKE $1 OR page_title ILIKE $1)"
+	want := "(domain ILIKE $1 OR ip ILIKE $1 OR url ILIKE $1 OR " + pageTitleExpr + " ILIKE $1)"
 	if sql != want {
 		t.Errorf("sql = %q, want %q", sql, want)
 	}

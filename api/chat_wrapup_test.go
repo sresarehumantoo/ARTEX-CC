@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -687,15 +688,17 @@ func TestUsageGate(t *testing.T) {
 	if msg := h.r.usageGate(ctx, id); msg != "" || time.Since(start) < usageGrace {
 		t.Errorf("without a reading after the grace = %q after %s", msg, time.Since(start))
 	}
-	if !rc.readUsage.Load() {
-		t.Error("a session without readings is waited on again")
+	start = time.Now()
+	if msg := h.r.usageGate(ctx, id); msg != "" || time.Since(start) >= usageGrace {
+		t.Errorf("a session without readings is waited on again: %q after %s", msg, time.Since(start))
 	}
-	h.r.wrapup.mu.Lock()
-	h.r.wrapup.holding[id] = true
-	h.r.wrapup.mu.Unlock()
+
+	h.r.handleLine(id, rc, fmt.Appendf(nil, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"five_hour","utilization":0.96,"resetsAt":%d}}`,
+		h.clock.Now().Add(2*time.Hour).Unix()))
 	if msg := h.r.usageGate(ctx, id); msg != gateHeld {
-		t.Errorf("while holding = %q", msg)
+		t.Errorf("after a first reading over the threshold that came after the grace = %q", msg)
 	}
+	waitFor(t, func() bool { return h.status(t, id) == ChatStatusHeld })
 	if msg := h.r.usageGate(ctx, "unknown"); msg != "" {
 		t.Errorf("unknown conversation = %q", msg)
 	}

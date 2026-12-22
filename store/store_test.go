@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -923,6 +924,59 @@ func TestListAssetsNumericExclusionKeepsNull(t *testing.T) {
 		}
 		if total != 1 || len(got) != 1 || got[0].ID != withoutField {
 			t.Errorf("%s: got %v (total %d), want only asset %d", dsl, got, total, withoutField)
+		}
+	}
+}
+
+func TestListAssetsFindsPageTitleAndStatusCode(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, _ := testEngagement(t, s, "dsl-extra")
+
+	status := 200
+	portal, err := s.InsertAsset(ctx, taskID, tools.AssetInput{
+		Type: AssetService, URL: fmt.Sprintf("http://a.dsl-extra-%d.invalid/", taskID),
+		PageTitle: "ACME Customer Portal", StatusCode: &status,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := s.InsertAsset(ctx, taskID, tools.AssetInput{
+		Type: AssetService, URL: fmt.Sprintf("http://b.dsl-extra-%d.invalid/", taskID),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var malformed int64
+	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_ids,url,service_type,extra)
+		VALUES ('service',ARRAY[$1::bigint],$2,'http','{"status_code":"n/a","page_title":null}') RETURNING id`,
+		taskID, fmt.Sprintf("http://c.dsl-extra-%d.invalid/", taskID)).Scan(&malformed); err != nil {
+		t.Fatal(err)
+	}
+
+	for dsl, want := range map[string][]int64{
+		`page_title="acme"`:                  {portal},
+		`page_title=="ACME Customer Portal"`: {portal},
+		`page_title!="ACME Customer Portal"`: {bare, malformed},
+		`Customer`:                           {portal},
+		`status_code=200`:                    {portal},
+		`status_code>=200 status_code<300`:   {portal},
+		`status_code>200`:                    nil,
+		`status_code!=200`:                   {bare, malformed},
+	} {
+		got, total, err := s.ListAssets(ctx, tools.AssetFilter{DSL: dsl, TaskID: taskID})
+		if err != nil {
+			t.Errorf("%s: %v", dsl, err)
+			continue
+		}
+		var ids []int64
+		for _, a := range got {
+			ids = append(ids, a.ID)
+		}
+		slices.Sort(ids)
+		if total != len(want) || !slices.Equal(ids, want) {
+			t.Errorf("%s: got %v (total %d), want %v", dsl, ids, total, want)
 		}
 	}
 }

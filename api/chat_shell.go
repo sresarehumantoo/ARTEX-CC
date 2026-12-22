@@ -400,18 +400,18 @@ func (r *Runner) shellHooks(id string) map[string]any {
 }
 
 const (
-	gateBeforeUsage = "Blocked: ARTEX checks this session's usage limits before it runs shell commands or ARTEX tools that change state, and claude reports them only after the session's first tool result. Run the call again."
+	gateBeforeUsage = "Blocked: ARTEX checks this session's usage limits before it runs shell commands, web searches and fetches, or ARTEX tools that change state, and claude reports them only after the session's first tool result. Run the call again."
 	gateHeld        = "Blocked: this session started over a wrap-up threshold and is paused until the operator chooses whether to proceed."
 	// usageGrace is how long the gate waits, after the first tool result,
 	// for the usage reading claude sends right after it, if it sends one.
 	usageGrace = 2 * time.Second
 )
 
-// usageGate is why a conversation may not run a shell command or a
-// state-changing ARTEX tool yet, or empty. Before its process reports a
-// tool result, claude has sent no usage reading, so a call could act in a
-// session the runner would hold; one that is being held may not act at
-// all. Without readings, as with an API key, only the first call waits for
+// usageGate is why a conversation may not run a shell command, a web search
+// or fetch, or a state-changing ARTEX tool yet, or empty. Before its process
+// reports a tool result, claude has sent no usage reading, so a call could
+// act in a session the runner would hold; one that is being held may not act
+// at all. Without readings, as with an API key, only the first call waits for
 // a tool result.
 func (r *Runner) usageGate(ctx context.Context, id string) string {
 	w := r.wrapup
@@ -424,7 +424,7 @@ func (r *Runner) usageGate(ctx context.Context, id string) string {
 	if rc == nil {
 		return ""
 	}
-	if !rc.readUsage.Load() {
+	if !rc.readUsage.Load() && !rc.noReadings.Load() {
 		if !rc.toolResulted.Load() {
 			return gateBeforeUsage
 		}
@@ -435,8 +435,7 @@ func (r *Runner) usageGate(ctx context.Context, id string) string {
 			case <-ctx.Done():
 				return gateBeforeUsage
 			case <-t.C:
-				// No reading came, so this session reports none; stop waiting.
-				rc.readUsage.Store(true)
+				rc.noReadings.Store(true)
 				return ""
 			case <-time.After(25 * time.Millisecond):
 			}

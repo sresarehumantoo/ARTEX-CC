@@ -124,15 +124,23 @@ func tokenize(input string) []token {
 	return tokens
 }
 
+// Assets keep these two in extra, which is also what list_assets shows. An
+// imported bundle's extra can hold any JSON, so a status_code that is not a
+// number must not reach the cast.
+const (
+	pageTitleExpr  = "COALESCE(extra->>'page_title', page_title)"
+	statusCodeExpr = "(CASE WHEN jsonb_typeof(extra->'status_code') = 'number' THEN (extra->>'status_code')::numeric ELSE status_code END)"
+)
+
 var fieldToColumn = map[string]string{
 	"domain":       "domain",
 	"root_domain":  "root_domain",
 	"ip":           "ip",
 	"url":          "url",
-	"page_title":   "page_title",
+	"page_title":   pageTitleExpr,
 	"service_name": "service_name",
 	"port":         "port",
-	"status_code":  "status_code",
+	"status_code":  statusCodeExpr,
 	"technology":   "technology",
 	"task_id":      "task_id",
 	"company_id":   "company_id",
@@ -344,7 +352,7 @@ func (p *dslParser) bareTextSearch(text string) string {
 	return "(domain ILIKE " + param +
 		" OR ip ILIKE " + param +
 		" OR url ILIKE " + param +
-		" OR page_title ILIKE " + param + ")"
+		" OR " + pageTitleExpr + " ILIKE " + param + ")"
 }
 
 func (p *dslParser) bareFieldSearch(field, op, value string) string {
