@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - `delete_engagement` now also refuses the engagement `serve` started with, including after `switch_engagement`, and says to point `.artex.json` at another engagement and restart `serve` first. The REST API, web UI, chat Bash gate and executor egress rules stay on that engagement, so deleting it left them with no data (#758).
+- `list_assets` queries on `page_title` and `status_code`, and a bare word from a page title, now match assets recorded with those values (#749). The values are stored in an asset's `extra`, but the query read two columns nothing writes, so these filters never matched. Assets already recorded match too.
 - The Dashboard no longer crashes with `Cannot read properties of undefined (reading 'entries')` when `serve` has no engagement or its configured engagement no longer exists. `/api/engagement` leaves out `coverage` in that case, and the coverage ring read `.entries` off `undefined`; the Dashboard now defaults a missing `coverage` to an empty object, like the other engagement fields, and shows "No coverage data yet".
 
 ## [0.14.2] - 2026-12-21
