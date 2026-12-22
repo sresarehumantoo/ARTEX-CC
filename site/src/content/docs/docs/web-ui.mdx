@@ -177,15 +177,26 @@ Deny rules are not an OS boundary, and Claude Code checks `Bash` against them on
 
 ### Extra tools
 
-A conversation's `claude` runs non-interactively, so it can use only the tools it starts with permission for: the ARTEX tools, and `Bash` when the [chat shell](#chat-shell) is on. Any other tool, such as `WebSearch`, is refused, and an Intercept `allow` rule does not change that, since it only means ARTEX does not block the call. To give chat more tools, list them in `ARTEX_CHAT_ALLOWED_TOOLS`, comma-separated, as tool names or Claude Code permission rules:
+A conversation's `claude` runs non-interactively, so a tool call that needs permission is refused unless the conversation started with it: the ARTEX tools have it, and `Bash` when the [chat shell](#chat-shell) is on. `WebSearch` and `WebFetch` do not, and an Intercept `allow` rule does not change that, since it only means ARTEX does not block the call. To allow them, list them in `ARTEX_CHAT_ALLOWED_TOOLS`, comma-separated, and restart `serve`:
 
 ```sh
-ARTEX_CHAT_ALLOWED_TOOLS=WebSearch,WebFetch(domain:docs.example.com)
+ARTEX_CHAT_ALLOWED_TOOLS='WebSearch,WebFetch(domain:docs.example.com)'
 ```
 
-The setting applies to conversations started after `serve` restarts. `Bash` is refused, since `ARTEX_CHAT_SHELL` decides it and a `Bash` granted here would run as the server's user, outside the executor sandbox; so are `mcp__` tools, since a conversation loads only the ARTEX MCP server. Each call still goes through the `PreToolUse` hook below, so Intercept rules apply to it.
+It accepts only tools that run no commands and touch no files:
 
-`WebSearch` runs on Anthropic's side: it reaches no target and is not recorded. `WebFetch` runs in the agent's own `claude` process, not as an executor, so neither the scope gate nor `ARTEX_EXEC_EGRESS` covers it: it can fetch hosts outside scope. With `ARTEX_AGENT_PROXY` on (the default with `--proxy`) the recording proxy records each fetch and refuses the database, metadata and link-local addresses, but enforces no scope. Limit it with a domain rule as above, or add an Intercept `ask` rule on `WebFetch`. Fetched pages, like search results, can carry prompt injection.
+- `WebSearch`
+- `WebFetch`, for any host
+- `WebFetch(domain:HOST)`, for one host: a full host name (`xn--` form for a Unicode one) or an IPv4 address, without a wildcard or port. It does not cover subdomains, so list each host in an entry of its own
+- `TodoWrite`, which current Claude Code versions do not offer by default and which needs no permission
+
+Anything else, an empty `WebFetch()` or `WebFetch(domain:)` included, stops `serve` at startup with an error that lists these. File tools such as `Read` and `Write` are refused because `claude` runs as the server's user, root in Docker, and the [deny rules](#chat-isolation) cover only the data directory. `Bash` is refused because `ARTEX_CHAT_SHELL` alone decides it.
+
+`WebSearch` runs on Anthropic's side, as part of `claude`'s API traffic: it reaches no target itself and does not appear in the Traffic view.
+
+`WebFetch` runs in the agent's own `claude` process, not as an executor, so `ARTEX_EXEC_EGRESS` does not cover it, and the hook does not check its URLs against the scope. With `ARTEX_AGENT_PROXY` on (the default with `--proxy`) its requests go through the recording proxy, which records them, refuses the database, link-local and cloud metadata addresses, and applies the [scope policy](/docs/configuration/#scope-policy): by default (`ARTEX_EGRESS_POLICY=alert`) a fetch outside the scope still goes through and writes a `scope.out` alert, and with `block` it gets a `403`, documentation hosts included unless `ARTEX_EGRESS_ALLOW` lists them. Without the proxy, its requests are neither recorded nor checked against the scope.
+
+Without `block`, limit `WebFetch` with domain rules as above, or add an Intercept `ask` rule on `WebFetch`; `serve` logs a warning when `WebFetch` is allowed for any host. Claude Code also lets `WebFetch` reach a built-in list of documentation hosts, such as `docs.python.org`, without permission, with or without this setting; an Intercept `ask` or `deny` rule on `WebFetch` covers those too. Fetched pages, like search results, can carry prompt injection.
 
 ### Intercept rules
 

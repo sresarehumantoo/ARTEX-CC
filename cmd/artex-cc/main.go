@@ -936,6 +936,9 @@ func cmdServe(args []string) {
 		if len(chatTools) > 0 {
 			slog.Info("chat agents may also use", "tools", chatTools)
 		}
+		if slices.Contains(chatTools, "WebFetch") {
+			slog.Warn("ARTEX_CHAT_ALLOWED_TOOLS lets chat agents fetch any host with WebFetch, which the scope gate does not check; WebFetch(domain:HOST) or an Intercept ask rule limits it")
+		}
 		runner.SetAllowedTools(chatTools)
 		approvalTimeout, err := durationEnv("ARTEX_APPROVAL_TIMEOUT", api.DefaultApprovalTimeout)
 		if err != nil {
