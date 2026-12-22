@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,178 @@ import (
 	"testing"
 	"time"
 )
+
+func TestOpenRetemplatesWordOnlyTokenRowsOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	open := func() *Traffic {
+		t.Helper()
+		tr, err := Open(dir, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	seed := func(tr *Traffic, id, tmpl, rawURL string) {
+		t.Helper()
+		seedExchange(t, tr, id, "app.test", "POST", tmpl, rawURL, 200, "text/html", 0, 0, "", nil, "", nil)
+	}
+	templates := func(tr *Traffic) map[string]string {
+		t.Helper()
+		rows, err := tr.DB().Query(`SELECT id, url_template FROM exchanges`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		got := map[string]string{}
+		for rows.Next() {
+			var id, tmpl string
+			if err := rows.Scan(&id, &tmpl); err != nil {
+				t.Fatal(err)
+			}
+			got[id] = tmpl
+		}
+		return got
+	}
+
+	tr := open()
+	seed(tr, "1-0001", "/auth/{token}", "https://app.test/auth/request-password-reset-link")
+	seed(tr, "1-0002", "/auth/{token}", "https://app.test/auth/resend-verification-email-link?next=/")
+	seed(tr, "1-0003", "/reset/{token}", "https://app.test/reset/Zq9xW2mN4bV7cX1zL8kJ3hG6")
+	seed(tr, "1-0004", "/v1/{token}/keys/{id}", "https://app.test/v1/request-password-reset-link/keys/7")
+	seed(tr, "1-0005", "/other/{token}", "https://app.test/elsewhere/request-password-reset-link")
+	seed(tr, "1-0006", "/auth/{token}", "")
+	seed(tr, "1-0008", "/auth/{token}", "https://app.test/auth/request-password-reset-link/x")
+	seed(tr, "1-0009", "/auth/{token}/x", "https://app.test/auth/request-password-reset-link")
+	if _, err := tr.DB().Exec(`PRAGMA user_version = 0`); err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+
+	tr = open()
+	want := map[string]string{
+		"1-0001": "/auth/request-password-reset-link",
+		"1-0002": "/auth/resend-verification-email-link",
+		"1-0003": "/reset/{token}",
+		"1-0004": "/v1/request-password-reset-link/keys/{id}",
+		"1-0005": "/other/{token}",
+		"1-0006": "/auth/{token}",
+		"1-0008": "/auth/{token}",
+		"1-0009": "/auth/{token}/x",
+	}
+	if got := templates(tr); !maps.Equal(got, want) {
+		t.Fatalf("after reopening: %v, want %v", got, want)
+	}
+	seed(tr, "1-0007", "/auth/{token}", "https://app.test/auth/request-password-reset-link")
+	tr.Close()
+
+	tr = open()
+	defer tr.Close()
+	if got := templates(tr)["1-0007"]; got != "/auth/{token}" {
+		t.Fatalf("a second reopening rewrote 1-0007 to %q", got)
+	}
+}
+
+func TestOpenMigratedIndexSkipsWriteLock(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+
+	db, err := sql.Open("sqlite", filepath.Join(dir, "_index", "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	writer, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	defer writer.ExecContext(ctx, `ROLLBACK`) //nolint:errcheck
+
+	start := time.Now()
+	tr, err = Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Open while another connection holds the write lock: %v", err)
+	}
+	tr.Close()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Open took %v while another connection held the write lock", d)
+	}
+}
+
+func TestRetemplate(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ old, rawURL, want string }{
+		{"/auth/{token}", "https://app.test/auth/request-password-reset-link", "/auth/request-password-reset-link"},
+		{"/auth/{token}", "https://app.test/auth/request-password-reset-link/x", "/auth/{token}"},
+		{"/auth/{token}/x", "https://app.test/auth/request-password-reset-link", "/auth/{token}/x"},
+		{"/auth/{token}", "https://app.test/login/request-password-reset-link", "/auth/{token}"},
+		{"/auth/{token}", "%zz", "/auth/{token}"},
+		{"/users/{id}", "https://app.test/users/request-password-reset-link", "/users/{id}"},
+	}
+	for _, tc := range cases {
+		if got := retemplate(tc.old, tc.rawURL); got != tc.want {
+			t.Errorf("retemplate(%q, %q) = %q, want %q", tc.old, tc.rawURL, got, tc.want)
+		}
+	}
+}
+
+func TestTemplatePathTokens(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, seg, want string
+	}{
+		{"sha1 hex", "da39a3ee5e6b4b0d3255bfef95601890afd80709", "{hex}"},
+		{"uuid without dashes", "550e8400e29b41d4a716446655440000", "{hex}"},
+		{"uuid", "550E8400-E29B-41D4-A716-446655440000", "{uuid}"},
+		{"ulid", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "{token}"},
+		{"base64url id", "dQw4w9WgXcQ-Zq9xW2mN4bV7cX1zL8kJ", "{token}"},
+		{"jwt header", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "{token}"},
+		{"jwt payload", "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ", "{token}"},
+		{"jwt signature", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "{token}"},
+		{"prefixed session token", "sess_A1b2C3d4E5f6G7h8I9j0K1l2", "{token}"},
+		{"long id with digits", "order-20261213-000042-abcdef", "{token}"},
+		{"24 characters with a digit", "a1b2c3d4e5f6g7h8i9j0k1l2", "{token}"},
+		{"23 characters with a digit", "a1b2c3d4e5f6g7h8i9j0k1l", "a1b2c3d4e5f6g7h8i9j0k1l"},
+		{"kebab slug", "request-password-reset-link", "request-password-reset-link"},
+		{"other kebab slug", "resend-verification-email-link", "resend-verification-email-link"},
+		{"snake slug", "update_billing_address_details", "update_billing_address_details"},
+		{"camel slug", "getUserNotificationPreferences", "getUserNotificationPreferences"},
+		{"upper slug", "DOWNLOAD_ANNUAL_REPORT_ARCHIVE", "DOWNLOAD_ANNUAL_REPORT_ARCHIVE"},
+		{"letters only", "ABCDEFGHIJKLMNOPQRSTUVWXyz", "ABCDEFGHIJKLMNOPQRSTUVWXyz"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := TemplatePath("/auth/" + tc.seg); got != "/auth/"+tc.want {
+				t.Fatalf("TemplatePath(/auth/%s) = %q, want /auth/%s", tc.seg, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRedactedPathHidesEveryLongSegment(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"/auth/request-password-reset-link":              "/auth/{token}",
+		"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWXyz":       "/api/sessions/{token}",
+		"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWX0z/42":    "/api/sessions/{token}/{id}",
+		"/api/objects/abcdef0123456789/short-route-name": "/api/objects/{hex}/short-route-name",
+	}
+	for in, want := range cases {
+		if got := redactedPath(in); got != want {
+			t.Errorf("redactedPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
 
 func TestTemplatePath(t *testing.T) {
 	t.Parallel()
@@ -32,7 +205,7 @@ func TestTemplatePath(t *testing.T) {
 		{"/api/users/42", "/api/users/{id}"},
 		{"/api/users/550e8400-e29b-41d4-a716-446655440000", "/api/users/{uuid}"},
 		{"/api/objects/abcdef0123456789", "/api/objects/{hex}"},
-		{"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWXyz", "/api/sessions/{token}"},
+		{"/api/sessions/ABCDEFGHIJKLMNOPQRSTUVWX0z", "/api/sessions/{token}"},
 		{"/api/42/items/550e8400-e29b-41d4-a716-446655440000/detail", "/api/{id}/items/{uuid}/detail"},
 		{"/api/ab", "/api/ab"},
 		{"/api/users/", "/api/users/"},
@@ -40,9 +213,9 @@ func TestTemplatePath(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
-			got := templatePath(tc.path)
+			got := TemplatePath(tc.path)
 			if got != tc.want {
-				t.Fatalf("templatePath(%q) = %q, want %q", tc.path, got, tc.want)
+				t.Fatalf("TemplatePath(%q) = %q, want %q", tc.path, got, tc.want)
 			}
 		})
 	}
@@ -651,49 +824,6 @@ func TestStartReturnsErrServerClosedAfterShutdown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Start did not return after Shutdown")
-	}
-}
-
-func TestValidateProxyURL(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		raw     string
-		wantErr bool
-	}{
-		{"http://proxy.test:8080", false},
-		{"https://proxy.test:443", false},
-		{"socks5://proxy.test:1080", false},
-		{"http://user:pass@proxy.test:8080", false},
-		{"proxy.test:8080", true},
-		{"ftp://proxy.test:8080", true},
-		{"http://", true},
-		{"", true},
-	} {
-		_, err := validateProxyURL(tc.raw)
-		if (err != nil) != tc.wantErr {
-			t.Fatalf("validateProxyURL(%q) err=%v, wantErr=%v", tc.raw, err, tc.wantErr)
-		}
-	}
-}
-
-func TestSetUpstreamProxy(t *testing.T) {
-	t.Parallel()
-	tr := openTestTraffic(t)
-
-	if err := tr.SetUpstreamProxy("http://proxy.test:8080"); err != nil {
-		t.Fatal(err)
-	}
-	if u := tr.upstream.Load(); u == nil || u.Host != "proxy.test:8080" {
-		t.Fatalf("upstream = %v", u)
-	}
-	if err := tr.SetUpstreamProxy(""); err != nil {
-		t.Fatal(err)
-	}
-	if tr.upstream.Load() != nil {
-		t.Fatal("expected nil after clear")
-	}
-	if err := tr.SetUpstreamProxy("not-a-url"); err == nil {
-		t.Fatal("expected error")
 	}
 }
 

@@ -113,7 +113,9 @@ COPY --from=build /out/artex-cc /app/artex-cc
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 COPY docker/image-stamp.env /app/image-stamp.env
 COPY LICENSE NOTICE /app/
+COPY wordlists/*.txt /opt/wordlists/
 RUN chmod +x /app/artex-cc /app/docker-entrypoint.sh \
+    && chmod -R a+rX,go-w /opt/wordlists \
     && ln -s /app/artex-cc /usr/local/bin/artex-cc
 # Where the startup banner and web-info say to connect; compose overrides
 # these when it publishes other host ports. ARTEX_EXEC_ACCOUNTS gives each

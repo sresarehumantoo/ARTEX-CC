@@ -310,7 +310,7 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(sseKeepaliveEvery)
 	defer ticker.Stop()
 
 	for {
@@ -328,6 +328,9 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 			writeSSEEvent(w, head.Seq, msg)
 			flusher.Flush()
 		case <-ticker.C:
+			if !a.sessionLive(r) {
+				return
+			}
 			w.Write([]byte(": keepalive\n\n"))
 			flusher.Flush()
 		}

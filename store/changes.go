@@ -248,6 +248,9 @@ func (s *Store) changedFindings(ctx context.Context, ids []int64) (map[int64]map
 		if f.NodeID != nil {
 			m["node_id"] = *f.NodeID
 		}
+		if f.Location != (tools.FindingLocation{}) {
+			m["location"] = f.Location
+		}
 		if f.MergedInto != nil {
 			m["merged_into"] = *f.MergedInto
 		}

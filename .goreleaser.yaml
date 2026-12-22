@@ -30,6 +30,7 @@ archives:
       - NOTICE
       - README.md
       - CHANGELOG.md
+      - wordlists/*.txt
     format_overrides:
       - goos: darwin
         formats:
@@ -68,6 +69,10 @@ nfpms:
         dst: /usr/share/doc/artex-cc/LICENSE
       - src: NOTICE
         dst: /usr/share/doc/artex-cc/NOTICE
+      - src: wordlists/*.txt
+        dst: /usr/share/artex-cc/wordlists/
+        file_info:
+          mode: 0644
 
 homebrew_casks:
   - name: artex-cc

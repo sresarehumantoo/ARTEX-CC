@@ -68,7 +68,8 @@ func (a *API) handleAssetFindings(w http.ResponseWriter, r *http.Request) {
 	assetIDJSON := "[" + strconv.FormatInt(id, 10) + "]"
 	rows, err := q.QueryContext(ctx, `
 		SELECT f.id, f.node_id, f.vulnclass, f.severity, f.summary, COALESCE(f.status,''),
-		       f.merged_into, f.dismissed, f.dismiss_reason, f.created_at
+		       f.merged_into, f.dismissed, f.dismiss_reason, f.created_at,
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		WHERE t.exploration_id = $1
@@ -85,7 +86,8 @@ func (a *API) handleAssetFindings(w http.ResponseWriter, r *http.Request) {
 		var nodeID, mergedInto sql.NullInt64
 		var ts time.Time
 		if err := rows.Scan(&f.ID, &nodeID, &f.VulnClass, &f.Severity, &f.Summary, &f.Status,
-			&mergedInto, &f.Dismissed, &f.DismissReason, &ts); err != nil {
+			&mergedInto, &f.Dismissed, &f.DismissReason, &ts,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

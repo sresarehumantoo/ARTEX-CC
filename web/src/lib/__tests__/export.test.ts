@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { downloadFile, exportCSV, exportJSON, exportTrafficCSV, exportAssetCSV } from '../export'
+import { csvCell, downloadFile, exportActivityCSV, exportAssetCSV, exportCoverageCSV, exportCredentialsCSV, exportCSV, exportJSON, exportTrafficCSV } from '../export'
 import type { Finding, TrafficExchange } from '../types'
 
 describe('downloadFile', () => {
@@ -82,9 +82,41 @@ describe('exportCSV', () => {
 
     const csv = spy.mock.calls[0][0] as string
     const lines = csv.split('\n')
-    expect(lines[0]).toBe('ID,Severity,Vuln Class,Summary,Status,Dismissed,Node ID,Merged Into')
-    expect(lines[1]).toContain('sqli')
-    expect(lines[1]).toContain('"SQL injection in login"')
+    expect(lines[0]).toBe('ID,Severity,Vuln Class,Endpoint,Summary,Status,Dismissed,Node ID,Merged Into')
+    expect(lines[1]).toBe('1,high,sqli,,SQL injection in login,confirmed,false,10,0')
+  })
+
+  it('writes the endpoint of a finding that has one', () => {
+    const findings = [makeFinding({ location: { method: 'POST', path: '/graphql', operation: 'user', parameter: 'id' } })]
+    const spy = vi.fn()
+    vi.stubGlobal('Blob', class {
+      parts: string[]
+      constructor(parts: string[]) { this.parts = parts; spy(parts[0]) }
+    })
+
+    exportCSV(findings, 'findings.csv')
+
+    const csv = spy.mock.calls[0][0] as string
+    expect(csv.split('\n')[1]).toContain('sqli,"POST /graphql (operation user, parameter id)",SQL injection in login')
+  })
+
+  it('neutralizes cells a spreadsheet would read as formulas', () => {
+    const findings = [makeFinding({
+      vulnclass: '@SUM(1)',
+      summary: '=1+1',
+      status: '-x',
+      location: { method: '=HYPERLINK("http://evil.test","x")&"', path: '/a' },
+    })]
+    const spy = vi.fn()
+    vi.stubGlobal('Blob', class {
+      parts: string[]
+      constructor(parts: string[]) { this.parts = parts; spy(parts[0]) }
+    })
+
+    exportCSV(findings, 'findings.csv')
+
+    const csv = spy.mock.calls[0][0] as string
+    expect(csv.split('\n')[1]).toBe(`1,high,'@SUM(1),"'=HYPERLINK(""http://evil.test"",""x"")&"" /a",'=1+1,'-x,false,10,0`)
   })
 
   it('escapes double quotes in summary', () => {
@@ -99,6 +131,22 @@ describe('exportCSV', () => {
 
     const csv = spy.mock.calls[0][0] as string
     expect(csv).toContain('"Contains ""quotes"""')
+  })
+})
+
+describe('csvCell', () => {
+  it('quotes formula prefixes and fields that need quoting', () => {
+    expect(csvCell('plain')).toBe('plain')
+    expect(csvCell(42)).toBe('42')
+    expect(csvCell(undefined)).toBe('')
+    for (const p of ['=', '+', '-', '@']) expect(csvCell(`${p}x`)).toBe(`'${p}x`)
+    expect(csvCell('\tx')).toBe("'\tx")
+    expect(csvCell('\rx')).toBe(`"'\rx"`)
+    expect(csvCell('\nx')).toBe(`"'\nx"`)
+    for (const p of ['＝', '＋', '－', '＠']) expect(csvCell(`${p}x`)).toBe(`'${p}x`)
+    expect(csvCell('x=1')).toBe('x=1')
+    expect(csvCell('a,b')).toBe('"a,b"')
+    expect(csvCell('say "hi"')).toBe('"say ""hi"""')
   })
 })
 
@@ -194,5 +242,40 @@ describe('exportAssetCSV', () => {
     const lines = csv.split('\n')
     expect(lines[0]).toBe('ID,Type,Label')
     expect(lines[1]).toContain('example.com')
+  })
+})
+
+describe('page CSV exports', () => {
+  let written: string[]
+  beforeEach(() => {
+    written = []
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn().mockReturnValue('blob:test'),
+      revokeObjectURL: vi.fn(),
+    })
+    vi.spyOn(document, 'createElement').mockReturnValue({
+      href: '', download: '', click: vi.fn(),
+    } as unknown as HTMLAnchorElement)
+    vi.stubGlobal('Blob', class {
+      constructor(parts: string[]) { written.push(parts[0]) }
+    })
+  })
+
+  it('neutralizes formula cells in the activity export', () => {
+    exportActivityCSV([{
+      id: 1, exploration_id: 1, kind: '+k', tool: '-t', summary: '=HYPERLINK("http://evil.test","x")', detail: '@d',
+      node_id: 7, worker: 'w, x', is_error: true, created_at: '2026-01-01T00:00:00Z',
+    }])
+    expect(written[0].split('\n')).toEqual([
+      'Timestamp,Kind,Tool,Summary,Detail,Node ID,Worker,Error',
+      `2026-01-01T00:00:00.000Z,'+k,'-t,"'=HYPERLINK(""http://evil.test"",""x"")",'@d,7,"w, x",true`,
+    ])
+  })
+
+  it('neutralizes formula cells in the credentials and coverage exports', () => {
+    exportCredentialsCSV([{ id: 1, domain: 'a.test', username: '=cmd', source: '+s', note: '\tn' }])
+    exportCoverageCSV([{ surface: '@s', risk_area: 'idor', outcome: '-o', evidence: '=e', reason: '', updated_at: '2026-01-01' }])
+    expect(written[0].split('\n')[1]).toBe(`a.test,'=cmd,'+s,'\tn`)
+    expect(written[1].split('\n')[1]).toBe(`'@s,idor,'-o,'=e,,,2026-01-01`)
   })
 })

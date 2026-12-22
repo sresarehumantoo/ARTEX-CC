@@ -106,10 +106,6 @@ func TestRefusalsRefused(t *testing.T) {
 	if _, _, _, err := tr.refusal(ctx, "unknown.example", 443); err == nil {
 		t.Error("an unresolvable name was not refused")
 	}
-	tr.upstream.Store(&url.URL{Scheme: "http", Host: "127.0.0.1:3128"})
-	if why, _, _, err := tr.refusal(ctx, "unknown.example", 443); why != "" || err != nil {
-		t.Errorf("through an upstream proxy, an unresolvable name got %q, %v", why, err)
-	}
 }
 
 // listen accepts connections on loopback and counts them.

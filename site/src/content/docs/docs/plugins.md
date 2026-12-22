@@ -71,7 +71,7 @@ When Claude calls a plugin tool, ARTEX starts the executable with no arguments a
 |-------|---------|
 | `tool` | The tool name from the manifest, without the plugin prefix. One executable can serve several tools by switching on it. |
 | `input` | The arguments Claude passed, unchanged. |
-| `config.engagement` | The active engagement. `name` is the engagement goal. The config is built per call, so it follows `switch_engagement`. |
+| `config.engagement` | The active engagement. `name` is the engagement goal. The config is built per call, so it follows `switch_engagement`. When `serve` has no engagement, `id` is `0`, `name` is empty and `in_scope` is empty. When the active engagement no longer exists, as after `delete_engagement` from another session, the plugin is not run: the call fails with `building plugin context: engagement N does not exist`. The server refuses every target for such an engagement, so a plugin never gets an empty `in_scope` for one. |
 | `config.in_scope` | The engagement's scope rules followed by the scope rules of each company it covers through a `company` entry. Always an array, possibly empty. `kind` is one of `root_domain`, `subdomain`, `domain`, `ip`, `cidr`, `company`, `icp`, `keyword` or `refused` (`domain` comes from company scope rows); IP rules are expressed as CIDRs. A stored rule too broad to enforce, such as `*.com` or `0.0.0.0/0` brought in by an import, has kind `refused` and the reason in `reason`; it matches nothing, as it does on the server. `reason` is omitted when empty. |
 | `config.data_dir` | Absolute path of the `--data` directory, a good place for raw scanner output. |
 | `config.proxy` | Present only when `serve` runs with `--proxy`. Send HTTP(S) through `url` and trust `ca_cert` (an absolute PEM path) so the traffic is recorded and shows up in the `traffic_*` tools. |
@@ -122,7 +122,7 @@ The plugin writes a single JSON object to stdout and exits 0:
 | `isError` | Set to `true` when the tool failed in a way Claude should see (bad input, target unreachable). Defaults to `false`. |
 | `assets` | Optional. Each item has the shape of one element of `insert_assets`' `assets` array: `type` plus the fields that type requires, such as `domain` for `subdomain`, `ip` for `ip`, `url` for an HTTP `service`. |
 | `facts` | Optional. Each item has the shape of one element of `record_fact`'s `facts` array: `summary` is required; `detail`, `evidence`, `confidence`, `source`, `intent_id` and `asset_ids` are optional. |
-| `findings` | Optional. Each item is a full `report_finding` input: `vulnclass`, `severity` (`critical`, `high`, `medium` or `low`) and `summary` are required. |
+| `findings` | Optional. Each item is a full `report_finding` input: `vulnclass`, `severity` (`critical`, `high`, `medium` or `low`) and `summary` are required. Set `asset_ids`, `method`, `path` and, when one input carries the issue, `parameter` (or `operation` on a GraphQL or RPC endpoint) so a finding the engagement already holds is not filed again. |
 
 See the [tool reference](/docs/tools/) for every field these three tools accept.
 
@@ -130,7 +130,7 @@ A non-zero exit, a timeout, more than 8 MiB on stdout or output that is not vali
 
 ### How structured items are persisted
 
-After a successful run (`isError` not set), ARTEX writes each asset, fact and finding through the same `insert_assets`, `record_fact` and `report_finding` tools Claude would call. They go to the engagement that was active when the call started, which is the same one the plugin received in `config.engagement` and whose scope it received in `config.in_scope`. If `switch_engagement` runs while the plugin is still working, its results still land in the engagement it was told about; the next call follows the switch. Scope checks and validation apply exactly as they would to Claude. Items go in one at a time, so one bad item never blocks the others, and a bad item never fails the call.
+After a successful run (`isError` not set), ARTEX writes each asset, fact and finding through the same `insert_assets`, `record_fact` and `report_finding` tools Claude would call. They go to the engagement that was active when the call started, which is the same one the plugin received in `config.engagement` and whose scope it received in `config.in_scope`. If `switch_engagement` runs while the plugin is still working, its results still land in the engagement it was told about; the next call follows the switch. Scope checks and validation apply exactly as they would to Claude. Items go in one at a time, so one bad item never blocks the others, and a bad item never fails the call. A finding `report_finding` refuses because a live finding has the same vulnclass, `asset_ids`, `method`, `path`, `parameter` and `operation` is listed as skipped with that finding's id (`skipped finding 1: duplicate of finding 4`); a plugin that knows its finding is a different issue can set `distinct: true` on it.
 
 A summary line and one line per problem (up to 20, then a count of the rest) are appended to the plugin's own text:
 

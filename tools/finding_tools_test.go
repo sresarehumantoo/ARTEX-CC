@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -24,10 +25,13 @@ type findingMockStore struct {
 	dupes            []Finding
 	trafficCount     int
 	trafficCountFn   func(int64) (int, error)
+	evidenceCount    int
 	boundSnapshot    string
+	added            FindingInput
 }
 
-func (m *findingMockStore) AddFinding(_ context.Context, _ FindingInput) (int64, int64, error) {
+func (m *findingMockStore) AddFinding(_ context.Context, f FindingInput) (int64, int64, error) {
+	m.added = f
 	return m.addFindingID, m.addFindingNodeID, m.addFindingErr
 }
 
@@ -43,7 +47,7 @@ func (m *findingMockStore) BoundSnapshotIDs(_ context.Context) ([]string, error)
 	return nil, nil
 }
 
-func (m *findingMockStore) BindFindingTraffic(_ context.Context, _ int64, snapshotID, _, _ string, _ int) error {
+func (m *findingMockStore) BindFindingTraffic(_ context.Context, _, _ int64, snapshotID, _, _ string, _ int) error {
 	m.boundSnapshot = snapshotID
 	return m.bindErr
 }
@@ -55,11 +59,15 @@ func (m *findingMockStore) FindingTrafficCount(_ context.Context, findingID int6
 	return m.trafficCount, nil
 }
 
-func (m *findingMockStore) MergeFindings(_ context.Context, _ int64, _ []int64) (*MergedFinding, error) {
+func (m *findingMockStore) FindingEvidenceCount(_ context.Context, _ int64) (int, error) {
+	return m.evidenceCount, nil
+}
+
+func (m *findingMockStore) MergeFindings(_ context.Context, _, _ int64, _ []int64) (*MergedFinding, error) {
 	return m.mergedFinding, m.mergeErr
 }
 
-func (m *findingMockStore) DismissFinding(_ context.Context, _ int64, _ string) error {
+func (m *findingMockStore) DismissFinding(_ context.Context, _, _ int64, _ string) error {
 	return m.dismissErr
 }
 
@@ -141,6 +149,145 @@ func TestReportFindingNotesSupersededDuplicate(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, `"superseded_by_reopen":12`) || !strings.Contains(r.Content, "reopened for a redo") {
 		t.Errorf("want the superseded match marked and noted, got: %s", r.Content)
+	}
+}
+
+func TestReportFindingFingerprintsStructuredFieldsOnly(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{addFindingID: 9}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("report_finding")
+	run := func(in string) FindingInput {
+		t.Helper()
+		if r, _ := tool.Run(context.Background(), json.RawMessage(in)); r.IsError {
+			t.Fatalf("report_finding: %s", r.Content)
+		}
+		return ms.added
+	}
+
+	first := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "q on /search reflects script", "asset_ids": [5],
+		"method": "get", "path": "https://shop.test/Search?q=<svg>", "parameter": "Q"}`)
+	if first.Location != (FindingLocation{Method: "GET", Path: "/search", Parameter: "q"}) {
+		t.Errorf("stored location %+v, want it normalized", first.Location)
+	}
+	if want := FindingFingerprint("reflected xss", []int64{5}, FindingLocation{Method: "GET", Path: "/search", Parameter: "q"}); first.Fingerprint != want || want == "" {
+		t.Errorf("fingerprint %q, want %q", first.Fingerprint, want)
+	}
+
+	reworded := run(`{"vulnclass": "reflected-xss", "severity": "high", "name": "XSS", "summary": "Script injection through the lang parameter of /search?q=x&lang=en and /about",
+		"evidence": "GET /other?id=1", "asset_ids": [5], "method": "GET", "path": "/search", "parameter": "q"}`)
+	if reworded.Fingerprint != first.Fingerprint {
+		t.Error("the name, summary and evidence changed the fingerprint")
+	}
+
+	other := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "q on /search reflects script", "asset_ids": [5],
+		"method": "GET", "path": "/search", "parameter": "lang"}`)
+	if other.Fingerprint == first.Fingerprint {
+		t.Error("another parameter got the same fingerprint")
+	}
+
+	prose := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "Reflected XSS in the q parameter of GET /search", "asset_ids": [5]}`)
+	if prose.Fingerprint != "" {
+		t.Errorf("a finding without method and path got fingerprint %q", prose.Fingerprint)
+	}
+
+	distinct := run(`{"vulnclass": "Reflected XSS", "severity": "medium", "summary": "s", "asset_ids": [5],
+		"method": "GET", "path": "/search", "parameter": "q", "distinct": true}`)
+	if distinct.Fingerprint != "" || distinct.Location.Path != "/search" {
+		t.Errorf("distinct: true should keep the location without a fingerprint, got %+v", distinct)
+	}
+
+	redirect := run(`{"vulnclass": "open redirect", "severity": "low", "summary": "s", "asset_ids": [5],
+		"method": "GET", "path": "https://app.test/r/https://evil.test", "parameter": "next"}`)
+	if redirect.Location.Path != "/r/https://evil.test" || redirect.Fingerprint != FindingFingerprint("open redirect", []int64{5}, redirect.Location) {
+		t.Errorf("an embedded URL was cut: %+v", redirect)
+	}
+}
+
+func TestReportFindingExactDuplicate(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{
+		addFindingErr: &DuplicateFindingError{
+			Existing: Finding{ID: 4, NodeID: 41, VulnClass: "IDOR", Severity: "high", Summary: "first", Status: "pending"},
+			Name:     "Profile IDOR", Evidence: "GET /api/users/2 returned bob",
+		},
+		dupes: []Finding{{ID: 4, VulnClass: "IDOR", Severity: "high", Summary: "first"}},
+	}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+
+	tool, _ := reg.Lookup("report_finding")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"vulnclass": "Insecure Direct Object Reference", "severity": "high", "summary": "IDOR on /api/users/3",
+		"asset_ids": [7, 5, 7], "method": "GET", "path": "/api/users/3"}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.IsError {
+		t.Fatalf("an exact duplicate should point to the existing finding, got error: %s", r.Content)
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["duplicate_of"] != float64(4) || out["node_id"] != float64(41) {
+		t.Errorf("want duplicate_of 4 and node_id 41, got: %s", r.Content)
+	}
+	for _, k := range []string{"finding_id", "possible_duplicates"} {
+		if _, ok := out[k]; ok {
+			t.Errorf("a refused finding has no %s: %s", k, r.Content)
+		}
+	}
+	matched, _ := json.Marshal(out["matched_on"])
+	if want := `{"asset_ids":[5,7],"method":"GET","operation":"","parameter":"","path":"/api/users/{id}","vulnclass":"idor"}`; string(matched) != want {
+		t.Errorf("matched_on = %s, want %s", matched, want)
+	}
+	existing, _ := out["existing"].(map[string]any)
+	if existing["name"] != "Profile IDOR" || existing["summary"] != "first" || existing["evidence_excerpt"] != "GET /api/users/2 returned bob" {
+		t.Errorf("existing should carry name, summary and evidence, got: %v", out["existing"])
+	}
+	if !strings.Contains(r.Content, "distinct: true") {
+		t.Errorf("note should say how to record a different issue: %s", r.Content)
+	}
+}
+
+func TestReportFindingLocationTooLong(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterFindingTools(reg, &findingMockStore{addFindingID: 1}, 1, 1)
+	tool, _ := reg.Lookup("report_finding")
+	in, _ := json.Marshal(map[string]any{"vulnclass": "xss", "severity": "low", "summary": "x", "path": "/" + strings.Repeat("a", maxTextLen)})
+	r, _ := tool.Run(context.Background(), in)
+	if !r.IsError || !strings.Contains(r.Content, "path exceeds maximum length") {
+		t.Errorf("want a path length error, got: %s", r.Content)
+	}
+}
+
+func TestReportFindingMethodToken(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{addFindingID: 1}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("report_finding")
+	run := func(method string) Result {
+		t.Helper()
+		in, _ := json.Marshal(map[string]any{"vulnclass": "xss", "severity": "low", "summary": "x", "method": method, "path": "/search"})
+		r, err := tool.Run(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, m := range []string{"get", " PROPFIND ", "M-SEARCH", "X_CUSTOM.1", strings.Repeat("A", 32)} {
+		if r := run(m); r.IsError {
+			t.Errorf("method %q refused: %s", m, r.Content)
+		}
+	}
+	for _, m := range []string{`=HYPERLINK("http://evil.test","x")&"`, "@SUM(1)", "GET /x", "GET\tX", "G(ET)", "PÖST", strings.Repeat("A", 33)} {
+		r := run(m)
+		if !r.IsError || !strings.Contains(r.Content, "method must be an HTTP method") {
+			t.Errorf("method %q accepted: %s", m, r.Content)
+		}
 	}
 }
 
@@ -341,6 +488,34 @@ func TestListFindingsHappyPath(t *testing.T) {
 	}
 }
 
+func TestListFindingsShowsLocation(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{
+		findings: []Finding{
+			{ID: 1, VulnClass: "idor", Severity: "high", Summary: "IDOR on users", Location: FindingLocation{Method: "GET", Path: "/api/users/{id}", Parameter: "id"}},
+			{ID: 2, VulnClass: "info_disclosure", Severity: "low", Summary: "Banner"},
+		},
+	}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("list_findings")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil || r.IsError {
+		t.Fatalf("list_findings: %v %s", err, r.Content)
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"method": "GET", "path": "/api/users/{id}", "parameter": "id"}
+	if got := out[0]["location"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("location = %v, want %v", got, want)
+	}
+	if _, ok := out[1]["location"]; ok {
+		t.Errorf("finding without a location has one: %v", out[1])
+	}
+}
+
 func TestListFindingsEmpty(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{findings: []Finding{}}
@@ -424,12 +599,53 @@ func TestListFindingsWithTrafficCount(t *testing.T) {
 	}
 }
 
+func TestListFindingsWithEvidenceCount(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{
+		findings:      []Finding{{ID: 10, Summary: "has a bound capture"}},
+		evidenceCount: 2,
+	}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+
+	tool, _ := reg.Lookup("list_findings")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.IsError {
+		t.Fatalf("expected success, got error: %s", r.Content)
+	}
+	if !strings.Contains(r.Content, `"evidence_count":2`) {
+		t.Errorf("expected evidence_count, got: %s", r.Content)
+	}
+}
+
+func TestListFindingsOmitsZeroEvidenceCount(t *testing.T) {
+	t.Parallel()
+	ms := &findingMockStore{findings: []Finding{{ID: 10, Summary: "nothing bound"}}}
+	reg := NewRegistry()
+	RegisterFindingTools(reg, ms, 1, 1)
+
+	tool, _ := reg.Lookup("list_findings")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.IsError {
+		t.Fatalf("expected success, got error: %s", r.Content)
+	}
+	if strings.Contains(r.Content, "evidence_count") {
+		t.Errorf("expected no evidence_count for a finding with none bound, got: %s", r.Content)
+	}
+}
+
 func snapshotFound(string) (bool, error) { return true, nil }
 
 func TestBindFindingTrafficUnknownSnapshot(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, func(string) (bool, error) { return false, nil })
+	tool := makeBindFindingTraffic(ms, 1, func(string) (bool, error) { return false, nil })
 
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"finding_id": 7, "snapshot_id": "does-not-exist"}`))
 	if err != nil {
@@ -446,7 +662,7 @@ func TestBindFindingTrafficUnknownSnapshot(t *testing.T) {
 func TestBindFindingTrafficHappyPath(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{trafficList: []TrafficBinding{{ID: 1}}}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
@@ -471,7 +687,7 @@ func TestBindFindingTrafficHappyPath(t *testing.T) {
 func TestBindFindingTrafficDefaultRole(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": "snap-def456"
@@ -490,7 +706,7 @@ func TestBindFindingTrafficDefaultRole(t *testing.T) {
 func TestBindFindingTrafficMissingFindingID(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"snapshot_id": "snap-123"
 	}`))
@@ -508,7 +724,7 @@ func TestBindFindingTrafficMissingFindingID(t *testing.T) {
 func TestBindFindingTrafficMissingSnapshotID(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": ""
@@ -527,7 +743,7 @@ func TestBindFindingTrafficMissingSnapshotID(t *testing.T) {
 func TestBindFindingTrafficInvalidRole(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": "snap-123",
@@ -547,7 +763,7 @@ func TestBindFindingTrafficInvalidRole(t *testing.T) {
 func TestBindFindingTrafficStoreError(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{bindErr: fmt.Errorf("foreign key")}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": "snap-123",
@@ -567,7 +783,7 @@ func TestBindFindingTrafficStoreError(t *testing.T) {
 func TestBindFindingTrafficInvalidJSON(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

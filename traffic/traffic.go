@@ -36,6 +36,7 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/fsperm"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic/rewrite"
+	"github.com/lqqyt2423/go-mitmproxy/cert"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	_ "modernc.org/sqlite"
 )
@@ -47,7 +48,11 @@ var (
 	reLong    = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
 )
 
-func templatePath(path string) string {
+// TemplatePath replaces the path segments that look like ids, UUIDs, hex
+// digests or tokens with placeholders, giving the route's url_template. A
+// long segment is a token only when it holds a digit, so a word-only slug
+// such as request-password-reset-link stays a route of its own.
+func TemplatePath(path string) string {
 	if path == "" {
 		return "/"
 	}
@@ -62,7 +67,20 @@ func templatePath(path string) string {
 			segs[i] = "{uuid}"
 		case reHex.MatchString(s):
 			segs[i] = "{hex}"
-		case reLong.MatchString(s):
+		case reLong.MatchString(s) && strings.ContainsAny(s, "0123456789"):
+			segs[i] = "{token}"
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
+// redactedPath is TemplatePath for logs and audit records, which hide every
+// long segment, digit or not: about one random 24-character base64url token
+// in 60 has no digit.
+func redactedPath(path string) string {
+	segs := strings.Split(TemplatePath(path), "/")
+	for i, s := range segs {
+		if reLong.MatchString(s) {
 			segs[i] = "{token}"
 		}
 	}
@@ -149,10 +167,10 @@ CREATE TABLE IF NOT EXISTS exchange_rewrites (
   PRIMARY KEY (exchange_id, seq)
 );
 
--- Raw TCP streams relayed through the opt-in SOCKS5 CONNECT listener (P4.1a).
--- Stored separately from HTTP exchanges: a raw TCP stream never creates a row
--- in exchanges. Oversized directional payloads spill to _blobs/sha256 and
--- register their hashes in blob_refs under the stream's tcp-* id.
+-- Raw TCP streams relayed through the SOCKS5 listener. A raw TCP stream never
+-- creates a row in exchanges. Oversized directional payloads spill to
+-- _blobs/sha256 and register their hashes in blob_refs under the stream's
+-- tcp-* id. ensureAttributionColumns adds identity, tag_valid and client_addr.
 CREATE TABLE IF NOT EXISTS raw_tcp_streams (
   id          TEXT PRIMARY KEY,
   protocol    TEXT NOT NULL DEFAULT 'tcp',
@@ -171,28 +189,6 @@ CREATE TABLE IF NOT EXISTS raw_tcp_streams (
 );
 CREATE INDEX IF NOT EXISTS idx_raw_tcp_host    ON raw_tcp_streams(host);
 CREATE INDEX IF NOT EXISTS idx_raw_tcp_started ON raw_tcp_streams(started_at DESC, id DESC);
-
--- Raw UDP datagrams relayed through opt-in SOCKS5 UDP ASSOCIATE (P4.1c).
--- Stored separately from HTTP exchanges: a UDP datagram never creates a row
--- in exchanges. No fragmentation reassembly is performed: each forwarded
--- datagram is recorded individually as it arrives. Oversized payloads spill
--- atomically to _blobs/sha256 and register their hashes in blob_refs under
--- the datagram's udp-* id.
-CREATE TABLE IF NOT EXISTS raw_udp_datagrams (
-  id             TEXT PRIMARY KEY,
-  association_id TEXT NOT NULL,
-  protocol       TEXT NOT NULL DEFAULT 'udp',
-  host           TEXT NOT NULL,
-  port           INTEGER NOT NULL,
-  direction      TEXT NOT NULL,              -- 'c2s' | 's2c'
-  ts             INTEGER NOT NULL,           -- unix milliseconds
-  size           INTEGER NOT NULL DEFAULT 0, -- datagram payload bytes
-  preview        BLOB,
-  blob           TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_raw_udp_assoc ON raw_udp_datagrams(association_id, ts);
-CREATE INDEX IF NOT EXISTS idx_raw_udp_host  ON raw_udp_datagrams(host);
-CREATE INDEX IF NOT EXISTS idx_raw_udp_ts    ON raw_udp_datagrams(ts DESC, id DESC);
 `
 
 // ftsSchema is applied separately from indexSchema: a driver build without FTS5
@@ -304,11 +300,6 @@ type Traffic struct {
 	// pinned is the address each passthrough host:port is dialed to, chosen
 	// by reachable and kept for passthroughTTL.
 	pinned sync.Map // host:port(string) -> pinnedAddr
-	// upstream is the global egress proxy every captured request is forwarded
-	// through (nil = dial targets directly). Both the intercepted and the
-	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
-	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
-	upstream atomic.Pointer[url.URL]
 	// proxyAuth holds the credentials clients other than loopback must send in
 	// Proxy-Authorization. Nil refuses every non-loopback client.
 	proxyAuth atomic.Pointer[url.Userinfo]
@@ -321,7 +312,7 @@ type Traffic struct {
 	tamperHooks atomic.Pointer[HookSet]
 	// onExchange, when set, is called with the host of every exchange
 	// recorded. It runs under the write lock, so it must not block.
-	onExchange atomic.Pointer[func(host string)]
+	onExchange atomic.Pointer[func(host, identity string)]
 	// auditor receives the target stream's events (audit.go); nil sends none.
 	auditor atomic.Pointer[auditRef]
 	// anthropic is the Anthropic API stream (anthropic.go); nil keeps the
@@ -331,6 +322,10 @@ type Traffic struct {
 	refusals atomic.Pointer[Refusals]
 	// refusedAlerts limits the egress.proxy_refused alerts (refuse.go).
 	refusedAlerts refusalLimiter
+	// egressPolicy and scope decide what happens to requests outside the
+	// engagement scope (scope.go); a nil scope checks nothing.
+	egressPolicy atomic.Pointer[egressConfig]
+	scope        atomic.Pointer[ScopeFunc]
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map
@@ -352,10 +347,6 @@ type Traffic struct {
 	// socks holds the opt-in SOCKS5 CONNECT listener when started via StartSOCKS5.
 	socksMu sync.Mutex
 	socks   *socks5Server
-	// transparent holds the opt-in Linux transparent TCP listener when started
-	// via StartTransparentTCP (P4.1b).
-	transparentMu sync.Mutex
-	transparent   *transparentServer
 }
 
 // ListenAddr is the address the proxy binds for addr: a bare :port binds
@@ -401,6 +392,9 @@ func Open(dir, addr string) (*Traffic, error) {
 	if host, port, err := net.SplitHostPort(addr); err == nil && port == "0" {
 		addr = net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	}
+	if err := checkCADirs(dir); err != nil {
+		return nil, fmt.Errorf("check the MITM CA directory: %w", err)
+	}
 	for _, d := range []string{dir, filepath.Join(dir, "_ca")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, err
@@ -438,32 +432,25 @@ func Open(dir, addr string) (*Traffic, error) {
 		t.ftsq.resume()
 	}
 
+	ca, err := loadCA(dir)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("load the MITM CA: %w", err)
+	}
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
 		SslInsecure: true,
-		CaRootPath:  filepath.Join(dir, "_ca"),
+		NewCaFunc:   func() (cert.CA, error) { return ca, nil },
 	})
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	// go-mitmproxy writes the CA private key with os.Create (0666 less the umask),
-	// readable by every local user, the agents' executor included. Only the proxy
-	// in this process needs it. The certificate beside it (CACertPath) stays
-	// readable: the agents' tools trust it.
-	if err := os.Chmod(filepath.Join(dir, "_ca", "mitmproxy-ca.pem"), 0o600); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("restrict the MITM CA key: %w", err)
-	}
-	// Upstream selection. By default (no global egress proxy set) targets are
-	// dialed DIRECTLY: go-mitmproxy's own default upstream uses
+	// Targets are dialed directly: go-mitmproxy's default upstream uses
 	// http.ProxyFromEnvironment, so an HTTP_PROXY/HTTPS_PROXY in the environment
 	// (a VPN/system proxy) would make it forward target requests through that
-	// external proxy — which can't reach the target → 502. Returning nil forces
-	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
-	// every captured request — intercepted AND transparently tunneled — is
-	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	// external proxy, which can't reach the target, and answer 502.
+	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
 	p.SetAuthProxy(t.authorizeClient)
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
@@ -541,6 +528,12 @@ func (t *Traffic) initIndex() error {
 	if err := ensureExchangeAttributionColumns(ctx, conn); err != nil {
 		return err
 	}
+	if err := ensureAttributionColumns(ctx, conn, "raw_tcp_streams"); err != nil {
+		return err
+	}
+	if err := retemplateTokenRows(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
 		slog.Warn("full-text index unavailable; body search will be disabled", "err", err)
 		return nil
@@ -562,13 +555,26 @@ func (t *Traffic) SetTamperHooks(hs *HookSet) {
 }
 
 // OnExchange sets the function called with the host of each recorded
-// exchange, or clears it when fn is nil. fn must return quickly.
-func (t *Traffic) OnExchange(fn func(host string)) {
+// exchange and SOCKS5 stream and the label of its proxy tag when the tag is
+// valid, or clears it when fn is nil. fn must return quickly.
+func (t *Traffic) OnExchange(fn func(host, identity string)) {
 	if fn == nil {
 		t.onExchange.Store(nil)
 		return
 	}
 	t.onExchange.Store(&fn)
+}
+
+func (t *Traffic) touchHost(host string, a Attribution) {
+	fn := t.onExchange.Load()
+	if fn == nil {
+		return
+	}
+	identity := ""
+	if a.TagValid != nil && *a.TagValid {
+		identity = a.Identity
+	}
+	(*fn)(host, identity)
 }
 
 // TamperHooks returns the currently active HookSet, or nil when disabled.
@@ -597,6 +603,109 @@ func ensureExchangeRewritesHookColumns(ctx context.Context, conn *sql.Conn) erro
 		}
 	}
 	return nil
+}
+
+// indexDataVersion is the index's PRAGMA user_version once retemplateTokenRows
+// has run.
+const indexDataVersion = 1
+
+// retemplateTokenRows recomputes, once per index, the url_template of
+// exchanges recorded while every long segment folded to {token}, so a route
+// such as /auth/request-password-reset-link is not split between its old and
+// new template. The version is read before taking the write lock, so opening
+// a migrated index never waits on another writer, and again under BEGIN
+// IMMEDIATE, which takes the lock before reading so another process opening
+// the same index waits instead of failing to upgrade.
+func retemplateTokenRows(ctx context.Context, conn *sql.Conn) error {
+	var version int
+	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= indexDataVersion {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	// Rolls back on a panic too: a transaction left open would hold the
+	// index's write lock while initIndex's conn.Close waits on it.
+	committed := false
+	defer func() {
+		if !committed {
+			conn.ExecContext(ctx, `ROLLBACK`) //nolint:errcheck
+		}
+	}()
+	if err := conn.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version < indexDataVersion {
+		slog.Info("checking recorded exchanges for url_template values to recompute")
+		if err := retemplateRows(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func retemplateRows(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `SELECT id, url_template, COALESCE(url, '') FROM exchanges WHERE url_template LIKE '%{token}%'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type change struct{ id, tmpl string }
+	var changes []change
+	for rows.Next() {
+		var id, tmpl, rawURL string
+		if err := rows.Scan(&id, &tmpl, &rawURL); err != nil {
+			return err
+		}
+		if next := retemplate(tmpl, rawURL); next != tmpl {
+			changes = append(changes, change{id, next})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(changes) > 0 {
+		slog.Info("recomputing the url_template of exchanges recorded before word-only path segments stopped folding to {token}", "exchanges", len(changes))
+	}
+	for _, c := range changes {
+		if _, err := conn.ExecContext(ctx, `UPDATE exchanges SET url_template = ? WHERE id = ?`, c.tmpl, c.id); err != nil {
+			return err
+		}
+	}
+	_, err = conn.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, indexDataVersion))
+	return err
+}
+
+// retemplate is the url_template TemplatePath now gives rawURL, for a
+// template recorded when a long segment without a digit still folded to
+// {token}. It keeps old unless the two differ only where old has {token}.
+func retemplate(old, rawURL string) string {
+	if !strings.Contains(old, "{token}") {
+		return old
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return old
+	}
+	next := TemplatePath(u.EscapedPath())
+	was, now := strings.Split(old, "/"), strings.Split(next, "/")
+	if len(was) != len(now) {
+		return old
+	}
+	for i := range was {
+		if was[i] != now[i] && was[i] != "{token}" {
+			return old
+		}
+	}
+	return next
 }
 
 // hostOnly strips an optional :port, so passthrough keys match whether the host
@@ -652,13 +761,23 @@ func (t *Traffic) authorizeClient(w http.ResponseWriter, req *http.Request) (boo
 	return t.admitConnect(w, req)
 }
 
-// admitConnect answers a CONNECT to a refused destination with 403, and one
-// it cannot resolve with 502. A tunnel passed through without interception
-// is not checked after its dial, so it is dialed to an address checked here:
-// the first that accepts a connection, in the order the name resolved to.
+// admitConnect applies the egress policy to a CONNECT, answering one it
+// blocks with 403 before its name is resolved, then answers a CONNECT to a
+// refused destination with 403, and one it cannot resolve with 502. A tunnel
+// passed through without interception is not checked after its dial, so it
+// is dialed to an address checked here: the first that accepts a
+// connection, in the order the name resolved to.
 func (t *Traffic) admitConnect(w http.ResponseWriter, req *http.Request) (bool, error) {
 	host, portStr := req.URL.Hostname(), req.URL.Port()
 	port, _ := strconv.Atoi(portStr)
+	if !t.anthropicMatch(&url.URL{Host: req.Host}) {
+		attr := t.readTag(req.Header).attribution()
+		attr.ClientAddr = hostOnly(req.RemoteAddr)
+		if t.checkEgress(host, port, attr).action == actionBlock {
+			http.Error(w, egressBlockedMessage, http.StatusForbidden)
+			return false, errors.New(egressBlockedMessage)
+		}
+	}
 	why, addr, addrs, err := t.refusal(req.Context(), host, port)
 	if err != nil {
 		slog.Warn("recording proxy could not resolve a destination", "host", host, "err", err)
@@ -674,7 +793,7 @@ func (t *Traffic) admitConnect(w http.ResponseWriter, req *http.Request) (bool, 
 		http.Error(w, msg, http.StatusForbidden)
 		return false, errors.New(msg)
 	}
-	if len(addrs) > 0 && net.ParseIP(host) == nil && t.upstream.Load() == nil && t.tunneling(host) {
+	if len(addrs) > 0 && net.ParseIP(host) == nil && t.tunneling(host) {
 		req.URL.Host = net.JoinHostPort(t.pinAddr(req.Context(), req.Host, addrs, port).String(), portStr)
 	}
 	return true, nil
@@ -688,7 +807,7 @@ func (t *Traffic) passThrough(req *http.Request) bool {
 	if !t.tunneling(hostOnly(req.Host)) {
 		return false
 	}
-	return t.refusals.Load() == nil || t.upstream.Load() != nil || net.ParseIP(req.URL.Hostname()) != nil
+	return t.refusals.Load() == nil || net.ParseIP(req.URL.Hostname()) != nil
 }
 
 // reachableTimeout bounds each connection attempt reachable makes, and
@@ -753,22 +872,30 @@ func reachable(ctx context.Context, addrs []netip.Addr, port int) netip.Addr {
 // Proxy-Authorization or a tag carrying it; with tags required, every client
 // also needs a valid tag.
 func (t *Traffic) authenticate(req *http.Request) (bool, error) {
-	tag := t.readTag(req.Header)
-	if !loopbackRemote(req.RemoteAddr) {
+	user, pass, _ := proxyBasic(req.Header)
+	if err := t.admit(loopbackRemote(req.RemoteAddr), user, pass, t.readTag(req.Header)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// admit is why a client of either listener that sent the credentials user
+// and pass, read as tag, is refused, or nil when it is admitted.
+func (t *Traffic) admit(loopback bool, user, pass string, tag tagCheck) error {
+	if !loopback {
 		want := t.proxyAuth.Load()
 		if want == nil {
-			return false, errors.New("proxy credentials are not configured for non-loopback clients")
+			return errors.New("proxy credentials are not configured for non-loopback clients")
 		}
-		pass, _ := want.Password()
-		user, got, _ := proxyBasic(req.Header)
-		if !t.isProxyCredential(user, got) && (!tag.sent || pass == "" || subtle.ConstantTimeCompare([]byte(tag.secret), []byte(pass)) != 1) {
-			return false, errors.New("missing or wrong proxy credentials")
+		wantPass, _ := want.Password()
+		if !t.isProxyCredential(user, pass) && (!tag.sent || wantPass == "" || subtle.ConstantTimeCompare([]byte(tag.secret), []byte(wantPass)) != 1) {
+			return errors.New("missing or wrong proxy credentials")
 		}
 	}
 	if t.requireTag.Load() && !tag.valid {
-		return false, errors.New("missing or invalid proxy attribution tag")
+		return errors.New("missing or invalid proxy attribution tag")
 	}
-	return true, nil
+	return nil
 }
 
 func loopbackRemote(remote string) bool {
@@ -787,24 +914,6 @@ func (t *Traffic) isProxyCredential(user, pass string) bool {
 	return subtle.ConstantTimeCompare([]byte(user+":"+pass), []byte(want.Username()+":"+wantPass)) == 1
 }
 
-// SetUpstreamProxy points every captured request at a global egress proxy
-// (http/https/socks5, optional user:pass in the URL). An empty raw string clears
-// it, restoring direct dialing. The change is atomic and takes effect on the next
-// connection — no restart, no proxy rebuild. go-mitmproxy dials all three schemes
-// itself, so socks5 works uniformly here regardless of the target tool.
-func (t *Traffic) SetUpstreamProxy(raw string) error {
-	if strings.TrimSpace(raw) == "" {
-		t.upstream.Store(nil)
-		return nil
-	}
-	u, err := validateProxyURL(raw)
-	if err != nil {
-		return err
-	}
-	t.upstream.Store(u)
-	return nil
-}
-
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
 // is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
 // its request saw for its response as well.
@@ -813,31 +922,10 @@ func (t *Traffic) SetRewriteRules(s *rewrite.Set) { t.rewriteRules.Store(s) }
 // RewriteRules returns the snapshot last published, nil when there is none.
 func (t *Traffic) RewriteRules() *rewrite.Set { return t.rewriteRules.Load() }
 
-// validateProxyURL parses and checks a proxy URL (http/https/socks5, optional
-// user:pass), returning the parsed URL.
-func validateProxyURL(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, fmt.Errorf("parse proxy address %q: %w", raw, err)
-	}
-	switch u.Scheme {
-	case "http", "https", "socks5":
-	case "":
-		return nil, fmt.Errorf("proxy %q is missing a scheme (use http://, https://, or socks5://)", raw)
-	default:
-		return nil, fmt.Errorf("unsupported proxy scheme %q (use http, https, or socks5)", u.Scheme)
-	}
-	if u.Host == "" {
-		return nil, fmt.Errorf("proxy %q is missing a host", raw)
-	}
-	return u, nil
-}
-
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
-// the MITM proxy (go-mitmproxy writes it here on first start).
+// the MITM proxy (Open writes it here on first start).
 func (t *Traffic) CACertPath() string {
-	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
+	return filepath.Join(t.dir, "_ca", caCertName)
 }
 
 // Start runs the proxy (blocking); run in a goroutine.
@@ -862,13 +950,6 @@ func (t *Traffic) Close() error {
 	t.socksMu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
-	}
-	t.transparentMu.Lock()
-	tsrv := t.transparent
-	t.transparent = nil
-	t.transparentMu.Unlock()
-	if tsrv != nil {
-		_ = tsrv.Close()
 	}
 	if t.ln != nil {
 		_ = t.ln.Close()
@@ -964,6 +1045,7 @@ func (t *Traffic) record(f *mproxy.Flow) {
 	rq := flowRequestView(f.Request)
 	rq.start = f.StartTime
 	rq.attr = t.attributionOf(f)
+	rq.egress = egressOf(f)
 	t.recordViews(rq, flowResponseView(f.Response), nil)
 }
 
@@ -981,8 +1063,9 @@ type requestView struct {
 	// kept: only its method, URL and Host are known.
 	unavailable bool
 	// start is when the proxy received the request, zero when unknown.
-	start time.Time
-	attr  Attribution
+	start  time.Time
+	attr   Attribution
+	egress egressVerdict
 }
 
 // responseView is the response an exchange records: what the target answered.
@@ -1026,7 +1109,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 		reqSize = -1
 	}
 	t.emitHTTP(exchangeEvent{id: id, method: rq.method, url: rq.url, header: rq.header, reqSize: reqSize,
-		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr})
+		status: rs.status, respSize: len(rs.body), start: rq.start, attr: rq.attr, egress: rq.egress})
 }
 
 // writeViews returns the id of the exchange written, "" when it failed.
@@ -1041,7 +1124,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	var host, tmpl, url, uri string
 	if rq.url != nil {
 		host = rq.url.Hostname()
-		tmpl = templatePath(rq.url.EscapedPath())
+		tmpl = TemplatePath(rq.url.EscapedPath())
 		url = rq.url.String()
 		uri = rq.url.RequestURI()
 	}
@@ -1152,8 +1235,8 @@ VALUES(?,?,?,?,?,?,?)`,
 		return "", nil
 	}
 	slog.Debug("exchange recorded", "host", host, "method", method, "url", redactedURL(rq.url))
-	if fn := t.onExchange.Load(); fn != nil && host != "" {
-		(*fn)(host)
+	if host != "" {
+		t.touchHost(host, rq.attr)
 	}
 	return id, job
 }
@@ -1164,7 +1247,7 @@ func redactedURL(u *url.URL) string {
 	if u == nil {
 		return ""
 	}
-	s := u.Scheme + "://" + u.Host + templatePath(u.EscapedPath())
+	s := u.Scheme + "://" + u.Host + redactedPath(u.EscapedPath())
 	if u.RawQuery == "" {
 		return s
 	}
@@ -1769,6 +1852,11 @@ func (t *Traffic) Exists(id string) (bool, error) {
 	return found, err
 }
 
+// Meta returns the metadata row of one exchange, without its bodies.
+func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
+	return scanMeta(t.db.QueryRow(`SELECT `+metaColumns+` FROM exchanges WHERE id=?`, id))
+}
+
 // Get returns the full request/response text of one exchange. Bodies come from
 // the database; rows recorded before bodies moved into SQLite carry a non-empty
 // path and are read from the legacy on-disk tree instead, so history stays
@@ -1854,17 +1942,18 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	n, _, err := t.DeleteHostExcept(host, nil)
+	n, _, _, err := t.DeleteHostExcept(host, nil)
 	return n, err
 }
 
 // DeleteHostExcept is DeleteHost that leaves the exchanges in keep in place,
 // along with the on-disk tree of any host where a kept exchange is itself a
-// legacy one. kept counts the matching exchanges it left.
+// legacy one. kept counts the matching exchanges it left, and streams the
+// raw TCP streams it deleted.
 //
 // keep is read before the delete, and binding a finding doesn't take wmu, so a
 // bind that lands in between can still point at an exchange this removes.
-func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept int64, err error) {
+func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept, streams int64, err error) {
 	where, args := `host LIKE ?`, []any{"%" + host + "%"}
 	treeWhere, treeArgs := where, args
 	if len(keep) > 0 {
@@ -1872,7 +1961,7 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 		// doesn't run into SQLite's variable limit.
 		raw, err := json.Marshal(keep)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		ids := string(raw)
 		where += ` AND id NOT IN (SELECT value FROM json_each(?))`
@@ -1885,11 +1974,11 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 	if len(keep) > 0 {
 		var matched int64
 		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE host LIKE ?`, args[0]).Scan(&matched); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		var unkept int64
 		if err := t.db.QueryRow(`SELECT count(*) FROM exchanges WHERE `+where, args...).Scan(&unkept); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		kept = matched - unkept
 	}
@@ -1897,35 +1986,39 @@ func (t *Traffic) DeleteHostExcept(host string, keep []string) (deleted, kept in
 	// only record of which host directories the filter actually hit.
 	legacy, err := t.hostTrees(treeWhere, treeArgs...)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	tx, err := t.db.Begin()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 	n, err := t.deleteWhere(tx, where, args...)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
+	}
+	streams, err = deleteRawTCPWhere(tx, `host LIKE ?`, args[0])
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	// Staged before the commit so a filesystem failure can still abort the whole
 	// deletion, and before gcBlobs so reference collection sees the correct live
 	// set — a staged tree is invisible to it.
 	stageDir, moves, err := t.stageTrees(legacy)
 	if err != nil {
-		return 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
+		return 0, 0, 0, errors.Join(err, restoreTrees(stageDir, moves))
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
+		return 0, 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), restoreTrees(stageDir, moves))
 	}
 	t.reapStage(stageDir)
-	if n > 0 {
+	if n > 0 || streams > 0 {
 		t.reclaim()
 		if err := t.gcBlobs(); err != nil {
-			return n, kept, err
+			return n, kept, streams, err
 		}
 	}
-	return n, kept, nil
+	return n, kept, streams, nil
 }
 
 // DeleteAll removes every recorded exchange — the page's clear-everything
@@ -1956,6 +2049,9 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 	if deleted, err = t.deleteWhere(tx, `1=1`); err != nil {
+		return 0, 0, err
+	}
+	if _, err := deleteRawTCPWhere(tx, `1=1`); err != nil {
 		return 0, 0, err
 	}
 	// deleteWhere misses pending text whose exchange was replaced under a reused id.
@@ -2346,6 +2442,9 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 		if err != nil {
 			return fail(err)
 		}
+		if _, err := deleteRawTCPWhere(tx, `host=?`, h); err != nil {
+			return fail(err)
+		}
 		stage.deleted += n
 	}
 
@@ -2481,6 +2580,9 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 	defer tx.Rollback() //nolint:errcheck
 	for _, host := range hosts {
 		if _, err := t.deleteWhere(tx, `host=?`, host); err != nil {
+			return err
+		}
+		if _, err := deleteRawTCPWhere(tx, `host=?`, host); err != nil {
 			return err
 		}
 	}
@@ -3050,16 +3152,38 @@ type NewEndpoint struct {
 }
 
 type TrafficPatterns struct {
-	TopPaths     []PathCount   `json:"top_paths"`
-	ErrorHosts   []ErrorHost   `json:"error_hosts"`
-	NewEndpoints []NewEndpoint `json:"new_endpoints"`
+	TopPaths       []PathCount     `json:"top_paths"`
+	ErrorHosts     []ErrorHost     `json:"error_hosts"`
+	NewEndpoints   []NewEndpoint   `json:"new_endpoints"`
+	ConstantRoutes []ConstantRoute `json:"constant_routes"`
 }
 
+// Patterns finds constant routes on a second connection while the other
+// queries run, since that search scans every exchange.
 func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
-	p := &TrafficPatterns{}
 	if t == nil || t.db == nil {
-		return p, nil
+		return &TrafficPatterns{}, nil
 	}
+	var constant []ConstantRoute
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		constant, err = t.constantRoutes(host)
+		done <- err
+	}()
+	p, err := t.patterns(host)
+	if cerr := <-done; err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.ConstantRoutes = constant
+	return p, nil
+}
+
+func (t *Traffic) patterns(host string) (*TrafficPatterns, error) {
+	p := &TrafficPatterns{}
 	where := ""
 	var args []any
 	if h := strings.TrimSpace(host); h != "" {
@@ -3145,7 +3269,7 @@ func (t *Traffic) Patterns(host string) (*TrafficPatterns, error) {
 	if recentThreshold < earliest {
 		recentThreshold = earliest
 	}
-	newArgs := append(append([]any{}, args...), recentThreshold, recentThreshold)
+	newArgs := append(append(append([]any{}, args...), args...), recentThreshold, recentThreshold)
 	newWhere := where
 	if newWhere == "" {
 		newWhere = " WHERE"

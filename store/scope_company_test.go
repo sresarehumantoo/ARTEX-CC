@@ -32,6 +32,13 @@ func assertInScope(t *testing.T, s *Store, taskID int64, target string, want boo
 	if got != want {
 		t.Errorf("IsInScope(%q) = %v (%s), want %v", target, got, reason, want)
 	}
+	sc, err := s.LoadScope(context.Background(), taskID)
+	if err != nil {
+		t.Fatalf("LoadScope: %v", err)
+	}
+	if c := sc.Check(extractScopeTarget(target)); c.InScope != want || c.Reason != reason {
+		t.Errorf("LoadScope Check(%q) = %v (%s), IsInScope said %v (%s)", target, c.InScope, c.Reason, got, reason)
+	}
 	return reason
 }
 

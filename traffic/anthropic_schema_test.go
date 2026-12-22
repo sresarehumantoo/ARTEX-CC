@@ -55,7 +55,16 @@ func TestModelRequestEventsMatchSchema(t *testing.T) {
 	if res, err := client.Do(anthropicRequest(t, "http://"+dead, false)); err == nil {
 		res.Body.Close()
 	}
-	lines := schematest.ReadLines(t, path, 2)
+	schematest.ReadLines(t, path, 2)
+
+	tr.SetTagKey(testTagKey)
+	res, err = taggedClient(t, tr, "chat/fixture").Do(anthropicRequest(t, api.URL, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	lines := schematest.ReadLines(t, path, 3)
 	replace := append(portReplacements(apiURL.Host, "8443"), portReplacements(dead, "9")...)
 	schematest.Check(t, audit.EventModelRequest, lines, replace...)
 }

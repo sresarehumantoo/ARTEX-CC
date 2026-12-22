@@ -16,9 +16,9 @@ import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { useFindingDetail, useFindings } from '../hooks/useFindings'
 import { toast } from 'sonner'
 import { exportCSV, exportJSON } from '../lib/export'
-import { generateReport } from '../lib/report'
+import { compareSeverity, generateReport } from '../lib/report'
 import type { Finding, Severity } from '../lib/types'
-import { timeAgo } from '../lib/format'
+import { formatLocation, timeAgo } from '../lib/format'
 import { cn } from '../lib/utils'
 
 const SEVERITY_ORDER: Record<Severity, number> = {
@@ -167,12 +167,13 @@ export default function Findings() {
     if (search) {
       const q = search.toLowerCase()
       list = list.filter(
-        f => f.vulnclass.toLowerCase().includes(q) || f.summary.toLowerCase().includes(q),
+        f => f.vulnclass.toLowerCase().includes(q) || f.summary.toLowerCase().includes(q) ||
+          formatLocation(f.location).toLowerCase().includes(q),
       )
     }
     const dir = sortDir === 'asc' ? 1 : -1
     return [...list].sort((a, b) => {
-      if (sortField === 'severity') return dir * (SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+      if (sortField === 'severity') return compareSeverity(a.severity, b.severity, dir)
       return dir * (a.id - b.id)
     })
   }, [findings, severityFilter, statusFilter, search, sortField, sortDir])
@@ -248,7 +249,7 @@ export default function Findings() {
           <button
             type="button"
             onClick={() => refetch()}
-            className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+            className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
           >
             Try again
           </button>
@@ -326,13 +327,14 @@ export default function Findings() {
           <option value="">All statuses</option>
           <option value="confirmed">Confirmed</option>
           <option value="pending">Pending</option>
+          <option value="lead">Lead</option>
           <option value="dismissed">Dismissed</option>
         </Select>
 
         <div className="relative w-full md:w-64 md:ml-auto">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search vulnclass or summary..."
+            placeholder="Search vulnclass, summary or endpoint..."
             value={search}
             onChange={e => setSearch(e.target.value)}
             className="pl-8"
@@ -499,12 +501,17 @@ export default function Findings() {
                         <TableCell>
                           <Badge variant={SEVERITY_VARIANT[f.severity]}>{f.severity}</Badge>
                         </TableCell>
-                        <TableCell className="max-w-[150px] truncate text-xs font-medium text-foreground">{f.vulnclass}</TableCell>
-                        <TableCell className="max-w-md truncate text-xs text-muted-foreground">{f.summary}</TableCell>
+                        <TableCell className="max-w-[150px] truncate font-medium text-foreground" title={f.vulnclass}>{f.vulnclass}</TableCell>
+                        <TableCell className="max-w-md truncate text-muted-foreground" title={f.summary}>
+                          {f.summary}
+                          {f.location && (
+                            <div className="truncate font-mono text-xs text-muted-foreground" title={formatLocation(f.location)}>{formatLocation(f.location)}</div>
+                          )}
+                        </TableCell>
                         <TableCell>
                           <StatusText finding={f} />
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">{f.id}</TableCell>
+                        <TableCell className="text-right font-mono tabular-nums text-muted-foreground">{f.id}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -653,23 +660,30 @@ function DetailPanel({
           )}
         </div>
 
+        {detail.location && (
+          <div>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Endpoint</h3>
+            <p className="break-all font-mono text-sm text-foreground">{formatLocation(detail.location)}</p>
+          </div>
+        )}
+
         <div>
-          <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Summary</h3>
+          <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Summary</h3>
           <p className="text-sm leading-relaxed text-foreground">{detail.summary}</p>
         </div>
 
         <div className="flex gap-4">
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Status</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Status</h3>
             <StatusText finding={detail} />
           </div>
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">State</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">State</h3>
             <span className="text-sm text-foreground">{detail.state}</span>
           </div>
           {detail.node_id && (
             <div>
-              <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Node</h3>
+              <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Node</h3>
               <div className="flex items-center gap-1.5">
                 <span className="font-mono text-sm text-foreground">{detail.node_id}</span>
               </div>
@@ -686,14 +700,14 @@ function DetailPanel({
 
         {detail.dismissed && (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Dismiss reason</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Dismiss reason</h3>
             <p className="text-sm text-muted-foreground">{detail.dismiss_reason || 'No reason given'}</p>
           </div>
         )}
 
         {detail.superseded_by_reopen ? (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Superseded</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Superseded</h3>
             <p className="text-sm text-muted-foreground">
               Intent{' '}
               <Link to={`/graph?focus=${detail.superseded_by_reopen}`} className="font-mono hover:text-emerald-500">
@@ -706,14 +720,14 @@ function DetailPanel({
 
         {detail.merged_into > 0 && (
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Merged into</h3>
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">Merged into</h3>
             <span className="font-mono text-sm text-foreground">#{detail.merged_into}</span>
           </div>
         )}
 
         {detail.traffic_bindings && detail.traffic_bindings.length > 0 && (
           <div>
-            <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
               Traffic evidence ({detail.traffic_bindings.length})
             </h3>
             <div className="flex flex-col gap-2">
@@ -734,6 +748,51 @@ function DetailPanel({
                     {tb.note && <p className="mt-0.5 truncate text-xs text-muted-foreground">{tb.note}</p>}
                   </div>
                 </Link>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {detail.evidence_bindings && detail.evidence_bindings.length > 0 && (
+          <div>
+            <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              Captured evidence ({detail.evidence_bindings.length})
+            </h3>
+            <div className="flex flex-col gap-2">
+              {detail.evidence_bindings.map(eb => (
+                <div
+                  key={eb.id}
+                  className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-sm"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="font-mono text-foreground">{eb.evidence_id}</span>
+                    {eb.role && (
+                      <Badge variant="default" className="ml-2">
+                        {eb.role}
+                      </Badge>
+                    )}
+                    <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 truncate font-mono">
+                        {eb.capture_command
+                          ? `$ ${eb.capture_command}`
+                          : 'Output of a command captured in this engagement'}
+                      </span>
+                      {eb.capture_exit_code !== undefined && (
+                        <span
+                          className={
+                            eb.capture_exit_code === 0
+                              ? 'shrink-0 font-mono'
+                              : 'shrink-0 font-mono text-destructive'
+                          }
+                        >
+                          {eb.capture_exit_code < 0
+                            ? 'killed'
+                            : `exit ${eb.capture_exit_code}`}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
               ))}
             </div>
           </div>

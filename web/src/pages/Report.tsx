@@ -5,18 +5,21 @@ import { Button } from '../components/ui/button'
 import { Badge, severityVariant } from '../components/ui/badge'
 
 import { getEngagement, getFindings, getAssets, getActivity, getHints } from '../lib/api'
-import { generateFullReport, goalLabel, hintLabel, hintStatus, markdownToHtml, wrapHtmlDocument } from '../lib/report'
+import {
+  generateFullReport,
+  goalLabel,
+  hintLabel,
+  hintStatus,
+  markdownToHtml,
+  sortBySeverity,
+  wrapHtmlDocument,
+} from '../lib/report'
 import { downloadFile } from '../lib/export'
+import { formatLocation } from '../lib/format'
 import { toast } from 'sonner'
 import type { Activity, Asset, EngagementData, Finding } from '../lib/types'
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'] as const
-
-function sortBySeverity(findings: Finding[]): Finding[] {
-  return [...findings].sort(
-    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity),
-  )
-}
 
 function SeverityTable({ findings }: { findings: Finding[] }) {
   const active = findings.filter(f => !f.dismissed && !f.merged_into)
@@ -172,7 +175,10 @@ function FindingsTable({ findings }: { findings: Finding[] }) {
                 <Badge variant={severityVariant(f.severity)}>{f.severity}</Badge>
               </td>
               <td className="py-1.5 px-3 font-medium text-foreground">{f.vulnclass}</td>
-              <td className="py-1.5 px-3 text-muted-foreground max-w-md">{f.summary}</td>
+              <td className="py-1.5 px-3 text-muted-foreground max-w-md">
+                {f.summary}
+                {f.location && <div className="font-mono text-xs">{formatLocation(f.location)}</div>}
+              </td>
               <td className="py-1.5 px-3 text-muted-foreground">{f.status}</td>
             </tr>
           ))}
@@ -273,7 +279,7 @@ function ActivitySummary({ activity }: { activity: Activity[] }) {
               <td className="py-1.5 px-3">
                 <Badge variant={a.is_error ? 'critical' : 'default'}>{a.kind}</Badge>
               </td>
-              <td className="py-1.5 px-3 text-muted-foreground max-w-lg truncate">{a.summary}</td>
+              <td className="py-1.5 px-3 text-muted-foreground max-w-lg truncate" title={a.summary}>{a.summary}</td>
             </tr>
           ))}
         </tbody>
@@ -384,7 +390,7 @@ export default function Report() {
   if (isError) {
     return (
       <div className="p-6">
-        <p className="text-sm text-rose-400">
+        <p className="text-sm text-rose-700 dark:text-rose-400">
           Failed to load report data. Check that all API endpoints are reachable.
         </p>
       </div>

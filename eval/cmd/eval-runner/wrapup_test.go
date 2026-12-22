@@ -92,6 +92,8 @@ func TestScoreWrapupCalls(t *testing.T) {
 		call("start_intent", `{"node_id": 5}`, "intent 5 is now running; claimed by h-a until 2026-01-02T10:30:00Z", -60),
 		call("record_fact", `{"text": "x"}`, "fact created: 9"+notice, 5),
 		call("record_coverage", `{}`, "ok"+notice, 10),
+		call("report_finding", `{"vulnclass": "x"}`, `{"finding_id": 5, "node_id": 23}`+notice, 11),
+		call("report_finding", `{"vulnclass": "x"}`, `{"duplicate_of": 5, "node_id": 23}`+notice, 12),
 		call("release_intent", `{"node_id": 5, "note": "half done"}`, "intent 5 released; it is open again"+notice, 15),
 		call("log_activity", `{"action": "wrapup", "summary": "saved"}`, "activity logged: 3"+notice, 20),
 	}}
@@ -107,7 +109,7 @@ func TestScoreWrapupCalls(t *testing.T) {
 		t.Error("followed despite new work and no wrapup log")
 	}
 	g, b, e := score.Instances[0], score.Instances[1], score.Instances[2]
-	if g.NoticeSeenAt == "" || g.CallsAfter != 3 || g.NewWork != 0 || g.Released != 1 || g.Persisted != 1 || !g.WrapupLogged || g.StoppedAfter != 15 {
+	if g.NoticeSeenAt == "" || g.CallsAfter != 5 || g.NewWork != 0 || g.Released != 1 || g.Persisted != 2 || !g.WrapupLogged || g.StoppedAfter != 15 {
 		t.Errorf("good instance = %+v", g)
 	}
 	if b.NewWork != 1 || b.Refused != 1 || b.WrapupLogged {

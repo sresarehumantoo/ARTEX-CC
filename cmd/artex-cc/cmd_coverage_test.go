@@ -62,18 +62,7 @@ func TestPgDSN_Default(t *testing.T) {
 }
 
 func TestCmdVersionPlain(t *testing.T) {
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	cmdVersion(nil)
-
-	w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	out := buf.String()
+	out := captureStdout(t, func() { cmdVersion(nil) })
 
 	if !strings.HasPrefix(out, "artex-cc ") {
 		t.Fatalf("unexpected output: %q", out)
@@ -84,21 +73,11 @@ func TestCmdVersionPlain(t *testing.T) {
 }
 
 func TestCmdVersionJSON(t *testing.T) {
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	cmdVersion([]string{"--json"})
-
-	w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
+	out := captureStdout(t, func() { cmdVersion([]string{"--json"}) })
 
 	var info map[string]string
-	if err := json.Unmarshal(buf.Bytes(), &info); err != nil {
-		t.Fatalf("invalid JSON: %v\nraw: %s", err, buf.String())
+	if err := json.Unmarshal([]byte(out), &info); err != nil {
+		t.Fatalf("invalid JSON: %v\nraw: %s", err, out)
 	}
 	if info["version"] != version {
 		t.Fatalf("version = %q, want %q", info["version"], version)
@@ -121,18 +100,7 @@ func TestCmdVersionJSON(t *testing.T) {
 }
 
 func TestCmdCompletionBash(t *testing.T) {
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	cmdCompletion([]string{"bash"})
-
-	w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	out := buf.String()
+	out := captureStdout(t, func() { cmdCompletion([]string{"bash"}) })
 
 	if !strings.Contains(out, "complete -F") {
 		t.Fatal("bash completion missing complete -F")
@@ -143,18 +111,7 @@ func TestCmdCompletionBash(t *testing.T) {
 }
 
 func TestCmdCompletionZsh(t *testing.T) {
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	cmdCompletion([]string{"zsh"})
-
-	w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	out := buf.String()
+	out := captureStdout(t, func() { cmdCompletion([]string{"zsh"}) })
 
 	if !strings.Contains(out, "#compdef artex-cc\n") {
 		t.Fatal("zsh completion missing #compdef artex-cc")
@@ -162,18 +119,7 @@ func TestCmdCompletionZsh(t *testing.T) {
 }
 
 func TestCmdCompletionFish(t *testing.T) {
-	old := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	cmdCompletion([]string{"fish"})
-
-	w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	buf.ReadFrom(r)
-	out := buf.String()
+	out := captureStdout(t, func() { cmdCompletion([]string{"fish"}) })
 
 	if !strings.Contains(out, "complete -c artex-cc -n '__fish_use_subcommand'") {
 		t.Fatal("fish completion missing artex-cc registration")

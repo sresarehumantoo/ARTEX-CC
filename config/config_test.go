@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestSaveAndLoadEngagement(t *testing.T) {
@@ -82,6 +84,53 @@ func TestRoundtrip(t *testing.T) {
 	}
 	if loaded != original {
 		t.Errorf("roundtrip mismatch:\n  got:  %+v\n  want: %+v", loaded, original)
+	}
+}
+
+func TestEndTimeRoundtrip(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	et := time.Date(2027, 3, 15, 23, 59, 59, 0, time.UTC)
+	cfg := EngagementConfig{
+		TaskID:        1,
+		ExplorationID: 2,
+		EndTime:       &et,
+	}
+	if err := SaveEngagement(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadEngagement(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EndTime == nil {
+		t.Fatal("EndTime is nil after roundtrip")
+	}
+	if !got.EndTime.Equal(et) {
+		t.Errorf("EndTime = %v, want %v", got.EndTime, et)
+	}
+}
+
+func TestEndTimeOmittedWhenNil(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfg := EngagementConfig{TaskID: 1, ExplorationID: 2}
+	if err := SaveEngagement(dir, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, engagementFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "end_time") {
+		t.Error("end_time should not appear in JSON when nil")
+	}
+	got, err := LoadEngagement(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.EndTime != nil {
+		t.Error("EndTime should be nil when not set")
 	}
 }
 

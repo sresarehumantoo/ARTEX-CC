@@ -1,0 +1,34 @@
+name: Main credit
+
+# Runs after a merge, never on a pull request: contributors may use AI agents
+# and don't need to change their commits. It tells the maintainer when a squash
+# message kept an agent's co-author line, which lists the agent as a contributor.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Look for AI agents credited on main
+        env:
+          AGENT_EMAIL: '@(anthropic|openai|cursor)\.com>|@aider\.chat>|@all-hands\.dev>|\+copilot@|\[bot\]@'
+          OTHER_BOTS: '(dependabot|github-actions)\[bot\]@'
+        run: |
+          found=$(jq -r '
+            .commits[]
+            | .id[0:8] as $id
+            | "\(.author.name) <\(.author.email)>",
+              (.message | split("\n")[] | select(test("^\\s*co-authored-by:"; "i")))
+            | select(test(env.AGENT_EMAIL; "i") and (test(env.OTHER_BOTS; "i") | not))
+            | "\($id) \(.)"
+          ' "$GITHUB_EVENT_PATH")
+          if [ -n "$found" ]; then
+            echo "$found"
+            echo "::error::main credits an AI agent. Fix it before merging anything else."
+            exit 1
+          fi

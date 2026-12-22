@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/report"
 )
 
 func RegisterExportTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -21,7 +23,7 @@ func makeExportEngagement(store Store, defaultTaskID int64) Tool {
 		Name:     "export_engagement",
 		Category: CategoryReporting,
 		Description: "Export the current engagement (or a specific one). " +
-			"Includes assets, exploration graph, findings, credentials, coverage, and scope. " +
+			"Includes assets, exploration graph, findings, credentials, coverage, and scope; json includes finished command capture metadata. " +
 			"Format: json (default) returns the full export object; csv returns per-entity CSV tables (assets, findings, nodes).",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
@@ -72,6 +74,7 @@ func makeImportEngagement(store Store) Tool {
 		Category: CategoryReporting,
 		Description: "Import a previously exported engagement from JSON. " +
 			"Creates a new engagement with all the imported data (assets, graph, findings, credentials, coverage, scope). " +
+			"command_captures metadata is not imported into the capture store and does not verify facts. " +
 			"Returns the new task_id and exploration_id.",
 		Schema: obj(map[string]any{
 			"data": str("the exported engagement JSON string"),
@@ -149,7 +152,7 @@ func exportAssetsCSV(assets []map[string]any) (string, error) {
 			csvMapStr(a, "status_code"),
 			csvMapStr(a, "page_title"),
 		}
-		if err := w.Write(row); err != nil {
+		if err := writeCSVRow(w, row); err != nil {
 			return "", err
 		}
 	}
@@ -160,7 +163,7 @@ func exportAssetsCSV(assets []map[string]any) (string, error) {
 func exportFindingsCSV(findings []map[string]any) (string, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	header := []string{"id", "name", "severity", "status", "summary", "asset_ids"}
+	header := []string{"id", "name", "severity", "status", "summary", "asset_ids", "endpoint"}
 	if err := w.Write(header); err != nil {
 		return "", err
 	}
@@ -189,8 +192,12 @@ func exportFindingsCSV(findings []map[string]any) (string, error) {
 			csvMapStr(f, "status"),
 			csvMapStr(f, "summary"),
 			assetIDs,
+			FindingLocation{
+				Method: csvMapStr(f, "method"), Path: csvMapStr(f, "path"),
+				Parameter: csvMapStr(f, "parameter"), Operation: csvMapStr(f, "operation"),
+			}.String(),
 		}
-		if err := w.Write(row); err != nil {
+		if err := writeCSVRow(w, row); err != nil {
 			return "", err
 		}
 	}
@@ -221,12 +228,19 @@ func exportNodesCSV(nodes []map[string]any) (string, error) {
 			text,
 			csvMapStr(n, "created_at"),
 		}
-		if err := w.Write(row); err != nil {
+		if err := writeCSVRow(w, row); err != nil {
 			return "", err
 		}
 	}
 	w.Flush()
 	return buf.String(), w.Error()
+}
+
+func writeCSVRow(w *csv.Writer, row []string) error {
+	for i, c := range row {
+		row[i] = report.CSVCell(c)
+	}
+	return w.Write(row)
 }
 
 func csvMapStr(m map[string]any, key string) string {

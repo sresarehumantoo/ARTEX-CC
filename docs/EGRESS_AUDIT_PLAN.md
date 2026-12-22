@@ -192,7 +192,7 @@ Settled: redaction is a rule file with default mask sets that users can extend, 
 - Built-in sets: `builtin.artex` (ARTEX's own bearer token, identity tokens, proxy credentials, keys and session values), `builtin.auth` (auth headers and cookie values), `builtin.url` (userinfo and sensitive query keys, including the semconv default list), `builtin.body_keys`, `builtin.secrets` (common token formats), `builtin.credentials` (the engagement's stored credentials), `builtin.anthropic_prompts`, and `builtin.pii` (off by default, since in a pentest PII is often the finding).
 - Settled: `builtin.artex` runs at every stage of every stream and cannot be disabled.
 - Settled: the default profile is `evidence`. Local target evidence stays intact apart from `builtin.artex`, so findings and replay still work, and everything leaving the box gets the full export set. `strict` also masks at capture and exports no bodies. `off` leaves only `builtin.artex`.
-- Settled: stored credentials are masked in tool output by default, with an opt-out. This applies to captured traffic and command output that tools return, not to the credential tools themselves.
+- Settled: stored credentials are masked in tool output when the operator opts in (`ARTEX_MCP_MASK_CREDENTIALS`), since agents use stored accounts for authenticated testing. This applies to captured traffic and command output that tools return, not to the credential tools themselves.
 - Settled: prompts are exported as hashes by default; scrubbed previews are opt-in. The `anthropic` stream exports no bodies unless configured.
 - Hashes are keyed (HMAC-SHA256 with a per-install key), so equal values correlate within an install and weak secrets cannot be brute-forced offline without the key.
 - Export redaction fails closed per field: a body too large or unparseable for a required rule is replaced with a marker, and the record notes it.
@@ -282,7 +282,7 @@ Recorded 2026-11-28 by the maintainer.
 - Out-of-scope traffic is allowed with an alert by default; blocking is opt-in.
 - Anthropic API traffic goes through the proxy as its own stream, with the credential masked at capture.
 - A third `agent` stream holds MCP tool calls and hook events.
-- Redaction uses a rule file with default mask sets users can customize; no assumptions about target data shapes. The default profile is `evidence`. Stored credentials are masked in tool output by default, with an opt-out.
+- Redaction uses a rule file with default mask sets users can customize; no assumptions about target data shapes. The default profile is `evidence`. Stored credentials are masked in tool output when the operator opts in.
 - Prompts are exported as hashes by default; scrubbed previews are opt-in.
 - `builtin.artex` cannot be disabled.
 - Audit retention defaults to 7 days, configurable per stream.

@@ -50,6 +50,36 @@ func TestExportEngagementJSONHappy(t *testing.T) {
 	if !strings.Contains(r.Content, `"version":1`) {
 		t.Errorf("expected version 1, got: %s", r.Content)
 	}
+	if strings.Contains(r.Content, `"command_captures"`) {
+		t.Errorf("expected empty command_captures to be omitted, got: %s", r.Content)
+	}
+}
+
+func TestExportEngagementJSONCommandCaptures(t *testing.T) {
+	t.Parallel()
+	ms := &exportMockStore{exportData: &EngagementExport{
+		Version: 1,
+		Goal:    "captures",
+		CommandCaptures: []map[string]any{{
+			"id": int64(7), "evidence_id": "ev0123456789abcdef", "command": "id",
+			"sha256": "abc123", "output_offset": int64(16),
+			"finished_at": "2026-12-20T12:34:56Z",
+		}},
+	}}
+	reg := NewRegistry()
+	RegisterExportTools(reg, ms, 1, 1)
+
+	tool, _ := reg.Lookup("export_engagement")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.IsError {
+		t.Fatalf("expected success, got error: %s", r.Content)
+	}
+	if !strings.Contains(r.Content, `"command_captures":[{"command":"id","evidence_id":"ev0123456789abcdef","finished_at":"2026-12-20T12:34:56Z","id":7,"output_offset":16,"sha256":"abc123"}]`) {
+		t.Errorf("unexpected command_captures JSON: %s", r.Content)
+	}
 }
 
 func TestExportEngagementCSVHappy(t *testing.T) {
@@ -308,6 +338,57 @@ func TestExportCSVWithAssetIDs(t *testing.T) {
 	}
 	if r.IsError {
 		t.Fatalf("expected success, got error: %s", r.Content)
+	}
+}
+
+func TestExportFindingsCSVEndpoint(t *testing.T) {
+	t.Parallel()
+	out, err := exportFindingsCSV([]map[string]any{
+		{"id": float64(1), "name": "idor", "severity": "high", "status": "pending", "summary": "s",
+			"method": "POST", "path": "/graphql", "operation": "user", "parameter": "id"},
+		{"id": float64(2), "name": "banner", "severity": "low", "status": "pending", "summary": "s"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "id,name,severity,status,summary,asset_ids,endpoint\n" +
+		"1,idor,high,pending,s,,\"POST /graphql (operation user, parameter id)\"\n" +
+		"2,banner,low,pending,s,,\n"
+	if out != want {
+		t.Errorf("findings csv =\n%s\nwant\n%s", out, want)
+	}
+}
+
+func TestExportCSVNeutralizesFormulas(t *testing.T) {
+	t.Parallel()
+	findings, err := exportFindingsCSV([]map[string]any{
+		{"id": float64(1), "name": "@SUM(1)", "severity": "high", "status": "+x", "summary": "=1+1",
+			"method": `=HYPERLINK("http://evil.test","x")&"`, "path": "/a"},
+		{"id": float64(2), "name": "-2", "severity": "low", "status": "pending", "summary": "\tx", "parameter": "q"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "id,name,severity,status,summary,asset_ids,endpoint\n" +
+		"1,'@SUM(1),high,'+x,'=1+1,,\"'=HYPERLINK(\"\"http://evil.test\"\",\"\"x\"\")&\"\" /a\"\n" +
+		"2,'-2,low,pending,'\tx,,parameter q\n"
+	if findings != want {
+		t.Errorf("findings csv =\n%s\nwant\n%s", findings, want)
+	}
+
+	assets, err := exportAssetsCSV([]map[string]any{{"id": float64(1), "type": "url", "url": "http://a.test/", "page_title": "=cmd|' /C calc'!A0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(assets, ",'=cmd|' /C calc'!A0\n") {
+		t.Errorf("asset page title not neutralized:\n%s", assets)
+	}
+	nodes, err := exportNodesCSV([]map[string]any{{"id": float64(1), "kind": "fact", "payload": map[string]any{"text": "+1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(nodes, ",'+1,") {
+		t.Errorf("node text not neutralized:\n%s", nodes)
 	}
 }
 

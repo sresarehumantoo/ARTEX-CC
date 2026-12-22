@@ -129,7 +129,7 @@ File: `~/.claude.json` (user-wide) or `.mcp.json` in the project root.
 }
 ```
 
-Claude Code reads the `artex://engagement` resource automatically, so the orient/plan/execute workflow guide is delivered with no extra steps.
+Claude Code reads the `artex://engagement` resource automatically, so the orient/plan/execute workflow guide is delivered with no extra steps. The guide also covers running nuclei through the recording proxy and keeping finding evidence verbatim and bound to recorded traffic; the `ingest_scanner_output`, `report_finding` and `bind_finding_traffic` descriptions repeat the essentials for clients that do not read resources.
 
 ## Cursor
 

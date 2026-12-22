@@ -241,7 +241,7 @@ func (e *ClaimConflictError) Error() string {
 		time.Until(e.ExpiresAt).Round(time.Second))
 }
 
-// trafficRenewInterval spaces renewal attempts per host. The store only
+// trafficRenewInterval spaces renewal attempts per host and tag. The store only
 // extends claims with less than half a lease left, so this only bounds how
 // often the proxy queries it.
 const trafficRenewInterval = time.Minute
@@ -256,36 +256,45 @@ const maxTrafficHosts = 1024
 // most one renewal query runs at a time, and traffic arriving while one runs
 // is dropped and retried on that host's next exchange.
 type HostClaimRenewer struct {
-	renew    func(ctx context.Context, host string, lease time.Duration) ([]int64, error)
+	renew    func(ctx context.Context, host, holder string, lease time.Duration) ([]int64, error)
 	now      func() time.Time
 	mu       sync.Mutex
-	last     map[string]time.Time
+	last     map[trafficSource]time.Time
 	inflight bool
 	wg       sync.WaitGroup
 }
 
-func NewHostClaimRenewer(renew func(ctx context.Context, host string, lease time.Duration) ([]int64, error)) *HostClaimRenewer {
-	return &HostClaimRenewer{renew: renew, now: time.Now, last: map[string]time.Time{}}
+type trafficSource struct{ host, holder string }
+
+func NewHostClaimRenewer(renew func(ctx context.Context, host, holder string, lease time.Duration) ([]int64, error)) *HostClaimRenewer {
+	return &HostClaimRenewer{renew: renew, now: time.Now, last: map[trafficSource]time.Time{}}
 }
 
-// Touch records traffic to host and, at most once per interval for that
-// host, renews in the background.
-func (r *HostClaimRenewer) Touch(host string) {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+// Touch records traffic to host, tagged with identity when its proxy tag was
+// valid, and, at most once per interval for that host and identity, renews
+// in the background: the claims of the identity's holder when there is one.
+// ARTEX's own artex/ tags, which capture_command_output, plugins and replays
+// of every agent carry, count as untagged, since an identity may be issued
+// under that name.
+func (r *HostClaimRenewer) Touch(host, identity string) {
+	src := trafficSource{host: strings.TrimSuffix(strings.ToLower(host), ".")}
+	if identity != "" && !strings.HasPrefix(identity, "artex/") {
+		src.holder = IdentityHolder(identity)
+	}
 	now := r.now()
 	r.mu.Lock()
-	if r.inflight || now.Sub(r.last[host]) < trafficRenewInterval {
+	if r.inflight || now.Sub(r.last[src]) < trafficRenewInterval {
 		r.mu.Unlock()
 		return
 	}
 	if len(r.last) >= maxTrafficHosts {
-		for h, at := range r.last {
+		for k, at := range r.last {
 			if now.Sub(at) >= trafficRenewInterval {
-				delete(r.last, h)
+				delete(r.last, k)
 			}
 		}
 	}
-	r.last[host] = now
+	r.last[src] = now
 	r.inflight = true
 	r.wg.Add(1)
 	r.mu.Unlock()
@@ -298,13 +307,13 @@ func (r *HostClaimRenewer) Touch(host string) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		ids, err := r.renew(ctx, host, IntentLease)
+		ids, err := r.renew(ctx, src.host, src.holder, IntentLease)
 		if err != nil {
-			slog.Warn("renew intent claims from traffic", "host", host, "err", err)
+			slog.Warn("renew intent claims from traffic", "host", src.host, "holder", src.holder, "err", err)
 			return
 		}
 		if len(ids) > 0 {
-			slog.Debug("intent claims renewed from traffic", "host", host, "intents", ids)
+			slog.Debug("intent claims renewed from traffic", "host", src.host, "holder", src.holder, "intents", ids)
 		}
 	}()
 }
@@ -314,7 +323,7 @@ func (r *HostClaimRenewer) Touch(host string) {
 // claim. The holder is resolved from owner as start_intent resolves it, so
 // only the holder's own calls renew, and a failed renewal never fails the
 // write.
-func renewHeldIntents(ctx context.Context, store Store, owner string, intentIDs []int64) {
+func renewHeldIntents(ctx context.Context, store Store, explorationID int64, owner string, intentIDs []int64) {
 	var ids []int64
 	for _, id := range intentIDs {
 		if id > 0 {
@@ -328,7 +337,7 @@ func renewHeldIntents(ctx context.Context, store Store, owner string, intentIDs 
 	if err != nil {
 		return
 	}
-	if err := store.RenewIntentClaims(ctx, ids, holder, IntentLease); err != nil {
+	if err := store.RenewIntentClaims(ctx, explorationID, ids, holder, IntentLease); err != nil {
 		slog.Warn("renew intent claims", "intents", ids, "err", err)
 	}
 }

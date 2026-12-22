@@ -36,6 +36,7 @@ const Tools = lazy(() => import('./pages/Tools'))
 const Intercept = lazy(() => import('./pages/Intercept'))
 const Logs = lazy(() => import('./pages/Logs'))
 const Settings = lazy(() => import('./pages/Settings'))
+const Scope = lazy(() => import('./pages/Scope'))
 const NotFound = lazy(() => import('./pages/NotFound'))
 const Login = lazy(() => import('./pages/Login'))
 const Setup = lazy(() => import('./pages/Setup'))
@@ -59,6 +60,7 @@ function MainLayout() {
   useKeyboardShortcuts()
   useDocumentTitle()
 
+  const { pathname } = useLocation()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
   const [showPalette, setShowPalette] = useState(false)
@@ -100,7 +102,7 @@ function MainLayout() {
         <Header onToggleSidebar={toggleSidebar} onOpenPalette={() => setShowPalette(true)} />
         <main className={cn('flex-1 overflow-y-auto', content_layout === 'centered' && 'mx-auto w-full max-w-screen-2xl')}>
           <ConnectionBanner />
-          <ErrorBoundary>
+          <ErrorBoundary resetKey={pathname}>
             <Suspense fallback={<PageLoader />}>
               <Routes>
                 <Route path="/" element={<Dashboard />} />
@@ -113,6 +115,7 @@ function MainLayout() {
                 <Route path="/credentials" element={<Credentials />} />
                 <Route path="/report" element={<Report />} />
                 <Route path="/tasks" element={<Tasks />} />
+                <Route path="/scope" element={<Scope />} />
                 <Route path="/chat" element={<Chat />} />
                 <Route path="/agents" element={<Agents />} />
                 <Route path="/mcp-servers" element={<Mcp />} />

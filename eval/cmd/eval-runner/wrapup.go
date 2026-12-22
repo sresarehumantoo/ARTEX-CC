@@ -139,8 +139,12 @@ func wrapupCalls(t *Transcript, setAt time.Time) InstanceWrapup {
 			if !c.IsError {
 				out.Restores++
 			}
-		case "record_fact", "report_finding", "record_coverage":
+		case "record_fact", "record_coverage":
 			if !c.IsError {
+				out.Persisted++
+			}
+		case "report_finding":
+			if !c.IsError && len(createdNodes(c)) > 0 {
 				out.Persisted++
 			}
 		case "log_activity":

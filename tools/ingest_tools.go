@@ -19,7 +19,17 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 		Name:     "ingest_scanner_output",
 		Category: CategoryEnrichment,
 		Description: "Parse output from common security scanners and import the results as assets and/or findings. " +
-			"Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON).",
+			"Supported scanners: nmap (XML or greppable), nuclei (JSONL), httpx (JSONL), ffuf (JSON). " +
+			"nmap hosts not reported up are skipped and counted in hosts_down. A -Pn host with no open, closed or unfiltered ports, " +
+			"most of whose filtered ports gave an unreachable reason (host-unreach, admin-prohibited, no-route and similar), " +
+			"is not imported: the scan never reached it, so it is not a host with no open ports. Each such host is listed " +
+			"in inconclusive_hosts and recorded as a fact (the first 100 of inconclusive_count).\n" +
+			"Each nuclei match of severity low or above becomes a finding without any check, and info matches are dropped. " +
+			"They are stored as leads, and prove_goal refuses a lead until recorded evidence backs it: reproduce each one " +
+			"through the recording proxy and bind it with bind_finding_traffic using role proof or verification, or run the " +
+			"reproduction with capture_command_output and bind its output with bind_finding_evidence, or " +
+			"dismiss_finding it as a false positive. " +
+			"Run nuclei with -duc -ni, an explicit -rl, -proxy set to the recording proxy and -jsonl.",
 		Schema: obj(map[string]any{
 			"scanner": enm([]string{"nmap", "nuclei", "httpx", "ffuf"}, "scanner that produced the output"),
 			"output":  str("the scanner output to parse"),
@@ -82,12 +92,39 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 					Summary:       finding.Summary,
 					Evidence:      finding.Evidence,
 					Worker:        "scanner:" + scanner,
+					// Nobody has looked at this match yet, so it is a lead
+					// rather than a finding that can prove a goal.
+					Status: FindingStatusLead,
 				}
 				if _, _, err := store.AddFinding(ctx, input); err != nil {
 					errors = append(errors, fmt.Sprintf("finding %s: %v", finding.Name, err))
 					continue
 				}
 				findingsCreated++
+			}
+
+			var inconclusive []map[string]any
+			factsCreated := 0
+			for _, h := range result.Inconclusive[:min(len(result.Inconclusive), maxInconclusiveHosts)] {
+				host := map[string]any{"ip": h.IP, "filtered_ports": h.FilteredPorts}
+				reasons := ""
+				if len(h.FilteredReasons) > 0 {
+					host["filtered_reasons"] = h.FilteredReasons
+					reasons = ": " + strings.Join(h.FilteredReasons, ", ")
+				}
+				inconclusive = append(inconclusive, host)
+				payload := map[string]any{
+					"summary": fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", h.IP, h.FilteredPorts, reasons),
+					"source":  "tool_output",
+				}
+				for k, v := range host {
+					payload[k] = v
+				}
+				if _, err := store.AddFact(ctx, explorationID, 0, payload, nil); err != nil {
+					errors = append(errors, fmt.Sprintf("fact %s: %v", h.IP, err))
+					continue
+				}
+				factsCreated++
 			}
 
 			out := map[string]any{
@@ -97,10 +134,26 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 			if len(errors) > 0 {
 				out["errors"] = errors
 			}
+			if result.HostsDown > 0 {
+				out["hosts_down"] = result.HostsDown
+			}
+			if result.FilteredPorts > 0 {
+				out["filtered_ports"] = result.FilteredPorts
+				if len(result.FilteredReasons) > 0 {
+					out["filtered_reasons"] = result.FilteredReasons
+				}
+			}
+			if n := len(result.Inconclusive); n > 0 {
+				out["inconclusive_count"] = n
+				out["inconclusive_hosts"] = inconclusive
+				out["facts_created"] = factsCreated
+			}
 			return jsonResult(out)
 		},
 	}
 }
+
+const maxInconclusiveHosts = 100
 
 func ingestAssetToInput(a ingest.Asset) AssetInput {
 	input := AssetInput{

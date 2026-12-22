@@ -199,6 +199,48 @@ func TestListCredentialsWithDecryption(t *testing.T) {
 	}
 }
 
+func TestCredentialPasswordsSkipsUnreadableRows(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	s.credentialKey = key
+	good, err := aesGCMEncrypt(key, "decrypted_pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := aesGCMEncrypt(make([]byte, 32), "other_key_pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectQuery("SELECT password FROM task_credentials").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"password"}).
+			AddRow("enc:" + good).AddRow("enc:" + bad).AddRow("plain_pass"))
+
+	got, unreadable, err := s.CredentialPasswords(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "decrypted_pass" || got[1] != "plain_pass" || unreadable != 1 {
+		t.Errorf("got %v, %d unreadable; want the two readable passwords and 1", got, unreadable)
+	}
+}
+
+func TestCredentialPasswordsWithoutKey(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	mock.ExpectQuery("SELECT password FROM task_credentials").
+		WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"password"}).AddRow("enc:abc").AddRow("plain_pass"))
+	got, unreadable, err := s.CredentialPasswords(context.Background(), 1)
+	if err != nil || len(got) != 1 || got[0] != "plain_pass" || unreadable != 1 {
+		t.Errorf("got %v, %d, %v", got, unreadable, err)
+	}
+}
+
 func TestListCredentialsEmpty(t *testing.T) {
 	t.Parallel()
 	s, mock := newRegexpMockStore(t)

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -37,7 +39,7 @@ func TestSetupExecEgressRefusesWhatItCannotConfine(t *testing.T) {
 		t.Run(tc.mode+"/"+tc.pin, func(t *testing.T) {
 			t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
 			t.Setenv("ARTEX_EXEC_EGRESS_PIN", tc.pin)
-			remove, err := setupExecEgress(context.Background(), tc.ec, false, tc.proxy, "", nil, noScope, nil, nil)
+			remove, err := setupExecEgress(context.Background(), tc.ec, false, tc.proxy, "", "", nil, noScope, nil, nil)
 			if remove != nil {
 				t.Fatal("expected no firewall")
 			}
@@ -62,15 +64,45 @@ func TestSetupExecEgressWithoutSetpcap(t *testing.T) {
 	t.Cleanup(func() { canLimitExecCaps = orig })
 
 	t.Setenv("ARTEX_EXEC_EGRESS", "off")
-	if remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", nil, noScope, nil, nil); remove != nil || err != nil {
+	if remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", "", nil, noScope, nil, nil); remove != nil || err != nil {
 		t.Fatalf("mode off without CAP_SETPCAP: %v", err)
 	}
 	for _, mode := range []string{"proxy", "scope"} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)
-		remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+		remove, err := setupExecEgress(context.Background(), dropped, false, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
 		if remove != nil || err == nil || !strings.Contains(err.Error(), "CAP_SETPCAP") {
 			t.Errorf("%s without CAP_SETPCAP: err = %v", mode, err)
 		}
+	}
+}
+
+func TestExecProxiesAddsTheSOCKS5Listener(t *testing.T) {
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return nil, errors.New("no lookup expected")
+	}
+	for _, tc := range []struct {
+		name, proxy, socks string
+		want               []string
+	}{
+		{"none", "127.0.0.1:8788", "", nil},
+		{"ipv4", "127.0.0.1:8788", "10.0.0.5:1080", []string{"10.0.0.5:1080"}},
+		{"ipv6", "[fd00::5]:8788", "[fd00::5]:1080", []string{"[fd00::5]:8788", "[fd00::5]:1080"}},
+		{"loopback", "127.0.0.1:8788", "127.0.0.1:1080", nil},
+		{"loopback6", "127.0.0.1:8788", "[::1]:1080", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := execProxies(context.Background(), lookup, tc.proxy, tc.socks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotS []string
+			for _, a := range got {
+				gotS = append(gotS, a.String())
+			}
+			if !slices.Equal(gotS, tc.want) {
+				t.Errorf("proxies = %v, want %v", gotS, tc.want)
+			}
+		})
 	}
 }
 
@@ -220,6 +252,29 @@ func TestRunEgressLoopsChecksWhileRefreshBlocks(t *testing.T) {
 	}
 }
 
+func TestBannerEgress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		drop bool
+		mode string
+		want string
+	}{
+		{"drop off, mode scope", false, "scope", ""},
+		{"drop off, mode off", false, "off", ""},
+		{"drop on, mode scope", true, "scope", api.EgressScope},
+		{"drop on, mode proxy", true, "proxy", api.EgressProxy},
+		{"drop on, mode off", true, "off", api.EgressOff},
+		{"drop on, mode empty", true, "", api.EgressOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(string) string { return tc.mode }
+			if got := bannerEgress(tc.drop, getenv); got != tc.want {
+				t.Errorf("bannerEgress(%v, %q) = %q, want %q", tc.drop, tc.mode, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExecEgressOn(t *testing.T) {
 	for mode, want := range map[string]bool{"": false, "off": false, " OFF ": false, "proxy": true, "scope": true, "bogus": true} {
 		t.Setenv("ARTEX_EXEC_EGRESS", mode)
@@ -237,6 +292,54 @@ func TestEvidenceExecConfigRefusesInvalidSettings(t *testing.T) {
 				t.Fatalf("evidenceExecConfig() = %+v, nil; want an error", ec)
 			}
 		})
+	}
+}
+
+func TestChatCommandsWithoutDrop(t *testing.T) {
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		t.Skip("as root on Linux, commands drop to executor users")
+	}
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	for mode, capture := range map[string]bool{"": false, "auto": false, "on": true, "off": false} {
+		t.Setenv("ARTEX_CHAT_SHELL", mode)
+		ec, err := evidenceExecConfig()
+		if err != nil || ec.RefuseChat == capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: evidenceExecConfig = %+v, %v; want RefuseChat %v", mode, ec, err, !capture)
+		}
+		logs.Reset()
+		r := api.NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+		if _, err := setupRunnerShell(r, "127.0.0.1:9400", os.Geteuid()); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Shell(); got.Capture != capture || got.Enabled != (mode == "on") {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: runner shell = %+v", mode, got)
+		}
+		if got := strings.Contains(logs.String(), "chat agents have no command execution") && strings.Contains(logs.String(), "ARTEX_CHAT_SHELL=on"); got == capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: log = %s", mode, logs.String())
+		}
+		if warned := strings.Contains(logs.String(), "Bash and capture_command_output commands run as the server's own user"); warned != capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q: log = %s, want the warning %v", mode, logs.String(), capture)
+		}
+	}
+}
+
+func TestSetupRunnerShellAsRoot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("commands drop to executor users only on Linux")
+	}
+	for mode, bash := range map[string]bool{"": true, "on": true, "off": false} {
+		t.Setenv("ARTEX_CHAT_SHELL", mode)
+		r := api.NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+		got, err := setupRunnerShell(r, "127.0.0.1:9400", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg := r.Shell(); got != bash || cfg.Enabled != bash || !cfg.Capture {
+			t.Errorf("ARTEX_CHAT_SHELL=%q as root: Bash %v, runner shell %+v; want Bash %v and capture_command_output", mode, got, cfg, bash)
+		}
 	}
 }
 
@@ -292,7 +395,7 @@ func TestSetupExecEgressWarnsWhenShellIsUnconfined(t *testing.T) {
 	} {
 		logs.Reset()
 		t.Setenv("ARTEX_EXEC_EGRESS", tc.mode)
-		_, _ = setupExecEgress(context.Background(), tools.ExecConfig{}, tc.shell, "", "", nil, noScope, nil, nil)
+		_, _ = setupExecEgress(context.Background(), tools.ExecConfig{}, tc.shell, "", "", "", nil, noScope, nil, nil)
 		if got := strings.Contains(logs.String(), "ARTEX_EXEC_EGRESS is off"); got != tc.want {
 			t.Errorf("mode %q, shell %v: warned %v, want %v: %s", tc.mode, tc.shell, got, tc.want, logs.String())
 		}
@@ -323,7 +426,7 @@ func TestEgressOffWarningSaysWhatScopeNeeds(t *testing.T) {
 		{dropped, "127.0.0.1:8788", []string{"CAP_NET_ADMIN", "ip6tables where IPv6 is configured", "docker-compose.yml", "#executor-egress"}},
 	} {
 		logs.Reset()
-		_, _ = setupExecEgress(context.Background(), tc.ec, true, tc.proxy, "", nil, noScope, nil, nil)
+		_, _ = setupExecEgress(context.Background(), tc.ec, true, tc.proxy, "", "", nil, noScope, nil, nil)
 		for _, w := range tc.want {
 			if !strings.Contains(logs.String(), w) {
 				t.Errorf("drop %v, proxy %q: warning lacks %q: %s", tc.ec.Drop, tc.proxy, w, logs.String())
@@ -347,7 +450,7 @@ func TestEgressOffWarningMatchesTheSetup(t *testing.T) {
 	t.Setenv("ARTEX_EXEC_EGRESS", "off")
 	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
 
-	_, _ = setupExecEgress(context.Background(), dropped, false, "", "", nil, noScope, nil, nil)
+	_, _ = setupExecEgress(context.Background(), dropped, false, "", "", "", nil, noScope, nil, nil)
 	if strings.Contains(logs.String(), "recording proxy;") || strings.Contains(logs.String(), "around the recording proxy") {
 		t.Errorf("warning mentions getting around a proxy that is off: %s", logs.String())
 	}
@@ -356,7 +459,7 @@ func TestEgressOffWarningMatchesTheSetup(t *testing.T) {
 	}
 
 	logs.Reset()
-	_, _ = setupExecEgress(context.Background(), dropped, true, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+	_, _ = setupExecEgress(context.Background(), dropped, true, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
 	if !strings.Contains(logs.String(), "around the recording proxy") {
 		t.Errorf("warning omits the proxy bypass: %s", logs.String())
 	}
@@ -378,7 +481,7 @@ func TestEgressOffWarningReadsAsSentences(t *testing.T) {
 	dropped := tools.ExecConfig{Drop: true, UID: 10001, GID: 10001}
 	for _, shell := range []bool{false, true} {
 		logs.Reset()
-		_, _ = setupExecEgress(context.Background(), dropped, shell, "127.0.0.1:8788", "", nil, noScope, nil, nil)
+		_, _ = setupExecEgress(context.Background(), dropped, shell, "127.0.0.1:8788", "", "", nil, noScope, nil, nil)
 		out := logs.String()
 		for _, w := range []string{"ARTEX_EXEC_EGRESS is off, so nothing confines what ", ". The scope gate reads only", ". Set ARTEX_EXEC_EGRESS=scope", ". See https://"} {
 			if !strings.Contains(out, w) {

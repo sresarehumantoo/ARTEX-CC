@@ -250,7 +250,7 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(sseKeepaliveEvery)
 	defer ticker.Stop()
 
 	for {
@@ -264,6 +264,9 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 			}
 			send(e)
 		case <-ticker.C:
+			if !a.sessionLive(r) {
+				return
+			}
 			w.Write([]byte(": keepalive\n\n"))
 			flusher.Flush()
 		}

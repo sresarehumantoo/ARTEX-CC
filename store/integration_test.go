@@ -240,7 +240,7 @@ func TestNodeLifecycle(t *testing.T) {
 		t.Fatalf("UpdateNodeState: %v", err)
 	}
 
-	if err := s.UpdateNodeFields(ctx, nodeID, "done", map[string]any{"result": "success"}); err != nil {
+	if err := s.UpdateNodeFields(ctx, expID, nodeID, "done", map[string]any{"result": "success"}); err != nil {
 		t.Fatalf("UpdateNodeFields: %v", err)
 	}
 
@@ -463,7 +463,7 @@ func TestFindingDismiss(t *testing.T) {
 		t.Fatalf("AddFinding: %v", err)
 	}
 
-	if err := s.DismissFinding(ctx, findingID, "not exploitable"); err != nil {
+	if err := s.DismissFinding(ctx, taskID, findingID, "not exploitable"); err != nil {
 		t.Fatalf("DismissFinding: %v", err)
 	}
 
@@ -494,7 +494,8 @@ func TestFindingDismissNotFound(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
 	ctx := context.Background()
-	err := s.DismissFinding(ctx, 999999, "reason")
+	taskID, _ := testEngagement(t, s, "dismiss-missing")
+	err := s.DismissFinding(ctx, taskID, 999999, "reason")
 	if err == nil {
 		t.Error("expected error for non-existent finding")
 	}
@@ -515,7 +516,7 @@ func TestFindingExists(t *testing.T) {
 		Summary:       "test",
 	})
 
-	exists, err := s.FindingExists(ctx, findingID)
+	exists, err := s.FindingExists(ctx, taskID, findingID)
 	if err != nil {
 		t.Fatalf("FindingExists: %v", err)
 	}
@@ -523,7 +524,7 @@ func TestFindingExists(t *testing.T) {
 		t.Error("finding should exist")
 	}
 
-	exists, err = s.FindingExists(ctx, 999999)
+	exists, err = s.FindingExists(ctx, taskID, 999999)
 	if err != nil {
 		t.Fatalf("FindingExists(999999): %v", err)
 	}
@@ -1036,7 +1037,7 @@ func TestMergeFindings(t *testing.T) {
 		Summary: "second xss", Evidence: "evidence 2",
 	})
 
-	merged, err := s.MergeFindings(ctx, id1, []int64{id2})
+	merged, err := s.MergeFindings(ctx, taskID, id1, []int64{id2})
 	if err != nil {
 		t.Fatalf("MergeFindings: %v", err)
 	}
@@ -1061,6 +1062,72 @@ func TestMergeFindings(t *testing.T) {
 	}
 }
 
+// TestListFindingTrafficByFinding: one query returns each finding's bindings
+// in position order, and a finding with none has no key.
+func TestListFindingTrafficByFinding(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "finding-traffic-batch")
+
+	var ids []int64
+	for _, name := range []string{"a", "b", "c"} {
+		id, _, err := s.AddFinding(ctx, tools.FindingInput{
+			TaskID: taskID, ExplorationID: expID,
+			VulnClass: "xss", Name: "batch " + name, Severity: SeverityHigh, Summary: name,
+		})
+		if err != nil {
+			t.Fatalf("AddFinding %s: %v", name, err)
+		}
+		ids = append(ids, id)
+	}
+	for _, b := range []struct {
+		finding  int64
+		snapshot string
+		role     string
+		position int
+	}{
+		{ids[0], "snap-a2", "proof", 1},
+		{ids[0], "snap-a1", "baseline", 0},
+		{ids[1], "snap-b1", "supporting", 0},
+	} {
+		if err := s.BindFindingTraffic(ctx, taskID, b.finding, b.snapshot, b.role, "", b.position); err != nil {
+			t.Fatalf("BindFindingTraffic %s: %v", b.snapshot, err)
+		}
+	}
+
+	got, err := s.ListFindingTrafficByFinding(ctx, ids)
+	if err != nil {
+		t.Fatalf("ListFindingTrafficByFinding: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got bindings for %d findings, want 2: %+v", len(got), got)
+	}
+	a := got[ids[0]]
+	if len(a) != 2 || a[0].SnapshotID != "snap-a1" || a[1].SnapshotID != "snap-a2" || a[1].Role != "proof" {
+		t.Errorf("finding a bindings = %+v, want snap-a1 then snap-a2 (proof)", a)
+	}
+	if b := got[ids[1]]; len(b) != 1 || b[0].SnapshotID != "snap-b1" || b[0].FindingID != ids[1] {
+		t.Errorf("finding b bindings = %+v, want snap-b1", b)
+	}
+	if _, ok := got[ids[2]]; ok {
+		t.Errorf("finding c has bindings %+v, want none", got[ids[2]])
+	}
+
+	only, err := s.ListFindingTrafficByFinding(ctx, ids[1:2])
+	if err != nil {
+		t.Fatalf("ListFindingTrafficByFinding: %v", err)
+	}
+	if len(only) != 1 || len(only[ids[1]]) != 1 {
+		t.Errorf("bindings for finding b alone = %+v, want only its own", only)
+	}
+
+	empty, err := s.ListFindingTrafficByFinding(ctx, nil)
+	if err != nil || len(empty) != 0 {
+		t.Errorf("no ids = %+v, %v, want an empty map", empty, err)
+	}
+}
+
 func TestFindingTrafficBindings(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
@@ -1072,7 +1139,7 @@ func TestFindingTrafficBindings(t *testing.T) {
 		VulnClass: "xss", Name: "Traffic XSS", Severity: SeverityHigh, Summary: "test",
 	})
 
-	if err := s.BindFindingTraffic(ctx, findingID, "snap-123", "request", "initial req", 0); err != nil {
+	if err := s.BindFindingTraffic(ctx, taskID, findingID, "snap-123", "request", "initial req", 0); err != nil {
 		t.Fatalf("BindFindingTraffic: %v", err)
 	}
 
@@ -1302,6 +1369,41 @@ func TestInterceptRules(t *testing.T) {
 
 	if err := s.DeleteInterceptRule(rule.ID); err != nil {
 		t.Fatalf("DeleteInterceptRule: %v", err)
+	}
+}
+
+func TestCountAssetsByTypeIsNotCapped(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	task, err := s.CreateTask(ctx, "asset counts", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	other, err := s.CreateTask(ctx, "asset counts other", "", "", nil)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := s.ExecContext(ctx, `
+		INSERT INTO assets (type, domain, root_domain, task_ids)
+		SELECT 'subdomain', 'h' || g || '.count-' || $1::bigint || '.example', 'count-' || $1::bigint || '.example', ARRAY[$1::bigint]
+		FROM generate_series(1, 1205) g`, task.ID); err != nil {
+		t.Fatalf("insert subdomains: %v", err)
+	}
+	if _, err := s.InsertAsset(ctx, task.ID, tools.AssetInput{Type: "root_domain", Domain: fmt.Sprintf("count-%d.example", task.ID)}); err != nil {
+		t.Fatalf("InsertAsset: %v", err)
+	}
+	if _, err := s.InsertAsset(ctx, other.ID, tools.AssetInput{Type: "root_domain", Domain: fmt.Sprintf("count-%d.example", other.ID)}); err != nil {
+		t.Fatalf("InsertAsset: %v", err)
+	}
+
+	counts, err := s.CountAssetsByType(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("CountAssetsByType: %v", err)
+	}
+	if len(counts) != 2 || counts["subdomain"] != 1205 || counts["root_domain"] != 1 {
+		t.Errorf("counts = %v, want subdomain 1205 and root_domain 1", counts)
 	}
 }
 

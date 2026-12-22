@@ -20,6 +20,7 @@ type API struct {
 
 	files     *FileStore
 	workspace string
+	dataDir   string
 	claudeBin string
 	hub       *Hub
 	changes   changeBatcher
@@ -32,6 +33,7 @@ type API struct {
 	logins           ClaudeLogins
 	loginMode        string
 	loginUnavailable string
+	loginAudit       *claudeLoginAuditor
 
 	toolList  []ToolInfo
 	gateTools map[string]bool
@@ -39,6 +41,7 @@ type API struct {
 	captureExec tools.ExecConfig
 
 	wrapupChanged   func()
+	scopeChanged    func()
 	approvals       approvalWaiters
 	approvalTimeout time.Duration
 
@@ -47,6 +50,7 @@ type API struct {
 	cookieSecure *bool
 	authMu       sync.Mutex
 	setupToken   string
+	authAttempts attemptLimiter
 }
 
 type Option func(*API)
@@ -55,6 +59,7 @@ func WithDataDir(dir string) Option {
 	return func(a *API) {
 		a.files = NewFileStore(dir)
 		a.workspace = filepath.Join(dir, workspaceDir)
+		a.dataDir = dir
 	}
 }
 
@@ -74,6 +79,15 @@ func WithClaudeLogins(l ClaudeLogins, mode string) Option {
 // the ClaudeLoginUnavailable reasons.
 func WithClaudeLoginUnavailable(reason string) Option {
 	return func(a *API) { a.loginUnavailable = reason }
+}
+
+// WithAudit sets the audit emitter for login and account events.
+func WithAudit(a tools.AuditEmitter) Option {
+	return func(api *API) {
+		if a != nil {
+			api.loginAudit = &claudeLoginAuditor{emit: a}
+		}
+	}
 }
 
 func WithRunner(r ChatRunner) Option {
@@ -106,6 +120,12 @@ func WithWrapupChanged(fn func()) Option {
 	return func(a *API) { a.wrapupChanged = fn }
 }
 
+// WithScopeChanged installs a callback run after the web UI changes the
+// scope, so the recording proxy in the same process checks against the new one.
+func WithScopeChanged(fn func()) Option {
+	return func(a *API) { a.scopeChanged = fn }
+}
+
 func WithClaudeBin(path string) Option {
 	return func(a *API) { a.claudeBin = path }
 }
@@ -121,6 +141,9 @@ func New(store tools.Store, t *traffic.Traffic, taskID, explorationID int64, opt
 	}
 	for _, opt := range opts {
 		opt(a)
+	}
+	if a.loginAudit != nil && a.loginMode != "" {
+		a.loginAudit.mode = a.loginMode
 	}
 	if a.files != nil {
 		a.chat = NewChatStore(a.files)

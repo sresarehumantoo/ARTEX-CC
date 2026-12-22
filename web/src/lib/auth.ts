@@ -39,6 +39,6 @@ export function changePassword(current: string, newPassword: string): Promise<vo
 }
 
 export async function logout(): Promise<void> {
-  await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined)
+  await post('/api/auth/logout', {}, 'Logout failed')
   window.location.assign(import.meta.env.BASE_URL + 'login')
 }

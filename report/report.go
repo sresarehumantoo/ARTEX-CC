@@ -20,6 +20,9 @@ type Input struct {
 	// UnownedThreshold flags changes that went longer than this without a
 	// live owner; zero flags none.
 	UnownedThreshold time.Duration
+
+	// EndTime is the SOW window end time, if set.
+	EndTime *time.Time
 }
 
 const reportMaxGaps = 200
@@ -29,7 +32,14 @@ type findingView struct {
 	Q Quality
 }
 
-var sevRank = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3, "": 4}
+var sevRanks = map[string]int{"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+func sevRank(s string) int {
+	if r, ok := sevRanks[strings.ToLower(strings.TrimSpace(s))]; ok {
+		return r
+	}
+	return len(sevRanks)
+}
 
 func Markdown(in Input) string {
 	var b strings.Builder
@@ -37,8 +47,20 @@ func Markdown(in Input) string {
 	fmt.Fprintf(&b, "- **Task goal**: %s\n", nz(in.Goal, "(unspecified)"))
 	fmt.Fprintf(&b, "- **Generated at**: %s\n\n", in.GeneratedAt.Format("2006-01-02 15:04:05"))
 
+	var confirmed, leads []ReportFinding
+	for _, f := range in.Findings {
+		if f.unreproducedLead() {
+			leads = append(leads, f)
+		} else {
+			confirmed = append(confirmed, f)
+		}
+	}
+
 	fmt.Fprintf(&b, "## Summary\n\n")
-	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(in.Findings))
+	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(confirmed))
+	if len(leads) > 0 {
+		fmt.Fprintf(&b, "- Unreproduced scanner leads: **%d** (not confirmed, listed separately)\n", len(leads))
+	}
 	fmt.Fprintf(&b, "- Assets: ")
 	var types []string
 	for t := range in.AssetCounts {
@@ -68,25 +90,40 @@ func Markdown(in Input) string {
 		}
 		b.WriteString("\n")
 	}
+	if in.EndTime != nil {
+		fmt.Fprintf(&b, "- SOW window end: %s\n", in.EndTime.UTC().Format("2006-01-02 15:04:05"))
+		if in.GeneratedAt.After(*in.EndTime) {
+			b.WriteString("- **SOW window has ended**\n")
+		}
+	}
+	if unrestored > 0 {
+		b.WriteString("\n**Sign-off is blocked by unrestored target changes.**\n")
+	}
 	b.WriteString("\n")
 
 	fmt.Fprintf(&b, "## Findings\n\n")
-	if len(in.Findings) == 0 {
+	if len(confirmed) == 0 {
 		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
 	} else {
-		fs := make([]findingView, 0, len(in.Findings))
-		for _, f := range in.Findings {
+		fs := make([]findingView, 0, len(confirmed))
+		for _, f := range confirmed {
 			v := findingView{ReportFinding: f}
 			if in.Quality != nil {
 				v.Q = qualityFromRows(f.ID, in.Quality)
 			}
 			fs = append(fs, v)
 		}
-		sort.SliceStable(fs, func(i, j int) bool { return sevRank[fs[i].Severity] < sevRank[fs[j].Severity] })
+		sort.SliceStable(fs, func(i, j int) bool { return sevRank(fs[i].Severity) < sevRank(fs[j].Severity) })
 		for i, f := range fs {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
 			if f.SupersededByReopen != 0 {
 				fmt.Fprintf(&b, "_Superseded: intent #%d that produced this finding was reopened for a redo._\n\n", f.SupersededByReopen)
+			}
+			if f.Status == FindingStatusLead {
+				fmt.Fprintf(&b, "_Scanner lead, backed by %s._\n\n", nz(f.LeadBacking, "recorded traffic bound as proof or verification"))
+			}
+			if f.Endpoint != "" {
+				fmt.Fprintf(&b, "**Endpoint**: %s\n\n", inlineCode(f.Endpoint))
 			}
 			if f.Summary != "" {
 				fmt.Fprintf(&b, "%s\n\n", f.Summary)
@@ -95,7 +132,7 @@ func Markdown(in Input) string {
 				b.WriteString(qualityBullets(f.Q, true))
 			}
 			if f.Evidence != "" {
-				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n```\n%s\n```\n\n", f.Evidence)
+				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n%s\n", fencedBlock(f.Evidence))
 			}
 			if in.Quality != nil {
 				b.WriteString(qualityNarrative(f.Q))
@@ -103,6 +140,10 @@ func Markdown(in Input) string {
 				b.WriteString(detailedReport(f.Q.Report, "**Detailed report:**"))
 			}
 		}
+	}
+
+	if len(leads) > 0 {
+		writeLeads(&b, leads)
 	}
 
 	if c := in.Coverage; c != nil {
@@ -126,6 +167,25 @@ func Markdown(in Input) string {
 	}
 
 	return b.String()
+}
+
+func writeLeads(b *strings.Builder, leads []ReportFinding) {
+	b.WriteString("## Unreproduced scanner leads\n\n")
+	b.WriteString("These scanner matches have no recorded traffic bound as proof or verification. Nobody has reproduced them, so they are not confirmed findings and are not counted above.\n\n")
+	leads = append([]ReportFinding(nil), leads...)
+	sort.SliceStable(leads, func(i, j int) bool { return sevRank(leads[i].Severity) < sevRank(leads[j].Severity) })
+	for i, f := range leads {
+		fmt.Fprintf(b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
+		if f.Endpoint != "" {
+			fmt.Fprintf(b, "**Endpoint**: %s\n\n", inlineCode(f.Endpoint))
+		}
+		if f.Summary != "" {
+			fmt.Fprintf(b, "%s\n\n", f.Summary)
+		}
+		if f.Evidence != "" {
+			fmt.Fprintf(b, "**Scanner output:**\n\n%s\n", fencedBlock(f.Evidence))
+		}
+	}
 }
 
 func pastThreshold(c TargetChange, threshold time.Duration) bool {

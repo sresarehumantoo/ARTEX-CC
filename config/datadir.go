@@ -24,6 +24,7 @@ var artexPaths = []string{
 	"mcp-config.json",
 	"mcp-token",
 	"claude-login-token",
+	RedactionKeyFile,
 	"setup-token.json",
 	"approvals.json",
 	"intercept_rules.json",

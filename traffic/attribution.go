@@ -136,7 +136,15 @@ func proxyBasic(h http.Header) (user, pass string, ok bool) {
 
 func (t *Traffic) readTag(h http.Header) tagCheck {
 	user, pass, ok := proxyBasic(h)
-	if !ok || t.isProxyCredential(user, pass) {
+	if !ok {
+		return tagCheck{}
+	}
+	return t.tagOf(user, pass)
+}
+
+// tagOf reads a proxy credential, user and pass, as a tag.
+func (t *Traffic) tagOf(user, pass string) tagCheck {
+	if t.isProxyCredential(user, pass) {
 		return tagCheck{}
 	}
 	c := tagCheck{sent: true}
@@ -222,7 +230,15 @@ func attributionAttrs(attrs map[string]any, a Attribution) {
 }
 
 func ensureExchangeAttributionColumns(ctx context.Context, conn *sql.Conn) error {
-	existing, err := tableColumns(ctx, conn, "exchanges")
+	if err := ensureAttributionColumns(ctx, conn, "exchanges"); err != nil {
+		return err
+	}
+	_, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_identity ON exchanges(identity, ts)`)
+	return err
+}
+
+func ensureAttributionColumns(ctx context.Context, conn *sql.Conn, table string) error {
+	existing, err := tableColumns(ctx, conn, table)
 	if err != nil {
 		return err
 	}
@@ -231,12 +247,11 @@ func ensureExchangeAttributionColumns(ctx context.Context, conn *sql.Conn) error
 		if existing[name] {
 			continue
 		}
-		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN `+col); err != nil {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+col); err != nil {
 			return err
 		}
 	}
-	_, err = conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_identity ON exchanges(identity, ts)`)
-	return err
+	return nil
 }
 
 func tableColumns(ctx context.Context, conn *sql.Conn, table string) (map[string]bool, error) {

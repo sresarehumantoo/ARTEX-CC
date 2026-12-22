@@ -281,8 +281,8 @@ func makeAddTaskScope(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "add_task_scope",
 		Category: CategoryAssets,
-		Description: "Add entries to this task's scope. Scope is enforced: insert_assets, the enrich tools, traffic_replay and capture_command_output refuse targets outside it, and check_scope tests a target against it. " +
-			"Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first one restricts the task to what is listed. " +
+		Description: "Add entries to this task's scope. Scope is enforced: insert_assets, the enrich tools and traffic_replay refuse targets outside it, capture_command_output refuses a command that names one, leaving what the command connects to at run time to executor egress, and check_scope tests a target against it. " +
+			"Targets are matched against root_domain, subdomain, ip and cidr entries and, for each company entry, the domain, IP and CIDR lines add_company_scope recorded for that company. A task with none of those allows every target, so the first one restricts the task to what is listed. A task that no longer exists, as after delete_engagement, allows nothing. " +
 			"Once the task is restricted, a new company, root_domain, subdomain, ip or cidr entry from an agent is pending: it is not enforced until the operator approves it in the web UI, unless the operator turned on agent scope auto-approve for the engagement. Assets inside the approved scope, such as a subdomain of an approved root_domain, need no new entry: record them with insert_assets. " +
 			"A company entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything; add them with add_company_scope. " +
 			"Task scope is also the denominator of list_untested_assets, which counts a company entry's assets too. icp and keyword entries are not matched or counted; plugins receive every entry plus each company's scope lines.\n" +
@@ -352,6 +352,7 @@ func makeListUntestedAssets(store Store, taskID int64) Tool {
 		Category: CategoryAssets,
 		Description: "Query the assets inside the scope of this task that haven't been covered by fact anchors yet.\n" +
 			"Optional filter by asset type: root_domain/subdomain/service/app/endpoint/ip.\n" +
+			"Assets are matched by scope, so one recorded only by another engagement is listed too; anchoring it in asset_ids is refused until insert_assets records it for this one.\n" +
 			"Pagination: page starts at 1, page_size defaults to 10. Returns {assets, total, page, page_size}.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{

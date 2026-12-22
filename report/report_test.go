@@ -56,6 +56,139 @@ func TestMarkdownMarksSupersededFinding(t *testing.T) {
 	}
 }
 
+func TestMarkdownShowsEndpoint(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings: []ReportFinding{
+			{ID: 1, Name: "IDOR", Severity: "high", Summary: "any user", Endpoint: "GET /api/users/{id} (parameter id)"},
+			{ID: 2, Name: "Banner", Severity: "low", Summary: "version"},
+			{ID: 3, Name: "Odd", Severity: "low", Summary: "odd", Endpoint: "GET /a`b"},
+		},
+	})
+	if !strings.Contains(out, "### 1. [HIGH] IDOR\n\n**Endpoint**: `GET /api/users/{id} (parameter id)`\n\nany user\n") {
+		t.Errorf("endpoint line missing or misplaced:\n%s", out)
+	}
+	if !strings.Contains(out, "**Endpoint**: ``GET /a`b``\n") {
+		t.Errorf("backtick in endpoint not fenced:\n%s", out)
+	}
+	if n := strings.Count(out, "**Endpoint**"); n != 2 {
+		t.Errorf("endpoint lines = %d, want 2", n)
+	}
+}
+
+// TestMarkdownListsLeadsApart: an unreproduced scanner lead is not counted or
+// listed as a confirmed finding, while a lead backed by proof or verification
+// traffic is, marked as a lead.
+func TestMarkdownListsLeadsApart(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings: []ReportFinding{
+			{ID: 1, Name: "IDOR", Severity: "high", Summary: "any user", Evidence: "GET /api/users/2 200", Status: "pending"},
+			{ID: 2, Name: "Log4Shell", Severity: "critical", Summary: "nuclei: Log4Shell", Evidence: "template: cve-2021-44228", Status: FindingStatusLead},
+			{ID: 3, Name: "Exposed .git", Severity: "medium", Summary: "nuclei: git config", Status: FindingStatusLead, LeadBacked: true},
+			{ID: 4, Name: "Old jQuery", Severity: "low", Summary: "nuclei: jquery", Status: FindingStatusLead},
+		},
+	})
+	for _, want := range []string{
+		"- Confirmed findings: **2**\n",
+		"- Unreproduced scanner leads: **2** (not confirmed, listed separately)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary missing %q:\n%s", want, out)
+		}
+	}
+
+	findings, leads, ok := strings.Cut(out, "## Unreproduced scanner leads\n")
+	if !ok {
+		t.Fatalf("no lead section:\n%s", out)
+	}
+	for _, want := range []string{
+		"### 1. [HIGH] IDOR\n",
+		"### 2. [MEDIUM] Exposed .git\n\n_Scanner lead, backed by recorded traffic bound as proof or verification._\n",
+	} {
+		if !strings.Contains(findings, want) {
+			t.Errorf("findings section missing %q:\n%s", want, findings)
+		}
+	}
+	for _, unwanted := range []string{"Log4Shell", "Old jQuery"} {
+		if strings.Contains(findings, unwanted) {
+			t.Errorf("unreproduced lead %q listed before the lead section:\n%s", unwanted, findings)
+		}
+	}
+	if n := strings.Count(out, "_Scanner lead, backed"); n != 1 {
+		t.Errorf("backed lead markers = %d, want 1", n)
+	}
+
+	for _, want := range []string{
+		"Nobody has reproduced them, so they are not confirmed findings",
+		"### 1. [CRITICAL] Log4Shell\n\nnuclei: Log4Shell\n\n**Scanner output:**\n\n```\ntemplate: cve-2021-44228\n```\n",
+		"### 2. [LOW] Old jQuery\n",
+	} {
+		if !strings.Contains(leads, want) {
+			t.Errorf("lead section missing %q:\n%s", want, leads)
+		}
+	}
+	for _, unwanted := range []string{"IDOR", "Exposed .git", "PoC / Evidence"} {
+		if strings.Contains(leads, unwanted) {
+			t.Errorf("lead section holds %q:\n%s", unwanted, leads)
+		}
+	}
+}
+
+func TestMarkdownOnlyLeads(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings:    []ReportFinding{{ID: 1, Name: "Log4Shell", Severity: "critical", Status: FindingStatusLead}},
+	})
+	for _, want := range []string{
+		"Confirmed findings: **0**",
+		"Unreproduced scanner leads: **1**",
+		"_No vulnerabilities confirmed this time._",
+		"## Unreproduced scanner leads\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestMarkdownWithoutLeadsHasNoLeadSection(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings:    []ReportFinding{{ID: 1, Name: "IDOR", Severity: "high", Status: "pending"}},
+	})
+	if strings.Contains(out, "lead") {
+		t.Errorf("report without leads mentions them:\n%s", out)
+	}
+}
+
+func TestInlineCode(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"GET /search":                 "`GET /search`",
+		"GET /a`b":                    "``GET /a`b``",
+		"GET /a``b":                   "```GET /a``b```",
+		"`q":                          "`` `q ``",
+		"q`":                          "`` q` ``",
+		" GET\n\n## injected\t /y \r": "`GET ## injected /y`",
+	} {
+		if got := inlineCode(in); got != want {
+			t.Errorf("inlineCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+	out := Markdown(Input{
+		GeneratedAt: time.Now(),
+		Findings:    []ReportFinding{{ID: 1, Name: "XSS", Severity: "high", Endpoint: "GET /x (parameter q\n\n## injected)"}},
+	})
+	if strings.Contains(out, "\n## injected") {
+		t.Errorf("a newline in the endpoint started a heading:\n%s", out)
+	}
+}
+
 func TestEmptyReport(t *testing.T) {
 	t.Parallel()
 	in := Input{
@@ -134,13 +267,20 @@ func TestCSVInjectionSanitization(t *testing.T) {
 		{"@cmd()", "'@cmd()"},
 		{"\tcmd()", "'\tcmd()"},
 		{"\rcmd()", "'\rcmd()"},
+		{"\ncmd()", "'\ncmd()"},
+		{"＝cmd()", "'＝cmd()"},
+		{"＋cmd()", "'＋cmd()"},
+		{"－cmd()", "'－cmd()"},
+		{"＠cmd()", "'＠cmd()"},
 		{"normal", "normal"},
+		{"x=1", "x=1"},
+		{"é=1", "é=1"},
 		{"", ""},
 	}
 	for _, tc := range tests {
-		got := csvCell(tc.input)
+		got := CSVCell(tc.input)
 		if got != tc.want {
-			t.Errorf("csvCell(%q) = %q, want %q", tc.input, got, tc.want)
+			t.Errorf("CSVCell(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
 }
@@ -272,6 +412,44 @@ func TestSortExportFindings(t *testing.T) {
 	sortExportFindings(fs)
 	if fs[0].ID != 2 || fs[1].ID != 4 || fs[2].ID != 3 || fs[3].ID != 1 {
 		t.Errorf("sort order wrong: %d,%d,%d,%d", fs[0].ID, fs[1].ID, fs[2].ID, fs[3].ID)
+	}
+}
+
+func TestSortExportFindingsUnknownSeverityLast(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	fs := []*ExportFinding{
+		{ID: 1, Severity: "info", CreatedAt: now},
+		{ID: 2, Severity: "", CreatedAt: now},
+		{ID: 3, Severity: "low", CreatedAt: now},
+		{ID: 4, Severity: " High ", CreatedAt: now},
+		{ID: 5, Severity: "CRITICAL", CreatedAt: now},
+	}
+	sortExportFindings(fs)
+	got := []int64{fs[0].ID, fs[1].ID, fs[2].ID, fs[3].ID, fs[4].ID}
+	if got[0] != 5 || got[1] != 4 || got[2] != 3 {
+		t.Errorf("sort order = %v, want 5, 4, 3 then the unknown severities", got)
+	}
+}
+
+func TestMarkdownUnknownSeveritySortsLast(t *testing.T) {
+	t.Parallel()
+	out := Markdown(Input{Findings: []ReportFinding{
+		{ID: 1, Name: "Odd", Severity: "info"},
+		{ID: 2, Name: "Minor", Severity: "low"},
+		{ID: 3, Name: "Major", Severity: "High"},
+	}})
+	major, minor, odd := strings.Index(out, "Major"), strings.Index(out, "Minor"), strings.Index(out, "Odd")
+	if major < 0 || minor < 0 || odd < 0 || major > minor || minor > odd {
+		t.Errorf("want Major, Minor, Odd in order, got:\n%s", out)
+	}
+}
+
+func TestFindingsMarkdownCountsMixedCaseSeverity(t *testing.T) {
+	t.Parallel()
+	out := FindingsMarkdown([]*ExportFinding{{ID: 1, Severity: "High"}, {ID: 2, Severity: "high"}}, time.Now())
+	if !strings.Contains(out, "| High | 2 |") {
+		t.Errorf("want High counted twice, got:\n%s", out)
 	}
 }
 
@@ -480,5 +658,101 @@ func TestMarkdownUnownedTargetChanges(t *testing.T) {
 	}
 	if shortDuration(time.Hour) != "1h" || shortDuration(90*time.Minute) != "1h30m" || shortDuration(30*time.Second) != "30s" {
 		t.Errorf("shortDuration: %s %s %s", shortDuration(time.Hour), shortDuration(90*time.Minute), shortDuration(30*time.Second))
+	}
+}
+
+func TestFencedBlockLength(t *testing.T) {
+	t.Parallel()
+	for in, fence := range map[string]string{
+		"plain":          "```",
+		"a `b` c":        "```",
+		"x\n```\ny":      "````",
+		"`````` and ```": "```````",
+	} {
+		want := fence + "\n" + in + "\n" + fence + "\n"
+		if got := fencedBlock(in); got != want {
+			t.Errorf("fencedBlock(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestEvidenceWithFenceStaysInBlock(t *testing.T) {
+	t.Parallel()
+	ev := "HTTP/1.1 200 OK\n\n```\n# injected heading\n[click](http://evil.example)"
+	f := &ExportFinding{ID: 7, Name: "x", Severity: "high", Evidence: ev, CreatedAt: time.Unix(1, 0)}
+	for name, md := range map[string]string{
+		"report":  Markdown(Input{Findings: []ReportFinding{{ID: 7, Name: "x", Severity: "high", Evidence: ev}}}),
+		"lead":    Markdown(Input{Findings: []ReportFinding{{ID: 7, Name: "x", Severity: "high", Evidence: ev, Status: FindingStatusLead}}}),
+		"summary": FindingsMarkdown([]*ExportFinding{f}, time.Unix(2, 0)),
+		"single":  SingleFindingMarkdown(f, time.Unix(2, 0)),
+	} {
+		i := strings.Index(md, ev)
+		if i < 0 {
+			t.Fatalf("%s: evidence missing:\n%s", name, md)
+		}
+		if !strings.HasSuffix(md[:i], "\n````\n") || !strings.HasPrefix(md[i+len(ev):], "\n````\n") {
+			t.Errorf("%s: evidence is not wrapped in a four-backtick fence:\n%s", name, md)
+		}
+	}
+}
+
+func TestMarkdownSOWWindow(t *testing.T) {
+	t.Parallel()
+	et := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Date(2027, 5, 15, 0, 0, 0, 0, time.UTC),
+		EndTime:     &et,
+	}
+	out := Markdown(in)
+	if !strings.Contains(out, "SOW window end: 2027-06-01 00:00:00") {
+		t.Errorf("markdown missing SOW window end: %s", out)
+	}
+	if strings.Contains(out, "SOW window has ended") {
+		t.Error("should not say ended when generated before end time")
+	}
+}
+
+func TestMarkdownSOWWindowExpired(t *testing.T) {
+	t.Parallel()
+	et := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC),
+		EndTime:     &et,
+	}
+	out := Markdown(in)
+	if !strings.Contains(out, "**SOW window has ended**") {
+		t.Errorf("markdown missing SOW expired warning: %s", out)
+	}
+}
+
+func TestMarkdownUnrestoredBlocksSignoff(t *testing.T) {
+	t.Parallel()
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Now(),
+		TargetChanges: []TargetChange{
+			{ID: 1, Target: "srv", Resource: "/etc/passwd", Kind: "file_modify", Baseline: "hash1", RecordedBy: "agent"},
+		},
+	}
+	out := Markdown(in)
+	if !strings.Contains(out, "Sign-off is blocked by unrestored target changes") {
+		t.Errorf("markdown missing sign-off blocking notice: %s", out)
+	}
+}
+
+func TestMarkdownNoBlockingWhenAllRestored(t *testing.T) {
+	t.Parallel()
+	in := Input{
+		Title:       "Test",
+		GeneratedAt: time.Now(),
+		TargetChanges: []TargetChange{
+			{ID: 1, Target: "srv", Resource: "/etc/passwd", Kind: "file_modify", Baseline: "hash1", RecordedBy: "agent", Restored: true, RestoredBy: "agent", RestoredAt: time.Now()},
+		},
+	}
+	out := Markdown(in)
+	if strings.Contains(out, "Sign-off is blocked") {
+		t.Errorf("should not block sign-off when all changes restored: %s", out)
 	}
 }

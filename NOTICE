@@ -23,12 +23,35 @@ modified by SREsAreHumanToo starting 2026-11-21:
   traffic/                          (including traffic/hookvm and traffic/rewrite)
   egress/
   report/
+  parts of ingest/nmap.go
   store/schema.sql
   store/store.go, and parts of other files in store/ and tools/
   web/src/lib/status.ts
   web/src/components/StatusBadge.tsx
   web/src/components/AuthShell.tsx
   web/src/index.css
+
+The wordlists in wordlists/ (common.txt, api.txt, subdomains.txt and
+params.txt) are copied unchanged from ARTEX's wordlists/ directory at commit
+a716692ebb05c378462e8f13d9b5ce77b7514846, where they were curated for ARTEX and
+are licensed under the GNU Affero General Public License, version 3. The Docker
+image installs them in /opt/wordlists and the .deb in
+/usr/share/artex-cc/wordlists.
+
+The "Scanning with nuclei" and "Finding evidence" sections of the
+orchestration guide in mcpserver/server.go, and the matching parts of the
+ingest_scanner_output, report_finding and bind_finding_traffic descriptions in
+tools/, are adapted from ARTEX's skills/nuclei-scan (SKILL.md and reference.md)
+at commit db53587516f2d7476db119bf908e5621db691a07 and
+skills/finding-evidence/SKILL.md at commit
+e0c9d23ac32abeb2720efa970e023a89bcfe455a, rewritten for ARTEX-CC's tools.
+
+The checks in tools/fact_verify.go that refuse a fact quoting command output
+whose text also appears in a command's input, and that label a verified fact
+observed when its confidence was left unset, are adapted from ARTEX commits
+177bfeb7bf35554c97d159620242f7530bb81c1f and
+d8ea2ccd83e7387841d4c70a6c586bd380310e08 and were reimplemented by
+SREsAreHumanToo for ARTEX-CC starting 2026-12-13.
 
 The rest of the program is original work by SREsAreHumanToo. As part of this
 combined work it is distributed under the same license.

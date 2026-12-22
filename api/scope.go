@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -18,6 +19,18 @@ func (a *API) registerScopeRoutes(mux *http.ServeMux) {
 }
 
 func (a *API) handleScope(w http.ResponseWriter, r *http.Request) {
+	if tg, ok := a.store.(taskGetter); ok && a.taskID > 0 {
+		task, err := tg.GetTask(a.taskID)
+		if err != nil {
+			slog.Error("get task", "task_id", a.taskID, "err", err)
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if task == nil {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("engagement %d does not exist, so no target is in scope", a.taskID))
+			return
+		}
+	}
 	entries, err := a.store.ListScopeEntries(r.Context(), a.taskID)
 	if err != nil {
 		slog.Error("list scope", "err", err)
@@ -41,6 +54,7 @@ func (a *API) handleAddScope(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	a.notifyScopeChanged()
 	a.Broadcast(eventStoreChanged, map[string]any{"action": "add_scope"})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -70,6 +84,13 @@ func (a *API) changeScope(w http.ResponseWriter, r *http.Request, action string,
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	a.notifyScopeChanged()
 	a.Broadcast(eventStoreChanged, map[string]any{"action": action, "table": table, "id": id})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *API) notifyScopeChanged() {
+	if a.scopeChanged != nil {
+		a.scopeChanged()
+	}
 }

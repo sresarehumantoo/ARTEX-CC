@@ -34,7 +34,7 @@ plugin/            Exec plugin discovery and registration
 audit/             Audit streams (target, agent, anthropic), detections and alerts, retention
 audit/schema/      Published audit record schema (v1.json)
 audit/schematest/  Checks emitted records against the schema and golden fixtures
-traffic/           Recording MITM proxy (target and Anthropic streams, attribution tags, audit events), replay, HAR export; SOCKS5, transparent mode, rewrite engine and external traffic ingest not wired up yet
+traffic/           Recording MITM proxy (target and Anthropic streams, attribution tags, audit events), SOCKS5 listener, replay, HAR export; rewrite engine and external traffic ingest not wired up yet
 traffic/rewrite/   Rule-based request/response rewriting
 traffic/hookvm/    Sandboxed expression evaluator for rewrite hooks
 evidence/          Evidence capture and storage
@@ -43,6 +43,7 @@ egress/            Per-host pacing (ARTEX_NOISE_PROFILE) for proxy traffic and t
 enrich/            DNS and HTTP enrichment logic
 ingest/            Scanner output parsers (nmap, nuclei, httpx, ffuf, masscan)
 internal/fsperm/   Restricts files written by earlier versions to their owner
+wordlists/         ffuf wordlists, installed in /opt/wordlists in the Docker image
 eval/              Evaluation harness
 ```
 

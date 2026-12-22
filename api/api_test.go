@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,43 +18,44 @@ import (
 )
 
 type mockStore struct {
-	reactivateHintErr error
-	listHints         []tools.Hint
-	graphOverview     *tools.Overview
-	graphOverviewErr  error
-	rootDesc          string
-	rootGoal          string
-	rootErr           error
-	listNodes         []tools.Node
-	listNodesErr      error
-	edges             []tools.Edge
-	edgesErr          error
-	listFindings      []tools.Finding
-	listFindingsErr   error
-	listFindingTraff  []tools.TrafficBinding
-	listAssets        []tools.Asset
-	listAssetsTotal   int
-	listAssetsErr     error
-	listActivity      []tools.Activity
-	listActivityErr   error
-	listCoverageGaps  *tools.CoverageGaps
-	listCoverageErr   error
-	listCredentials   []tools.Credential
-	listCredErr       error
-	listConstraints   []tools.Constraint
-	listConstraintErr error
-	dismissErr        error
-	addNodeID         int64
-	addNodeErr        error
-	addConstraintID   int64
-	addConstraintErr  error
-	targetChanges     []tools.TargetChange
-	wrapup            []tools.WrapupRow
-	wrapupErr         error
-	signals           []tools.WrapupSignal
-	wrapupMu          sync.Mutex
-	scopeChecks       [][]string
-	inScope           []string
+	reactivateHintErr   error
+	listHints           []tools.Hint
+	graphOverview       *tools.Overview
+	graphOverviewErr    error
+	rootDesc            string
+	rootGoal            string
+	rootErr             error
+	listNodes           []tools.Node
+	listNodesErr        error
+	edges               []tools.Edge
+	edgesErr            error
+	listFindings        []tools.Finding
+	listFindingsErr     error
+	listFindingTraff    []tools.TrafficBinding
+	listAssets          []tools.Asset
+	listAssetsTotal     int
+	listAssetsErr       error
+	listActivity        []tools.Activity
+	listActivityErr     error
+	listCoverageGaps    *tools.CoverageGaps
+	listCoverageErr     error
+	listCredentials     []tools.Credential
+	listCredErr         error
+	listConstraints     []tools.Constraint
+	listConstraintErr   error
+	dismissErr          error
+	addNodeID           int64
+	addNodeErr          error
+	addConstraintID     int64
+	addConstraintErr    error
+	targetChanges       []tools.TargetChange
+	wrapup              []tools.WrapupRow
+	wrapupErr           error
+	signals             []tools.WrapupSignal
+	wrapupMu            sync.Mutex
+	scopeChecks         [][]string
+	inScope             []string
+	listFindingEvidence []tools.EvidenceBinding
 }
 
 func (m *mockStore) InsertAsset(context.Context, int64, tools.AssetInput) (int64, error) {
@@ -64,6 +66,9 @@ func (m *mockStore) ListAssets(_ context.Context, _ tools.AssetFilter) ([]tools.
 }
 func (m *mockStore) ListUntestedAssets(context.Context, int64, string, int, int) ([]tools.Asset, int, error) {
 	return nil, 0, nil
+}
+func (m *mockStore) CountAssetsByType(context.Context, int64) (map[string]int, error) {
+	return nil, nil
 }
 func (m *mockStore) ListCompanies(context.Context) ([]tools.Company, error) { return nil, nil }
 func (m *mockStore) GetOrCreateCompany(context.Context, string, string) (int64, error) {
@@ -78,14 +83,14 @@ func (m *mockStore) AddFinding(context.Context, tools.FindingInput) (int64, int6
 func (m *mockStore) ListFindings(_ context.Context, _ int64) ([]tools.Finding, error) {
 	return m.listFindings, m.listFindingsErr
 }
-func (m *mockStore) FindingExists(context.Context, int64) (bool, error) { return false, nil }
+func (m *mockStore) FindingExists(context.Context, int64, int64) (bool, error) { return true, nil }
 func (m *mockStore) FindPotentialDuplicates(context.Context, int64, string, string, []int64) ([]tools.Finding, error) {
 	return nil, nil
 }
-func (m *mockStore) MergeFindings(context.Context, int64, []int64) (*tools.MergedFinding, error) {
+func (m *mockStore) MergeFindings(context.Context, int64, int64, []int64) (*tools.MergedFinding, error) {
 	return nil, nil
 }
-func (m *mockStore) DismissFinding(_ context.Context, _ int64, _ string) error {
+func (m *mockStore) DismissFinding(_ context.Context, _, _ int64, _ string) error {
 	return m.dismissErr
 }
 func (m *mockStore) GraphOverview(_ context.Context, _ int64) (*tools.Overview, error) {
@@ -98,10 +103,10 @@ func (m *mockStore) AddFact(context.Context, int64, int64, map[string]any, []int
 	return m.addNodeID, m.addNodeErr
 }
 func (m *mockStore) UpdateNodeState(context.Context, int64, string) error { return nil }
-func (m *mockStore) ClaimIntent(context.Context, int64, string, time.Duration) (*tools.IntentClaim, error) {
+func (m *mockStore) ClaimIntent(context.Context, int64, int64, string, time.Duration) (*tools.IntentClaim, error) {
 	return nil, nil
 }
-func (m *mockStore) RenewIntentClaims(context.Context, []int64, string, time.Duration) error {
+func (m *mockStore) RenewIntentClaims(context.Context, int64, []int64, string, time.Duration) error {
 	return nil
 }
 func (m *mockStore) ListChanges(context.Context, int64, int64, tools.ChangeCursor, int) ([]tools.Change, error) {
@@ -130,7 +135,10 @@ func (m *mockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]to
 }
 func (m *mockStore) NodeDetail(context.Context, int64) (*tools.Node, error) { return nil, nil }
 func (m *mockStore) AddEdge(context.Context, int64, string, int64) error    { return nil }
-func (m *mockStore) ProveGoal(context.Context, int64, int64) error          { return nil }
+func (m *mockStore) ProveGoal(context.Context, int64, int64, int64) error   { return nil }
+func (m *mockStore) ExplorationNode(context.Context, int64, int64) (*tools.Node, error) {
+	return nil, nil
+}
 func (m *mockStore) Frontier(context.Context, int64, int) ([]tools.Node, error) {
 	return nil, nil
 }
@@ -184,6 +192,9 @@ func (m *mockStore) SaveCredential(context.Context, int64, tools.CredentialInput
 func (m *mockStore) ListCredentials(_ context.Context, _ int64) ([]tools.Credential, error) {
 	return m.listCredentials, m.listCredErr
 }
+func (m *mockStore) CredentialPasswords(context.Context, int64) ([]string, int, error) {
+	return nil, 0, nil
+}
 func (m *mockStore) RecordCoverage(context.Context, int64, tools.CoverageEntry) error { return nil }
 func (m *mockStore) ListCoverageGaps(_ context.Context, _ int64, _ int64) (*tools.CoverageGaps, error) {
 	return m.listCoverageGaps, m.listCoverageErr
@@ -197,17 +208,63 @@ func (m *mockStore) ListEngagements(context.Context) ([]tools.EngagementSummary,
 func (m *mockStore) GetEngagement(context.Context, int64) (*tools.EngagementDetail, error) {
 	return nil, nil
 }
-func (m *mockStore) BindFindingTraffic(context.Context, int64, string, string, string, int) error {
+func (m *mockStore) BindFindingTraffic(context.Context, int64, int64, string, string, string, int) error {
 	return nil
 }
 func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]tools.TrafficBinding, error) {
 	return m.listFindingTraff, nil
+}
+func (m *mockStore) ListFindingTrafficByFinding(context.Context, []int64) (map[int64][]tools.TrafficBinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) TaskFinding(_ context.Context, _, _ int64) (*tools.TaskFinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) BindFindingEvidence(_ context.Context, _, _ int64, _, _ string, _ int) error {
+	return nil
+}
+
+func (m *mockStore) ListFindingEvidence(_ context.Context, _ int64) ([]tools.EvidenceBinding, error) {
+	return m.listFindingEvidence, nil
+}
+
+func (m *mockStore) ListFindingEvidenceByFinding(_ context.Context, _ []int64) (map[int64][]tools.EvidenceBinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) FindingEvidenceCount(_ context.Context, _ int64) (int, error) {
+	return 0, nil
+}
+
+func (m *mockStore) EvidenceBindingFinding(_ context.Context, _ int64, _ string) (int64, error) {
+	return 0, nil
+}
+
+func (m *mockStore) LiveFinding(_ context.Context, _, findingID int64) (int64, error) {
+	return findingID, nil
 }
 
 func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }
 func (m *mockStore) FindingTrafficCount(context.Context, int64) (int, error) { return 0, nil }
+func (m *mockStore) StartCommandCapture(context.Context, int64, string, string, []byte) (int64, error) {
+	return 1, nil
+}
+func (m *mockStore) FinishCommandCapture(context.Context, int64, string, string, int64) error {
+	return nil
+}
+func (m *mockStore) RecordAgentInput(context.Context, int64, []byte) error { return nil }
+func (m *mockStore) CommandCapture(context.Context, int64, string) (*tools.CommandCapture, error) {
+	return nil, nil
+}
+func (m *mockStore) EachCaptureInput(context.Context, time.Time, func([]byte)) error { return nil }
+
+func (m *mockStore) EvidenceCaptureCommands(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
 func (m *mockStore) CompleteEngagement(context.Context, int64, string) error { return nil }
 func (m *mockStore) UpdateEngagement(context.Context, int64, *string, *string) error {
 	return nil
@@ -225,7 +282,7 @@ func (m *mockStore) ListActivity(_ context.Context, _ int64, _ tools.ActivityFil
 func (m *mockStore) ListFindingsForReport(context.Context, int64) ([]tools.ReportFinding, error) {
 	return nil, nil
 }
-func (m *mockStore) UpdateNodeFields(context.Context, int64, string, map[string]any) error {
+func (m *mockStore) UpdateNodeFields(context.Context, int64, int64, string, map[string]any) error {
 	return nil
 }
 func (m *mockStore) ReopenNode(_ context.Context, _, id int64, _, _ string) (*tools.ReopenResult, error) {
@@ -524,6 +581,36 @@ func TestHandleFindingDetail_OK(t *testing.T) {
 	bindings, ok := body["traffic_bindings"].([]any)
 	if !ok || len(bindings) != 1 {
 		t.Errorf("traffic_bindings: want 1, got %v", body["traffic_bindings"])
+	}
+}
+
+func TestHandleFindingsLocation(t *testing.T) {
+	ms := &mockStore{
+		listFindings: []tools.Finding{
+			{ID: 5, VulnClass: "idor", Severity: "high", Summary: "idor", Location: tools.FindingLocation{Method: "GET", Path: "/api/users/{id}", Parameter: "id"}},
+			{ID: 6, VulnClass: "xss", Severity: "low", Summary: "xss"},
+		},
+	}
+	h := newTestAPI(ms).Handler()
+	want := map[string]any{"method": "GET", "path": "/api/users/{id}", "parameter": "id"}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/findings", nil))
+	var list []map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil || len(list) != 2 {
+		t.Fatalf("findings: %v %v", list, err)
+	}
+	if !reflect.DeepEqual(list[0]["location"], want) {
+		t.Errorf("list location = %v, want %v", list[0]["location"], want)
+	}
+	if _, ok := list[1]["location"]; ok {
+		t.Errorf("finding without a location has one: %v", list[1])
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/findings/5", nil))
+	if body := decodeRecorder(t, rec); !reflect.DeepEqual(body["location"], want) {
+		t.Errorf("detail location = %v, want %v", body["location"], want)
 	}
 }
 

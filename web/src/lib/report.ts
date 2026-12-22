@@ -1,3 +1,4 @@
+import { formatLocation } from './format'
 import type { Activity, Asset, EngagementData, EngagementGoal, Finding, GraphNode, Hint } from './types'
 
 export function hintLabel(h: GraphNode): string {
@@ -22,12 +23,33 @@ export function hintStatus(h: Hint): string {
   return h.state
 }
 
-const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'] as const
+// inlineCode matches inlineCode in report/findings.go: target-supplied text
+// cannot close the code span or break out of its line.
+export function inlineCode(s: string): string {
+  let text = s.trim().split(/\s+/).join(' ')
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map(r => r.length))
+  const fence = '`'.repeat(longest + 1)
+  if (text.startsWith('`') || text.endsWith('`')) text = ` ${text} `
+  return fence + text + fence
+}
 
-function sortBySeverity(findings: Finding[]): Finding[] {
-  return [...findings].sort(
-    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity),
-  )
+const SEVERITY_ORDER: readonly string[] = ['critical', 'high', 'medium', 'low', 'info']
+
+export function severityRank(severity: string): number {
+  const i = SEVERITY_ORDER.indexOf(severity)
+  return i < 0 ? SEVERITY_ORDER.length : i
+}
+
+// An unknown severity sorts last in either direction.
+export function compareSeverity(a: string, b: string, dir: 1 | -1 = 1): number {
+  const ra = severityRank(a)
+  const rb = severityRank(b)
+  if (ra === SEVERITY_ORDER.length || rb === SEVERITY_ORDER.length) return ra - rb
+  return dir * (ra - rb)
+}
+
+export function sortBySeverity(findings: Finding[]): Finding[] {
+  return [...findings].sort((a, b) => compareSeverity(a.severity, b.severity))
 }
 
 export function generateReport(findings: Finding[], engagementData?: EngagementData): string {
@@ -61,6 +83,7 @@ export function generateReport(findings: Finding[], engagementData?: EngagementD
   for (const f of sorted) {
     md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
     md += `${f.summary}\n\n`
+    if (f.location) md += `- **Endpoint:** ${inlineCode(formatLocation(f.location))}\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.dismissed) md += `- **Dismissed**\n`
@@ -156,6 +179,7 @@ export function generateFullReport(
   for (const f of active) {
     md += `### ${f.vulnclass} [${f.severity.toUpperCase()}]\n\n`
     md += `${f.summary}\n\n`
+    if (f.location) md += `- **Endpoint:** ${inlineCode(formatLocation(f.location))}\n`
     md += `- **Status:** ${f.status}\n`
     if (f.node_id) md += `- **Node:** ${f.node_id}\n`
     if (f.superseded_by_reopen) md += `- **Superseded:** intent #${f.superseded_by_reopen} was reopened for a redo\n`

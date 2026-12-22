@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/api"
 )
 
 func TestPrintWebInfo(t *testing.T) {
@@ -148,5 +150,29 @@ func TestWebMCPTokenPersists(t *testing.T) {
 	}
 	if fixed, err := webMCPToken(dir, ""); err != nil || len(fixed) != 64 {
 		t.Fatalf("malformed file not replaced: %q %v", fixed, err)
+	}
+}
+
+func TestWebInfoEgress(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		inImage bool
+		mode    string
+		want    string
+	}{
+		{"outside image, mode scope", false, "scope", ""},
+		{"outside image, mode off", false, "off", ""},
+		{"outside image, mode empty", false, "", ""},
+		{"in image, mode scope", true, "scope", api.EgressScope},
+		{"in image, mode proxy", true, "proxy", api.EgressProxy},
+		{"in image, mode off", true, "off", api.EgressOff},
+		{"in image, mode empty", true, "", api.EgressOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(string) string { return tc.mode }
+			if got := webInfoEgress(tc.inImage, getenv); got != tc.want {
+				t.Errorf("webInfoEgress(%v, %q) = %q, want %q", tc.inImage, tc.mode, got, tc.want)
+			}
+		})
 	}
 }

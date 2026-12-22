@@ -22,6 +22,10 @@ func (m *mockStore) ListUntestedAssets(_ context.Context, _ int64, _ string, _, 
 	return nil, 0, nil
 }
 
+func (m *mockStore) CountAssetsByType(_ context.Context, _ int64) (map[string]int, error) {
+	return nil, nil
+}
+
 func (m *mockStore) ListCompanies(_ context.Context) ([]Company, error) {
 	return nil, nil
 }
@@ -42,7 +46,7 @@ func (m *mockStore) ListFindings(_ context.Context, _ int64) ([]Finding, error) 
 	return nil, nil
 }
 
-func (m *mockStore) FindingExists(_ context.Context, _ int64) (bool, error) {
+func (m *mockStore) FindingExists(_ context.Context, _, _ int64) (bool, error) {
 	return true, nil
 }
 
@@ -67,15 +71,15 @@ func (m *mockStore) UpdateNodeState(_ context.Context, _ int64, _ string) error 
 	return nil
 }
 
-func (m *mockStore) ProveGoal(_ context.Context, _, _ int64) error {
+func (m *mockStore) ProveGoal(_ context.Context, _, _, _ int64) error {
 	return nil
 }
 
-func (m *mockStore) ClaimIntent(_ context.Context, id int64, owner string, lease time.Duration) (*IntentClaim, error) {
+func (m *mockStore) ClaimIntent(_ context.Context, _, id int64, owner string, lease time.Duration) (*IntentClaim, error) {
 	return &IntentClaim{NodeID: id, Owner: owner, ExpiresAt: time.Now().Add(lease)}, nil
 }
 
-func (m *mockStore) RenewIntentClaims(_ context.Context, _ []int64, _ string, _ time.Duration) error {
+func (m *mockStore) RenewIntentClaims(_ context.Context, _ int64, _ []int64, _ string, _ time.Duration) error {
 	return nil
 }
 
@@ -113,6 +117,10 @@ func (m *mockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]No
 
 func (m *mockStore) NodeDetail(_ context.Context, _ int64) (*Node, error) {
 	return &Node{ID: 1, Kind: "fact", State: "confirmed"}, nil
+}
+
+func (m *mockStore) ExplorationNode(ctx context.Context, _, id int64) (*Node, error) {
+	return m.NodeDetail(ctx, id)
 }
 
 func (m *mockStore) AddEdge(_ context.Context, _ int64, _ string, _ int64) error {
@@ -202,7 +210,7 @@ func (m *mockStore) CheckScope(_ context.Context, _ int64, targets []string) ([]
 	return out, nil
 }
 
-func (m *mockStore) UpdateNodeFields(_ context.Context, _ int64, _ string, _ map[string]any) error {
+func (m *mockStore) UpdateNodeFields(_ context.Context, _, _ int64, _ string, _ map[string]any) error {
 	return nil
 }
 
@@ -246,6 +254,10 @@ func (m *mockStore) ListCredentials(_ context.Context, _ int64) ([]Credential, e
 	return nil, nil
 }
 
+func (m *mockStore) CredentialPasswords(context.Context, int64) ([]string, int, error) {
+	return nil, 0, nil
+}
+
 func (m *mockStore) RecordCoverage(_ context.Context, _ int64, _ CoverageEntry) error {
 	return nil
 }
@@ -266,7 +278,7 @@ func (m *mockStore) ListFindingsForReport(_ context.Context, _ int64) ([]ReportF
 	return nil, nil
 }
 
-func (m *mockStore) BindFindingTraffic(_ context.Context, _ int64, _, _, _ string, _ int) error {
+func (m *mockStore) BindFindingTraffic(_ context.Context, _, _ int64, _, _, _ string, _ int) error {
 	return nil
 }
 
@@ -274,8 +286,63 @@ func (m *mockStore) ListFindingTraffic(_ context.Context, _ int64) ([]TrafficBin
 	return nil, nil
 }
 
+func (m *mockStore) TaskFinding(_ context.Context, _, _ int64) (*TaskFinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) BindFindingEvidence(_ context.Context, _, _ int64, _, _ string, _ int) error {
+	return nil
+}
+
+func (m *mockStore) ListFindingEvidence(_ context.Context, _ int64) ([]EvidenceBinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) ListFindingEvidenceByFinding(_ context.Context, _ []int64) (map[int64][]EvidenceBinding, error) {
+	return nil, nil
+}
+
+func (m *mockStore) FindingEvidenceCount(_ context.Context, _ int64) (int, error) {
+	return 0, nil
+}
+
+func (m *mockStore) EvidenceBindingFinding(_ context.Context, _ int64, _ string) (int64, error) {
+	return 0, nil
+}
+
+func (m *mockStore) LiveFinding(_ context.Context, _, findingID int64) (int64, error) {
+	return findingID, nil
+}
+
+func (m *mockStore) ListFindingTrafficByFinding(_ context.Context, _ []int64) (map[int64][]TrafficBinding, error) {
+	return nil, nil
+}
 func (m *mockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
 	return nil, nil
+}
+
+func (m *mockStore) StartCommandCapture(_ context.Context, _ int64, _, _ string, _ []byte) (int64, error) {
+	return 1, nil
+}
+
+func (m *mockStore) FinishCommandCapture(_ context.Context, _ int64, _, _ string, _ int64) error {
+	return nil
+}
+
+func (m *mockStore) RecordAgentInput(_ context.Context, _ int64, _ []byte) error {
+	return nil
+}
+
+func (m *mockStore) CommandCapture(_ context.Context, _ int64, _ string) (*CommandCapture, error) {
+	return nil, nil
+}
+
+func (m *mockStore) EvidenceCaptureCommands(_ context.Context, _ []string) (map[string]string, error) {
+	return nil, nil
+}
+
+func (m *mockStore) EachCaptureInput(_ context.Context, _ time.Time, _ func([]byte)) error {
+	return nil
 }
 
 func (m *mockStore) FindingTrafficCount(_ context.Context, _ int64) (int, error) {
@@ -310,11 +377,11 @@ func (m *mockStore) FindPotentialDuplicates(_ context.Context, _ int64, _, _ str
 	return nil, nil
 }
 
-func (m *mockStore) MergeFindings(_ context.Context, _ int64, _ []int64) (*MergedFinding, error) {
+func (m *mockStore) MergeFindings(_ context.Context, _, _ int64, _ []int64) (*MergedFinding, error) {
 	return nil, nil
 }
 
-func (m *mockStore) DismissFinding(_ context.Context, _ int64, _ string) error {
+func (m *mockStore) DismissFinding(_ context.Context, _, _ int64, _ string) error {
 	return nil
 }
 
@@ -435,6 +502,58 @@ func TestGraphOverviewOperatingModeAutonomous(t *testing.T) {
 	}
 	if !strings.HasPrefix(result.Content, `{"operating_mode":"`+overviewOperatingMode+`"`) {
 		t.Fatalf("expected content to lead with the operating mode, got: %s", result.Content)
+	}
+}
+
+func TestGraphOverviewSOWWarningApproaching(t *testing.T) {
+	future := time.Now().Add(2 * time.Hour)
+	EndTime = &future
+	t.Cleanup(func() { EndTime = nil })
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
+	if !strings.Contains(result.Content, `"time_remaining":"`) {
+		t.Errorf("expected time_remaining in result: %s", result.Content)
+	}
+	if !strings.Contains(result.Content, `"end_time":"`) {
+		t.Errorf("expected end_time in result: %s", result.Content)
+	}
+}
+
+func TestGraphOverviewSOWWarningExpired(t *testing.T) {
+	past := time.Now().Add(-1 * time.Hour)
+	EndTime = &past
+	t.Cleanup(func() { EndTime = nil })
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
+	if !strings.Contains(result.Content, "SOW window has ended") {
+		t.Errorf("expected SOW expired warning: %s", result.Content)
+	}
+}
+
+func TestGraphOverviewNoSOWWarningWhenNotSet(t *testing.T) {
+	EndTime = nil
+	reg := NewRegistry()
+	RegisterAll(reg, &mockStore{}, 1, 1)
+	tool, _ := reg.Lookup("graph_overview")
+	result, err := tool.Run(context.Background(), json.RawMessage("{}"))
+	if err != nil || result.IsError {
+		t.Fatalf("graph_overview: %v %s", err, result.Content)
+	}
+	if strings.Contains(result.Content, "end_time") {
+		t.Errorf("unexpected end_time in result without EndTime set: %s", result.Content)
+	}
+	if strings.Contains(result.Content, "sow_warning") {
+		t.Errorf("unexpected sow_warning in result without EndTime set: %s", result.Content)
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,6 +126,12 @@ func (s *Store) ExportEngagementData(ctx context.Context, taskID int64) (*tools.
 		}
 		export.TargetChanges = append(export.TargetChanges, m)
 	}
+
+	captures, err := s.exportCommandCaptures(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("export command captures: %w", err)
+	}
+	export.CommandCaptures = captures
 
 	return export, nil
 }
@@ -305,7 +313,7 @@ func (s *Store) exportAssets(ctx context.Context, taskID int64) ([]map[string]an
 func (s *Store) exportFindings(ctx context.Context, taskID int64) ([]map[string]any, error) {
 	rows, err := s.QueryContext(ctx,
 		`SELECT id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status,
-		        merged_into, dismissed, dismiss_reason
+		        merged_into, dismissed, dismiss_reason, method, path, parameter, operation
 		 FROM findings WHERE task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -319,8 +327,10 @@ func (s *Store) exportFindings(ctx context.Context, taskID int64) ([]map[string]
 		var vulnclass, name, severity, summary, evidence, worker, status, dismissReason string
 		var assetIDs json.RawMessage
 		var dismissed bool
+		var loc tools.FindingLocation
 		if err := rows.Scan(&id, &nodeID, &vulnclass, &name, &severity, &summary, &evidence, &worker,
-			&assetIDs, &status, &mergedInto, &dismissed, &dismissReason); err != nil {
+			&assetIDs, &status, &mergedInto, &dismissed, &dismissReason,
+			&loc.Method, &loc.Path, &loc.Parameter, &loc.Operation); err != nil {
 			return nil, err
 		}
 		m := map[string]any{
@@ -354,6 +364,11 @@ func (s *Store) exportFindings(ctx context.Context, taskID int64) ([]map[string]
 		if dismissed {
 			m["dismissed"] = true
 			m["dismiss_reason"] = dismissReason
+		}
+		for k, v := range map[string]string{"method": loc.Method, "path": loc.Path, "parameter": loc.Parameter, "operation": loc.Operation} {
+			if v != "" {
+				m[k] = v
+			}
 		}
 		out = append(out, m)
 	}
@@ -538,6 +553,60 @@ func (s *Store) exportCompanies(ctx context.Context, taskID int64) ([]map[string
 	return out, nil
 }
 
+func (s *Store) exportCommandCaptures(ctx context.Context, taskID int64) ([]map[string]any, error) {
+	rows, err := s.QueryContext(ctx,
+		`SELECT id, evidence_id, command, description, sha256, output_offset, finished_at
+		 FROM command_captures
+		 WHERE task_id = $1 AND finished_at IS NOT NULL AND evidence_id IS NOT NULL
+		 ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []map[string]any
+	for rows.Next() {
+		var id, outputOffset int64
+		var evidenceID, command, description, sha256 string
+		var finishedAt time.Time
+		if err := rows.Scan(&id, &evidenceID, &command, &description, &sha256, &outputOffset, &finishedAt); err != nil {
+			return nil, err
+		}
+		m := map[string]any{
+			"id":            id,
+			"evidence_id":   evidenceID,
+			"command":       command,
+			"sha256":        sha256,
+			"output_offset": outputOffset,
+			"finished_at":   finishedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if description != "" {
+			m["description"] = description
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// importNodePayload returns the payload JSON stored for an imported node. A
+// fact's server-set verification keys name traffic and captures on the
+// exporting server, and factVerified trusts them, so they are dropped rather
+// than carried across: an imported fact stays unverified until it is bound
+// again here.
+func importNodePayload(kind string, payload any) []byte {
+	if m, ok := payload.(map[string]any); ok && kind == KindFact {
+		clean := maps.Clone(m)
+		delete(clean, tools.FactVerifiedTraffic)
+		delete(clean, tools.FactVerifiedEvidence)
+		payload = clean
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return []byte("{}")
+	}
+	return raw
+}
+
 func (s *Store) ImportEngagementData(ctx context.Context, data *tools.EngagementExport) (int64, int64, error) {
 	if data.Version < 1 {
 		return 0, 0, fmt.Errorf("unsupported export version %d", data.Version)
@@ -576,8 +645,8 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		if oldID > 0 {
 			companyIDMap[oldID] = newID
 		}
-		var enforced bool
-		if err := tx.QueryRowContext(ctx, `SELECT `+companyScopeEnforcedSQL, newID).Scan(&enforced); err != nil {
+		hold, auto, err := s.companyScopeApproval(ctx, tx, newID)
+		if err != nil {
 			return 0, 0, fmt.Errorf("import company %q: %w", name, err)
 		}
 		lines, _ := c["scope"].([]any)
@@ -599,12 +668,9 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 				} else {
 					netVal = value
 				}
-				if enforced && !pending {
-					if s.agentScopeAutoApprove {
-						autoApproved = true
-					} else {
-						pending = true
-					}
+				if !pending {
+					pending = hold
+					autoApproved = autoApproved || auto
 				}
 			default:
 				valueVal = value
@@ -636,11 +702,22 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		origin := exportMapString(n, "origin")
 		priority := int(exportMapFloat64(n, "priority"))
 
+		if kind == KindHint && (origin == tools.OriginWebUI || origin == "human") {
+			// A hint carries operator authority only on the server the operator
+			// typed it into, and factVerified reads a web-ui hint as operator
+			// direction. An imported hint is an agent hint, as migration 0012
+			// rewrote the older human ones.
+			origin = tools.OriginAgent
+		}
+		if kind == KindGoal && state == "met" {
+			// A bundle may carry goals its own server proved; those proofs do
+			// not exist here, so the goal arrives unproven.
+			state = "open"
+		}
+
 		payloadRaw := []byte("{}")
 		if p, ok := n["payload"]; ok {
-			if raw, err := json.Marshal(p); err == nil {
-				payloadRaw = raw
-			}
+			payloadRaw = importNodePayload(kind, p)
 		}
 
 		var newID int64
@@ -734,6 +811,12 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 		if newFrom == 0 || newTo == 0 {
 			continue
 		}
+		if rel == RelProves {
+			// Proof edges are not imported: the imported evidence behind them
+			// is unverified on this server, so carrying the edge over would let
+			// a bundle mark its own goals met.
+			continue
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
 			 VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
@@ -782,21 +865,54 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			dismissed, _ = v.(bool)
 		}
 
+		severity, ok := tools.NormalizeSeverity(exportMapString(f, "severity"))
+		if !ok {
+			return 0, 0, fmt.Errorf("import finding (old id %d): severity %q is not valid (use critical/high/medium/low)", exportMapInt64(f, "id"), exportMapString(f, "severity"))
+		}
+
+		loc := tools.FindingLocation{
+			Method: exportMapString(f, "method"), Path: exportMapString(f, "path"),
+			Parameter: exportMapString(f, "parameter"), Operation: exportMapString(f, "operation"),
+		}.Normalized()
+
+		worker := exportMapString(f, "worker")
+		status := exportMapString(f, "status")
+		// A scanner import is a lead wherever it came from: a bundle from an
+		// older server stores it pending and carries no status key on the node,
+		// and importing it as pending would let it prove a goal here.
+		lead := status == FindingStatusLead || strings.HasPrefix(worker, "scanner:")
+		if lead {
+			status = FindingStatusLead
+		}
+
 		var newID int64
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, dismissed, dismiss_reason)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '', $11, $12) RETURNING id`,
+			`INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, dismissed, dismiss_reason,
+			                      method, path, parameter, operation)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '', $11, $12, $13, $14, $15, $16) RETURNING id`,
 			taskID, nullID(newNodeID),
 			exportMapString(f, "vulnclass"), exportMapString(f, "name"),
-			exportMapString(f, "severity"), exportMapString(f, "summary"),
-			exportMapString(f, "evidence"), exportMapString(f, "worker"),
-			assetIDsJSON, exportMapString(f, "status"),
+			severity, exportMapString(f, "summary"),
+			exportMapString(f, "evidence"), worker,
+			assetIDsJSON, status,
 			dismissed, exportMapString(f, "dismiss_reason"),
+			loc.Method, loc.Path, loc.Parameter, loc.Operation,
 		).Scan(&newID); err != nil {
 			return 0, 0, fmt.Errorf("import finding: %w", err)
 		}
 		if newNodeID > 0 {
-			if _, err := tx.ExecContext(ctx,
+			// prove_goal reads the finding id and the lead marker off the node,
+			// so an imported lead carries both.
+			if lead {
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE exploration_nodes
+					    SET payload = jsonb_set(jsonb_set(payload, '{finding_id}', to_jsonb($1::bigint)), '{status}', to_jsonb($2::text))
+					  WHERE id = $3 AND payload->'finding_id' IS NOT NULL`,
+					newID, FindingStatusLead, newNodeID,
+				); err != nil {
+					return 0, 0, fmt.Errorf("import finding node payload: %w", err)
+				}
+			} else if _, err := tx.ExecContext(ctx,
 				`UPDATE exploration_nodes SET payload = jsonb_set(payload, '{finding_id}', to_jsonb($1::bigint))
 				 WHERE id = $2 AND payload->'finding_id' IS NOT NULL`,
 				newID, newNodeID,
@@ -819,6 +935,12 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			`UPDATE findings SET merged_into = $1 WHERE id = $2`, newTarget, newID); err != nil {
 			return 0, 0, fmt.Errorf("import finding merge: %w", err)
 		}
+	}
+	if err := fingerprintImportedFindings(ctx, tx, taskID); err != nil {
+		return 0, 0, fmt.Errorf("import finding fingerprints: %w", err)
+	}
+	if err := setFindingNodeLocationsTx(ctx, tx, slices.Collect(maps.Values(findingIDMap))); err != nil {
+		return 0, 0, err
 	}
 
 	for _, c := range data.Credentials {
@@ -1051,6 +1173,48 @@ func exportToStringSlice(v any) []string {
 		return out
 	case []string:
 		return s
+	}
+	return nil
+}
+
+// fingerprintImportedFindings gives the live findings of a newly imported
+// engagement their fingerprints. Where several share one, the oldest gets it,
+// as it did when the later ones were reported with distinct: true, and
+// findings superseded by a reopen get none, as reopening cleared theirs.
+func fingerprintImportedFindings(ctx context.Context, tx *sql.Tx, taskID int64) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT f.id, f.vulnclass, f.asset_ids, f.method, f.path, f.parameter, f.operation
+		FROM findings f
+		WHERE f.task_id = $1 AND f.merged_into IS NULL AND f.dismissed = false AND f.path <> ''
+		  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = f.node_id AND n.payload ? 'superseded_by_reopen')
+		ORDER BY f.id`, taskID)
+	if err != nil {
+		return err
+	}
+	holders := map[string]int64{}
+	for rows.Next() {
+		var id int64
+		var vulnclass string
+		var rawAssets []byte
+		var loc tools.FindingLocation
+		if err := rows.Scan(&id, &vulnclass, &rawAssets, &loc.Method, &loc.Path, &loc.Parameter, &loc.Operation); err != nil {
+			rows.Close()
+			return err
+		}
+		var assets []int64
+		_ = json.Unmarshal(rawAssets, &assets)
+		if fp := tools.FindingFingerprint(vulnclass, assets, loc); fp != "" && holders[fp] == 0 {
+			holders[fp] = id
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for fp, id := range holders {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET fingerprint = $2 WHERE id = $1`, id, fp); err != nil {
+			return err
+		}
 	}
 	return nil
 }

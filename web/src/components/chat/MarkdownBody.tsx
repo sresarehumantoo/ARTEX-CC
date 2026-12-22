@@ -20,6 +20,13 @@ export function MarkdownBody({ text, className }: { text: string; className?: st
           a: ({ node: _node, ...props }) => (
             <a {...props} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2" />
           ),
+          // Never load: target-steered text could beacon data out through an image URL.
+          img: ({ alt, src }) => (
+            <span className="text-muted-foreground">
+              {alt ? `${alt} ` : null}
+              {typeof src === 'string' && src ? <span className="font-mono text-xs break-all">{src}</span> : null}
+            </span>
+          ),
           p: ({ node: _node, ...props }) => <p {...props} className="whitespace-pre-wrap" />,
           ul: ({ node: _node, ...props }) => <ul {...props} className="list-disc space-y-1 pl-5" />,
           ol: ({ node: _node, ...props }) => <ol {...props} className="list-decimal space-y-1 pl-5" />,

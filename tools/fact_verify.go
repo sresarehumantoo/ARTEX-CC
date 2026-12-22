@@ -12,6 +12,11 @@ import (
 // writes it: record_fact builds its payload from named fields.
 const FactVerifiedTraffic = "verified_traffic_id"
 
+// FactVerifiedEvidence is the fact payload key bind_fact_evidence sets to the
+// capture_command_output evidence whose output contains the fact's evidence
+// quote. Like FactVerifiedTraffic, only the server writes it.
+const FactVerifiedEvidence = "verified_evidence_id"
+
 // minEvidenceQuote is the shortest normalized evidence quote bind_fact_traffic
 // accepts, so a fragment such as "200" or "admin" cannot match by chance.
 const minEvidenceQuote = 12
@@ -21,10 +26,14 @@ func normalizeQuote(s string) string {
 }
 
 // factVerified reports whether a fact may prove a goal: its evidence quote was
-// found in a recorded exchange, or it is operator input whose summary an
-// operator's web UI hint contains. why says how to verify it otherwise.
+// found in a recorded exchange or in captured command output, or it is
+// operator input whose summary an operator's web UI hint contains. why says
+// how to verify it otherwise.
 func factVerified(ctx context.Context, store Store, explorationID int64, fact *Node) (ok bool, why string, err error) {
 	if id, _ := fact.Payload[FactVerifiedTraffic].(string); id != "" {
+		return true, "", nil
+	}
+	if id, _ := fact.Payload[FactVerifiedEvidence].(string); id != "" {
 		return true, "", nil
 	}
 	source, _ := fact.Payload["source"].(string)
@@ -46,17 +55,41 @@ func factVerified(ctx context.Context, store Store, explorationID int64, fact *N
 		}
 		return false, "its summary is not contained in any operator hint from the web UI", nil
 	}
-	return false, "bind it to the recorded exchange its evidence quotes with bind_fact_traffic, or prove the goal with a finding", nil
+	return false, "bind it to the recorded exchange its evidence quotes with bind_fact_traffic, or to the capture_command_output evidence it quotes with bind_fact_evidence, or prove the goal with a finding", nil
 }
 
-func makeBindFactTraffic(store Store, exchangeText func(id string) (string, error)) Tool {
+// verifiedFields is the payload merge that marks fact verified under key. A
+// tool_output or target_response fact that left its confidence unset is
+// labeled observed: the server has now seen its quote, so the label is all
+// prove_goal would still be missing.
+func verifiedFields(fact *Node, key, id string) (merge map[string]any, observed bool) {
+	merge = map[string]any{key: id}
+	confidence, _ := fact.Payload["confidence"].(string)
+	source, _ := fact.Payload["source"].(string)
+	if strings.TrimSpace(confidence) == "" && (source == "tool_output" || source == "target_response") {
+		merge["confidence"] = "observed"
+		observed = true
+	}
+	return merge, observed
+}
+
+func verifiedMessage(factID int64, against string, observed bool) string {
+	msg := fmt.Sprintf("fact %d verified against %s", factID, against)
+	if observed {
+		msg += "; its confidence was unset and is now observed"
+	}
+	return msg
+}
+
+func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id string) (string, error)) Tool {
 	return Tool{
 		Name:     "bind_fact_traffic",
 		Category: CategoryExploration,
 		Description: "Verify a fact against captured traffic so it can prove a goal. " +
 			"The server reads the exchange and checks that the fact's evidence line appears in its request or response " +
 			"(case and whitespace ignored; decoded body; at least " + fmt.Sprint(minEvidenceQuote) + " characters). " +
-			"On a match the fact is marked verified; prove_goal accepts a fact only when it is verified this way, " +
+			"On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed; " +
+			"prove_goal accepts a fact only when it is verified this way or with bind_fact_evidence, " +
 			"or when it is operator_input whose summary an operator hint contains. " +
 			"Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id.",
 		Schema: obj(map[string]any{
@@ -76,7 +109,7 @@ func makeBindFactTraffic(store Store, exchangeText func(id string) (string, erro
 			if factID <= 0 || trafficID == "" {
 				return errResult("fact_id and traffic_id are required"), nil
 			}
-			node, err := store.NodeDetail(ctx, factID)
+			node, err := store.ExplorationNode(ctx, explorationID, factID)
 			if err != nil || node == nil || node.Kind != KindFact {
 				return errResult("fact_id must be a fact node"), nil
 			}
@@ -92,10 +125,11 @@ func makeBindFactTraffic(store Store, exchangeText func(id string) (string, erro
 			if !strings.Contains(normalizeQuote(text), quote) {
 				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (bodies stored as blobs are not searched)", factID, trafficID)), nil
 			}
-			if err := store.UpdateNodeFields(ctx, factID, "", map[string]any{FactVerifiedTraffic: trafficID}); err != nil {
+			merge, observed := verifiedFields(node, FactVerifiedTraffic, trafficID)
+			if err := store.UpdateNodeFields(ctx, explorationID, factID, "", merge); err != nil {
 				return errResult("bind_fact_traffic failed: " + err.Error()), nil
 			}
-			return textResult(fmt.Sprintf("fact %d verified against exchange %s", factID, trafficID)), nil
+			return textResult(verifiedMessage(factID, "exchange "+trafficID, observed)), nil
 		},
 	}
 }

@@ -9,11 +9,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func sortExportFindings(fs []*ExportFinding) {
 	sort.SliceStable(fs, func(i, j int) bool {
-		ri, rj := sevRank[fs[i].Severity], sevRank[fs[j].Severity]
+		ri, rj := sevRank(fs[i].Severity), sevRank(fs[j].Severity)
 		if ri != rj {
 			return ri < rj
 		}
@@ -36,7 +37,7 @@ func FindingsMarkdown(fs []*ExportFinding, generatedAt time.Time) string {
 
 	counts := map[string]int{}
 	for _, f := range items {
-		counts[f.Severity]++
+		counts[strings.ToLower(strings.TrimSpace(f.Severity))]++
 	}
 	b.WriteString("## Summary\n\n")
 	b.WriteString("| Severity | Count |\n| --- | --- |\n")
@@ -68,7 +69,7 @@ func FindingsMarkdown(fs []*ExportFinding, generatedAt time.Time) string {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
 		if e := strings.TrimSpace(f.Evidence); e != "" {
-			fmt.Fprintf(&b, "**Evidence:**\n\n```\n%s\n```\n\n", e)
+			fmt.Fprintf(&b, "**Evidence:**\n\n%s\n", fencedBlock(e))
 		}
 		b.WriteString(detailedReportFull(f.Report, "**Detailed report:**"))
 		b.WriteString("---\n\n")
@@ -94,7 +95,7 @@ func SingleFindingMarkdown(f *ExportFinding, generatedAt time.Time) string {
 		fmt.Fprintf(&b, "## Summary\n\n%s\n\n", s)
 	}
 	if e := strings.TrimSpace(f.Evidence); e != "" {
-		fmt.Fprintf(&b, "## Evidence\n\n```\n%s\n```\n\n", e)
+		fmt.Fprintf(&b, "## Evidence\n\n%s\n", fencedBlock(e))
 	}
 	b.WriteString(detailedReportFull(f.Report, "## Detailed Report"))
 	return b.String()
@@ -129,27 +130,63 @@ func FindingsCSV(fs []*ExportFinding) []byte {
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
-			csvCell(exportFindingTitle(f)),
-			csvCell(f.VulnClass),
-			csvCell(nz(f.Severity, "info")),
-			csvCell(nz(f.Status, "pending")),
-			csvCell(nz(f.ReportState, "none")),
-			csvCell(f.TaskDescription),
-			csvCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
-			csvCell(strings.TrimSpace(f.Summary)),
+			CSVCell(exportFindingTitle(f)),
+			CSVCell(f.VulnClass),
+			CSVCell(nz(f.Severity, "info")),
+			CSVCell(nz(f.Status, "pending")),
+			CSVCell(nz(f.ReportState, "none")),
+			CSVCell(f.TaskDescription),
+			CSVCell(f.CreatedAt.Format("2006-01-02 15:04:05")),
+			CSVCell(strings.TrimSpace(f.Summary)),
 		})
 	}
 	w.Flush()
 	return buf.Bytes()
 }
 
-func csvCell(s string) string {
-	if s == "" {
-		return s
-	}
-	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
+// CSVCell keeps a spreadsheet from reading s as a formula by quoting a
+// leading character on OWASP's CSV injection list: =, +, -, @, tab, carriage
+// return, line feed or the full-width ＝, ＋, －, ＠.
+func CSVCell(s string) string {
+	r, _ := utf8.DecodeRuneInString(s)
+	switch r {
+	case '=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠':
 		return "'" + s
 	}
 	return s
+}
+
+// inlineCode is fencedBlock for a code span on one line.
+func inlineCode(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
+}
+
+// fencedBlock wraps s in a code fence longer than any backtick run inside it,
+// so target-controlled evidence cannot close the block and render as Markdown.
+func fencedBlock(s string) string {
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", max(3, longest+1))
+	return fence + "\n" + s + "\n" + fence + "\n"
 }

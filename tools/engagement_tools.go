@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 func RegisterEngagementTools(reg *Registry, store Store, taskID, explorationID int64) {
@@ -13,7 +14,7 @@ func RegisterEngagementTools(reg *Registry, store Store, taskID, explorationID i
 	reg.Register(makeEngagementStatus(store, taskID, explorationID))
 	reg.Register(makeGoalMet(store, taskID, explorationID))
 	reg.Register(makeUpdateEngagement(store, taskID))
-	reg.Register(makeDeleteEngagement(store))
+	reg.Register(makeDeleteEngagement(store, taskID))
 	reg.Register(makeEngagementActivity(store, explorationID))
 	reg.Register(makeListCoverageGaps(store, taskID, explorationID))
 }
@@ -100,7 +101,7 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 		Category: CategoryEngagement,
 		Description: "Mark the entire engagement as complete. Call this when all goals have been proved and the engagement is finished. " +
 			"Sets the engagement status to achieved. Provide an optional summary of what was accomplished. " +
-			"Restore every recorded target change first; the result warns about any still unrestored.",
+			"Restore every recorded target change first; unrestored changes block sign-off.",
 		Schema: obj(map[string]any{
 			"summary": str("optional summary of what was accomplished"),
 		}),
@@ -126,8 +127,17 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 				for i, c := range live {
 					ids[i] = c.ID
 				}
-				msg += fmt.Sprintf("\nWARNING: %d target change(s) are still unrestored (%s), so the hosts are not back in their original state. "+
-					"Restore them and call record_target_restore; generate_report lists them as not restored.", len(live), changeIDList(ids))
+				msg += fmt.Sprintf("\nBLOCKING: %d unrestored target change(s) (%s) block sign-off. "+
+					"The hosts are not back in their original state. "+
+					"Restore them and call record_target_restore before the engagement can be signed off.", len(live), changeIDList(ids))
+			}
+			if EndTime != nil {
+				remaining := time.Until(*EndTime)
+				if remaining <= 0 {
+					msg += "\nWARNING: the SOW window has ended"
+				} else {
+					msg += fmt.Sprintf("\nSOW window ends in %s", shortDuration(remaining))
+				}
 			}
 			return textResult(msg), nil
 		},
@@ -185,12 +195,13 @@ func makeUpdateEngagement(store Store, taskID int64) Tool {
 	}
 }
 
-func makeDeleteEngagement(store Store) Tool {
+func makeDeleteEngagement(store Store, activeTaskID int64) Tool {
 	return Tool{
 		Name:     "delete_engagement",
 		Category: CategoryEngagement,
 		Description: "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). " +
-			"This is irreversible. Both task_id and confirm=true are required.",
+			"This is irreversible. Both task_id and confirm=true are required. " +
+			"The active engagement cannot be deleted; switch_engagement to another one first.",
 		Schema: obj(map[string]any{
 			"task_id": intp("task id of the engagement to delete"),
 			"confirm": map[string]any{"type": "boolean", "description": "must be true to confirm deletion"},
@@ -209,6 +220,9 @@ func makeDeleteEngagement(store Store) Tool {
 			}
 			if !a.Confirm {
 				return errResult("confirm must be true to delete an engagement"), nil
+			}
+			if activeTaskID > 0 && taskID == activeTaskID {
+				return errResult(fmt.Sprintf("engagement %d is the active engagement; switch_engagement to another one first", taskID)), nil
 			}
 			if err := store.DeleteEngagement(ctx, taskID); err != nil {
 				return errResult(err.Error()), nil

@@ -2,18 +2,10 @@ import { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, Copy, Key, Search, Download } from 'lucide-react'
 import { getCredentials } from '../lib/api'
-import type { Credential } from '../lib/types'
-import { downloadFile } from '../lib/export'
+import { exportCredentialsCSV } from '../lib/export'
 import { cn } from '../lib/utils'
 import { CredentialsSkeleton } from '../components/skeletons/CredentialsSkeleton'
 import { toast } from 'sonner'
-
-function exportCredentialsCSV(creds: Credential[]) {
-  const headers = ['Domain', 'Username', 'Source', 'Note']
-  const rows = creds.map(c => [c.domain, c.username, c.source ?? '', c.note ?? ''])
-  const csv = [headers, ...rows].map(r => r.map(v => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n')
-  downloadFile(csv, `credentials-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv')
-}
 
 export default function Credentials() {
   const [filter, setFilter] = useState('')
@@ -154,7 +146,7 @@ export default function Credentials() {
               <button
                 type="button"
                 onClick={() => refetch()}
-                className="mt-2 text-xs font-medium text-rose-500 hover:text-rose-700 dark:hover:text-rose-300"
+                className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
               >
                 Try again
               </button>
@@ -173,14 +165,14 @@ export default function Credentials() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left min-w-[600px]">
+            <table className="w-full text-left text-sm min-w-[600px]">
               <thead>
                 <tr className="border-b border-border bg-muted">
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Domain</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Username</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Password</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Source</th>
-                  <th className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider">Note</th>
+                  <th className="px-3 py-2 font-semibold text-muted-foreground">Domain</th>
+                  <th className="px-3 py-2 font-semibold text-muted-foreground">Username</th>
+                  <th className="px-3 py-2 font-semibold text-muted-foreground">Password</th>
+                  <th className="px-3 py-2 font-semibold text-muted-foreground">Source</th>
+                  <th className="px-3 py-2 font-semibold text-muted-foreground">Note</th>
                 </tr>
               </thead>
               <tbody>
@@ -189,9 +181,9 @@ export default function Credentials() {
                     key={cred.id}
                     className="border-b border-border hover:bg-accent transition-colors"
                   >
-                    <td className="px-3 py-2 text-foreground text-xs">{cred.domain}</td>
-                    <td className="px-3 py-2 text-foreground text-xs font-mono">{cred.username}</td>
-                    <td className="px-3 py-2 text-xs">
+                    <td className="px-3 py-2 text-foreground">{cred.domain}</td>
+                    <td className="px-3 py-2 text-foreground font-mono">{cred.username}</td>
+                    <td className="px-3 py-2">
                       <div className="flex items-center gap-1.5">
                         <span className="text-sm text-foreground font-mono">
                           {revealed.has(cred.id) ? (cred.password ?? '') : '••••••••'}
@@ -218,8 +210,8 @@ export default function Credentials() {
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2 text-muted-foreground text-xs">{cred.source ?? ''}</td>
-                    <td className="px-3 py-2 text-muted-foreground text-xs">{cred.note ?? ''}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cred.source ?? ''}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cred.note ?? ''}</td>
                   </tr>
                 ))}
               </tbody>

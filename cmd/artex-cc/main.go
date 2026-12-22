@@ -177,8 +177,9 @@ func cookieSecure(env string) (*bool, error) {
 	return &b, nil
 }
 
-// agentScopeAutoApprove resolves the engagement's agent_scope_auto_approve
-// setting and ARTEX_AGENT_SCOPE_AUTO_APPROVE, which overrides it either way.
+// agentScopeAutoApprove resolves the agent_scope_auto_approve setting of the
+// engagement in .artex.json and ARTEX_AGENT_SCOPE_AUTO_APPROVE, which
+// overrides it either way. The result applies to that engagement only.
 // An unparsable env value is an error, so a typo cannot silently change who
 // approves scope.
 func agentScopeAutoApprove(engagement bool, env string) (bool, error) {
@@ -191,6 +192,56 @@ func agentScopeAutoApprove(engagement bool, env string) (bool, error) {
 		return false, fmt.Errorf("ARTEX_AGENT_SCOPE_AUTO_APPROVE=%q is not a boolean (use 1/true or 0/false)", env)
 	}
 	return b, nil
+}
+
+type autoApproveStore interface {
+	GetEngagement(ctx context.Context, id int64) (*tools.EngagementDetail, error)
+	SetAgentScopeAutoApprove(taskID int64)
+}
+
+// applyAgentScopeAutoApprove opts the engagement in .artex.json in to agent
+// scope auto-approve when on. It must still exist: after a database reset,
+// a new engagement that reuses its id has not opted in.
+func applyAgentScopeAutoApprove(ctx context.Context, s autoApproveStore, on bool, taskID int64) error {
+	if !on {
+		return nil
+	}
+	if taskID <= 0 {
+		slog.Warn("agent scope auto-approve is on but .artex.json names no engagement, so it applies to none")
+		return nil
+	}
+	eng, err := s.GetEngagement(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if eng == nil {
+		slog.Warn("agent scope auto-approve is on but the engagement in .artex.json does not exist, so it applies to none", "task_id", taskID)
+		return nil
+	}
+	s.SetAgentScopeAutoApprove(taskID)
+	slog.Warn("agent scope auto-approve is on: agents can widen this engagement's enforced scope without operator approval", "task_id", taskID)
+	return nil
+}
+
+type engagementLookup interface {
+	GetEngagement(ctx context.Context, id int64) (*tools.EngagementDetail, error)
+}
+
+// configuredEngagementMissing reports whether the engagement named in
+// .artex.json does not exist in this database, because it was deleted or
+// because the DSN points at another database. A taskID of 0 means no
+// engagement is configured, which is not "missing". A lookup error is returned
+// unchanged so the caller can tell a database failure (which should stop
+// startup) from a missing engagement (which should not).
+func configuredEngagementMissing(ctx context.Context, s engagementLookup, taskID int64) (bool, error) {
+	if taskID <= 0 {
+		return false, nil
+	}
+	eng, err := s.GetEngagement(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	return eng == nil, nil
 }
 
 // allowedHosts resolves --allowed-host and ARTEX_ALLOWED_HOSTS. Each value may
@@ -442,6 +493,7 @@ func cmdServe(args []string) {
 	auditDir := fs.String("audit-dir", "", "audit log directory (or ARTEX_AUDIT_DIR env, default <data>/audit)")
 	claudeBin := fs.String("claude-bin", "", "path to the claude CLI binary (or ARTEX_CLAUDE_BIN env, default claude)")
 	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
+	socksAddr := fs.String("socks5", "", "start a SOCKS5 listener on ADDR that records raw TCP streams (or ARTEX_SOCKS5 env; needs --proxy; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
 	noPlugins := fs.Bool("no-plugins", false, "disable plugin loading")
 	shutdownSecs := fs.Int("timeout", 30, "graceful shutdown timeout in seconds")
@@ -460,6 +512,13 @@ func cmdServe(args []string) {
 
 	if *claudeBin == "" {
 		*claudeBin = os.Getenv("ARTEX_CLAUDE_BIN")
+	}
+	if *socksAddr == "" {
+		*socksAddr = os.Getenv("ARTEX_SOCKS5")
+	}
+	if *socksAddr != "" && *proxyAddr == "" {
+		fmt.Fprintln(os.Stderr, "error: --socks5 (or ARTEX_SOCKS5) needs --proxy: the SOCKS5 listener records into the recording proxy's traffic store")
+		os.Exit(1)
 	}
 
 	if *listen == "" {
@@ -541,6 +600,24 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
+	missingEngagement, err := configuredEngagementMissing(ctx, s, engCfg.TaskID)
+	if err != nil {
+		slog.Error("failed to look up the configured engagement", "task_id", engCfg.TaskID, "err", err)
+		os.Exit(1)
+	}
+	if missingEngagement {
+		// Fail closed and loud: the engagement in .artex.json is not in this
+		// database, either deleted or behind the wrong DSN. Tools refuse every
+		// target in this state. Don't rebind or rewrite .artex.json: that could
+		// carry the old engagement's settings onto an unrelated one or silently
+		// repoint a mismatched DSN. Leave the fix to the operator, and name the
+		// DSN first, since `init` would overwrite a .artex.json that is right.
+		slog.Error("the engagement in .artex.json does not exist in this database; tools will refuse every target until this is fixed. "+
+			"Check that ARTEX_PG (or --pg) points at the database the engagement was created in. "+
+			"If it does, run `artex-cc init` to start a new engagement, or point .artex.json at an existing engagement",
+			"task_id", engCfg.TaskID)
+	}
+
 	auditLog, err := openAudit(*auditDir, *dataDir, engCfg.TaskID)
 	if err != nil {
 		slog.Error("failed to open audit log", "err", err)
@@ -552,9 +629,9 @@ func cmdServe(args []string) {
 		slog.Error("invalid agent scope auto-approve setting", "err", err)
 		os.Exit(1)
 	}
-	if autoScope {
-		s.SetAgentScopeAutoApprove(true)
-		slog.Warn("agent scope auto-approve is on: agents can widen the enforced scope without operator approval")
+	if err := applyAgentScopeAutoApprove(ctx, s, autoScope, engCfg.TaskID); err != nil {
+		slog.Error("failed to look up the agent scope auto-approve engagement", "err", err)
+		os.Exit(1)
 	}
 
 	var credentialKey []byte
@@ -620,6 +697,18 @@ func cmdServe(args []string) {
 	if autonomous {
 		slog.Info("graph_overview tells agents to work autonomously")
 	}
+	maskCredentials, err := boolEnv("ARTEX_MCP_MASK_CREDENTIALS", os.Getenv("ARTEX_MCP_MASK_CREDENTIALS"), false)
+	if err != nil {
+		slog.Error("invalid ARTEX_MCP_MASK_CREDENTIALS", "err", err)
+		os.Exit(1)
+	}
+	if maskCredentials {
+		slog.Info("tool results mask stored passwords of the current engagement")
+	}
+	if engCfg.EndTime != nil {
+		tools.EndTime = engCfg.EndTime
+		slog.Info("engagement SOW window end time set", "end_time", engCfg.EndTime.Format(time.RFC3339))
+	}
 	wrapupDefaults, err := api.ParseWrapupEnv(os.Getenv)
 	if err != nil {
 		slog.Error("invalid wrap-up setting", "err", err)
@@ -644,7 +733,6 @@ func cmdServe(args []string) {
 		}
 	}
 	execCfg.NoNewPrivs = execCfg.Drop && execEgressOn()
-	execCfg.Gate = api.CaptureGate(execCfg)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
 		return r.Score, r.Level, r.Reasons
@@ -661,6 +749,7 @@ func cmdServe(args []string) {
 
 	var t *traffic.Traffic
 	var proxyFailed atomic.Bool
+	var pscope *proxyScope
 	if *proxyAddr != "" {
 		proxyUser, proxyPass, proxyAuth := strings.Cut(os.Getenv("ARTEX_PROXY_AUTH"), ":")
 		proxyAuth = proxyAuth && proxyUser != "" && proxyPass != ""
@@ -674,6 +763,13 @@ func cmdServe(args []string) {
 				os.Exit(1)
 			}
 			slog.Warn("recording proxy listens beyond loopback; clients other than loopback must send proxy credentials", "addr", *proxyAddr)
+		}
+		if *socksAddr != "" && !traffic.LoopbackOnly(*socksAddr) {
+			if !proxyAuth {
+				slog.Error("--socks5 on a non-loopback address requires ARTEX_PROXY_AUTH=user:password", "addr", *socksAddr)
+				os.Exit(1)
+			}
+			slog.Warn("SOCKS5 listener listens beyond loopback; clients other than loopback must send proxy credentials", "addr", *socksAddr)
 		}
 		t, err = openTraffic(filepath.Join(*dataDir, "traffic"), *proxyAddr)
 		if err != nil {
@@ -705,6 +801,40 @@ func cmdServe(args []string) {
 		}
 		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr())...)
 		t.SetRefusals(refusals)
+		policy, err := traffic.ParseEgressPolicy(os.Getenv("ARTEX_EGRESS_POLICY"))
+		if err != nil {
+			slog.Error("invalid ARTEX_EGRESS_POLICY", "err", err)
+			os.Exit(1)
+		}
+		allow, err := traffic.EgressAllowList(os.Getenv("ARTEX_EGRESS_ALLOW"))
+		if err != nil {
+			slog.Error("invalid ARTEX_EGRESS_ALLOW", "err", err)
+			os.Exit(1)
+		}
+		t.SetEgressPolicy(policy, allow)
+		pscope = newProxyScope(t.SetScope, s.LoadScope, func() int64 { return engCfg.TaskID })
+		if err := pscope.refresh(ctx); err != nil {
+			if policy == traffic.EgressBlock {
+				slog.Error("reading the scope for the recording proxy failed", "err", err)
+				os.Exit(1)
+			}
+			slog.Warn("reading the scope for the recording proxy failed; destinations go unchecked until it is read", "err", err)
+		}
+		slog.Info("recording proxy checks destinations against the scope", "policy", policy, "allowed_hosts", allow)
+		if *socksAddr != "" {
+			var addr string
+			refusals, addr, err = startSOCKS5(t, *socksAddr, refusals)
+			if err != nil {
+				slog.Error("failed to start the SOCKS5 listener", "err", err)
+				os.Exit(1)
+			}
+			enrich.DialControl = refusals.Control
+			slog.Info("SOCKS5 listener started", "addr", addr)
+		}
+		execCfg.Proxies = []string{t.Addr()}
+		if a := t.SOCKS5Addr(); a != "" {
+			execCfg.Proxies = append(execCfg.Proxies, a)
+		}
 		absData, err := filepath.Abs(*dataDir)
 		if err == nil {
 			execCfg.Env, err = tools.ProxyEnv(absData, t.InternalProxyAddr(traffic.TagExec), t.CACertPath())
@@ -716,7 +846,8 @@ func cmdServe(args []string) {
 		go runProxy(t.Start, &proxyFailed, cancel)
 		slog.Info("recording proxy started", "addr", t.Addr(), "ca_cert", t.CACertPath())
 	}
-	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, execCfg, riskScorer)
+	execCfg.Gate = api.CaptureGate(execCfg)
+	tools.RegisterEvidenceTools(reg, evStore, s, engCfg.TaskID, engCfg.ExplorationID, execCfg, riskScorer)
 	if t != nil {
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 	}
@@ -766,6 +897,7 @@ func cmdServe(args []string) {
 	}
 	srvOpts = append(srvOpts, mcpserver.WithExecConfig(execCfg))
 	srvOpts = append(srvOpts, mcpserver.WithRiskScorer(riskScorer))
+	srvOpts = append(srvOpts, mcpserver.WithMaskCredentials(maskCredentials))
 	if t != nil {
 		srvOpts = append(srvOpts, mcpserver.WithTraffic(t))
 	}
@@ -811,7 +943,7 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 		apiOpts = append(apiOpts, api.WithApprovalTimeout(approvalTimeout))
-		if chatShell, err = setupRunnerShell(runner, *listen); err != nil {
+		if chatShell, err = setupRunnerShell(runner, *listen, os.Geteuid()); err != nil {
 			slog.Error("setting up the chat shell failed", "err", err)
 			os.Exit(1)
 		}
@@ -824,7 +956,7 @@ func cmdServe(args []string) {
 			if !agentProxy {
 				slog.Info("chat agents' own traffic bypasses the recording proxy (ARTEX_AGENT_PROXY); their Bash commands still use it")
 			}
-			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy})
+			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy, Listeners: execCfg.Proxies})
 		}
 		accounts := api.NewClaudeAccounts(*dataDir, credentialKey)
 		loginOpt, stop, err := claudeLoginOption(*dataDir, *claudeBin, accounts, os.Getenv)
@@ -834,7 +966,11 @@ func cmdServe(args []string) {
 		}
 		stopLogin = stop
 		apiOpts = append(apiOpts, api.WithRunner(runner), api.WithCaptureExec(execCfg), api.WithClaudeAccounts(accounts), loginOpt)
+		apiOpts = append(apiOpts, api.WithAudit(auditLog))
 		apiOpts = append(apiOpts, api.WithWrapupChanged(func() { srv.InvalidateWrapup() }))
+		if pscope != nil {
+			apiOpts = append(apiOpts, api.WithScopeChanged(pscope.changed))
+		}
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
 		if setupToken, err = restAPI.IssueSetupToken(); err != nil {
 			slog.Error("generating setup token failed", "err", err)
@@ -846,9 +982,9 @@ func cmdServe(args []string) {
 			slog.Warn("executors' curl and wget will read rc files from the workspace", "path", tools.ExecConfigDir, "err", err)
 		}
 	}
-	proxyListen := ""
+	proxyListen, socksListen := "", ""
 	if t != nil {
-		proxyListen = t.Addr()
+		proxyListen, socksListen = t.Addr(), t.SOCKS5Addr()
 	}
 	var egressFailed atomic.Bool
 	serveListen := *listen
@@ -856,7 +992,7 @@ func cmdServe(args []string) {
 		serveListen = ""
 	}
 	dbEndpoints, _ := store.DSNEndpoints(dsn)
-	removeEgress, err := setupExecEgress(ctx, execCfg, chatShell, proxyListen, serveListen, dbEndpoints, func(ctx context.Context) ([]tools.ScopeRule, error) {
+	removeEgress, err := setupExecEgress(ctx, execCfg, chatShell, proxyListen, socksListen, serveListen, dbEndpoints, func(ctx context.Context) ([]tools.ScopeRule, error) {
 		return s.ListScopeRules(ctx, engCfg.TaskID)
 	}, auditLog, func() {
 		egressFailed.Store(true)
@@ -874,6 +1010,9 @@ func cmdServe(args []string) {
 	srvOpts = append(srvOpts, mcpserver.WithNotifier(func(name string, args json.RawMessage) {
 		if restAPI != nil {
 			restAPI.NotifyChange(name)
+		}
+		if pscope != nil && scopeChange(name) {
+			pscope.changed()
 		}
 		taskID, expID := srv.ActiveEngagement()
 		pubCtx, pubCancel := context.WithTimeout(ctx, 2*time.Second)
@@ -893,14 +1032,29 @@ func cmdServe(args []string) {
 	}
 	srv = mcpserver.New(reg, srvOpts...)
 	if t != nil {
-		renewer := tools.NewHostClaimRenewer(func(ctx context.Context, host string, lease time.Duration) ([]int64, error) {
+		renewer := tools.NewHostClaimRenewer(func(ctx context.Context, host, holder string, lease time.Duration) ([]int64, error) {
 			_, expID := srv.ActiveEngagement()
 			if expID <= 0 {
 				return nil, nil
 			}
-			return s.RenewIntentClaimsForHost(ctx, expID, host, lease)
+			return s.RenewIntentClaimsForHost(ctx, expID, host, holder, lease)
 		})
 		t.OnExchange(renewer.Touch)
+		pscope.task = func() int64 {
+			taskID, _ := srv.ActiveEngagement()
+			return taskID
+		}
+		pscope.changed()
+		activeExploration := func() int64 {
+			_, expID := srv.ActiveEngagement()
+			return expID
+		}
+		go store.ListenChanges(ctx, dsn, changeOrigin, activeExploration, func(c store.Change) {
+			if scopeChange(c.Tool) {
+				pscope.changed()
+			}
+		})
+		go pscope.run(ctx, proxyScopeRefresh)
 	}
 	if restAPI != nil {
 		webExploration := func() int64 { return engCfg.ExplorationID }
@@ -924,16 +1078,16 @@ func cmdServe(args []string) {
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
 		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
-		httpServer := &http.Server{Addr: *listen, Handler: handler}
+		// Executors reach loopback, so a client that never finishes its
+		// headers must not hold a connection open; there is no write
+		// timeout, since responses stream.
+		httpServer := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 		proxyShown := ""
 		if t != nil {
 			proxyShown = publicProxy(t.Addr())
 		}
 		passwordSet, _ := api.LoginState(*dataDir)
-		egress := ""
-		if execCfg.Drop {
-			egress, _ = api.ResolveEgress(os.Getenv)
-		}
+		egress := bannerEgress(execCfg.Drop, os.Getenv)
 		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
 		printWebInfo(os.Stderr, webInfo{
 			URL:          publicURL(*listen),
@@ -1068,7 +1222,7 @@ func openAudit(dir, dataDir string, engagementID int64) (*audit.Log, error) {
 	l, err := audit.Open(audit.Options{
 		Dir:       dir,
 		Heartbeat: heartbeat,
-		Resource:  audit.Resource{ServiceVersion: strings.TrimPrefix(version, "v"), EngagementID: engagementID},
+		Resource:  audit.BuildResource(strings.TrimPrefix(version, "v"), engagementID),
 	})
 	if err != nil {
 		return nil, err
@@ -1088,6 +1242,7 @@ func cmdInit(args []string) {
 	desc := fs.String("description", "", "target description")
 	dataDir := fs.String("data", ".", "data directory for config file")
 	autoScope := fs.Bool("agent-scope-auto-approve", false, "enforce agents' scope widening at once instead of holding it for operator approval (unsafe against prompt injection; for unattended runs)")
+	endTimeStr := fs.String("end-time", "", "optional SOW window end time (RFC 3339, e.g. 2026-12-31T23:59:59Z)")
 	fs.Parse(args)
 
 	if *showVersion {
@@ -1138,6 +1293,16 @@ func cmdInit(args []string) {
 		}
 	}
 
+	var endTime *time.Time
+	if *endTimeStr != "" {
+		t, err := time.Parse(time.RFC3339, *endTimeStr)
+		if err != nil {
+			slog.Error("invalid --end-time: must be RFC 3339", "value", *endTimeStr, "err", err)
+			os.Exit(1)
+		}
+		endTime = &t
+	}
+
 	taskID, explorationID, err := s.CreateEngagement(ctx, *goal, *desc)
 	if err != nil {
 		slog.Error("failed to create engagement", "err", err)
@@ -1149,6 +1314,7 @@ func cmdInit(args []string) {
 		ExplorationID: explorationID,
 		Goal:          *goal,
 		Description:   *desc,
+		EndTime:       endTime,
 
 		AgentScopeAutoApprove: *autoScope,
 	}
@@ -1167,6 +1333,9 @@ func cmdInit(args []string) {
 			"config_path":    filepath.Join(*dataDir, ".artex.json"),
 			"goal":           *goal,
 			"description":    *desc,
+		}
+		if endTime != nil {
+			info["end_time"] = endTime.Format(time.RFC3339)
 		}
 		if *autoScope {
 			info["agent_scope_auto_approve"] = true
@@ -1397,14 +1566,15 @@ func cmdVersion(args []string) {
 // have a shell, the command drops to the base executor uid (offset 0, which
 // no conversation ever gets), so it cannot reach the data directory or
 // another conversation's workspace. An invalid setting is an error rather
-// than no drop, which would run the command as root.
+// than no drop, which would run the command as root. Without the drop, chat
+// conversations may not run it unless ARTEX_CHAT_SHELL=on.
 func evidenceExecConfig() (tools.ExecConfig, error) {
 	cfg, _, err := api.ResolveShell(os.Getenv, os.Geteuid())
 	if err != nil {
 		return tools.ExecConfig{}, err
 	}
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
-		return tools.ExecConfig{}, nil
+		return tools.ExecConfig{RefuseChat: !cfg.Capture}, nil
 	}
 	return tools.ExecConfig{Drop: true, UID: cfg.UID, GID: cfg.GID}, nil
 }
@@ -1450,6 +1620,21 @@ func closablePorts(ports []uint16, proxyListen string, listen ...string) []uint1
 	return slices.DeleteFunc(slices.Clone(ports), func(p uint16) bool { return slices.Contains(proxy, int(p)) })
 }
 
+// startSOCKS5 starts t's SOCKS5 listener on addr and refuses its bound port,
+// known only once bound when addr asks for any port, as one of the server's
+// own. It returns the refusals now in force, a copy, since the proxy may be
+// reading the ones it was given.
+func startSOCKS5(t *traffic.Traffic, addr string, r *traffic.Refusals) (*traffic.Refusals, string, error) {
+	bound, err := t.StartSOCKS5(traffic.SOCKS5Config{Addr: addr})
+	if err != nil {
+		return r, "", err
+	}
+	withSOCKS := *r
+	withSOCKS.OwnPorts = append(slices.Clip(r.OwnPorts), listenPorts(bound)...)
+	t.SetRefusals(&withSOCKS)
+	return &withSOCKS, bound, nil
+}
+
 func listenPorts(addrs ...string) []int {
 	var ports []int
 	for _, l := range addrs {
@@ -1462,11 +1647,12 @@ func listenPorts(addrs ...string) []int {
 	return ports
 }
 
-// setupRunnerShell gives chat conversations the Bash tool per
-// ARTEX_CHAT_SHELL, behind the scope hook on this server's listener, and
-// reports whether they have it.
-func setupRunnerShell(runner *api.Runner, listen string) (bool, error) {
-	cfg, warning, err := api.ResolveShell(os.Getenv, os.Geteuid())
+// setupRunnerShell gives chat conversations the Bash tool and
+// capture_command_output per ARTEX_CHAT_SHELL, behind the scope hook on this
+// server's listener, and reports whether they have Bash. euid is the
+// server's effective user id.
+func setupRunnerShell(runner *api.Runner, listen string, euid int) (bool, error) {
+	cfg, warning, err := api.ResolveShell(os.Getenv, euid)
 	if err != nil {
 		return false, err
 	}
@@ -1480,13 +1666,28 @@ func setupRunnerShell(runner *api.Runner, listen string) (bool, error) {
 	if warning != "" {
 		slog.Warn(warning)
 	}
+	if !cfg.Capture {
+		slog.Info("chat agents have no command execution: serve cannot run their commands as an unprivileged executor user here, so they get neither Bash nor capture_command_output; ARTEX_CHAT_SHELL=on gives them both, running as this server's user")
+		return false, runner.SetShell(cfg)
+	}
 	if !cfg.Enabled {
 		slog.Info("chat agents have no shell (ARTEX_CHAT_SHELL); they use ARTEX tools only")
-		return false, nil
+		return false, runner.SetShell(cfg)
 	}
 	cfg.NoNewPrivs = cfg.Drop && execEgressOn()
 	slog.Info("chat agents have a Bash tool behind the scope gate", "drop", cfg.Drop, "no_new_privs", cfg.NoNewPrivs, "uids_from", cfg.UID, "gids_from", cfg.GID)
 	return true, runner.SetShell(cfg)
+}
+
+// bannerEgress returns the egress mode the serve banner should show. The
+// banner shows it whenever the privilege drop is on, inside the image or not,
+// since executors are confined by their uid regardless of container runtime.
+func bannerEgress(drop bool, getenv func(string) string) string {
+	if !drop {
+		return ""
+	}
+	mode, _ := api.ResolveEgress(getenv)
+	return mode
 }
 
 // execEgressOn reports whether ARTEX_EXEC_EGRESS confines executors, or is
@@ -1526,11 +1727,23 @@ const (
 
 var canLimitExecCaps = tools.CanLimitExecCaps
 
+// execProxies is where executors reach the recording proxy and the SOCKS5
+// listener, socksListen empty when there is none, beyond loopback.
+func execProxies(ctx context.Context, lookup func(context.Context, string) ([]netip.Addr, error), proxyListen, socksListen string) ([]netip.AddrPort, error) {
+	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
+	if err != nil || socksListen == "" {
+		return proxies, err
+	}
+	socks, err := api.ProxyEgress(ctx, socksListen, lookup)
+	return append(proxies, socks...), err
+}
+
 // setupExecEgress restricts the outbound traffic of the executor uids,
 // chat agents' Bash commands and capture_command_output, per
 // ARTEX_EXEC_EGRESS and returns what lifts the restriction, nil when there
 // is none. proxyListen is where the recording proxy listens, empty when it
-// is off, serveListen where serve's own HTTP listener does, empty with
+// is off, socksListen where the SOCKS5 listener does, empty when it is off,
+// serveListen where serve's own HTTP listener does, empty with
 // --stdio, and db the database's host:port endpoints. A domain rule never
 // opens the database's hosts to executors, and the chain rejects their
 // connections to the database's port on the host's own addresses when it
@@ -1551,7 +1764,7 @@ var canLimitExecCaps = tools.CanLimitExecCaps
 // Reading the scope runs apart from the checks, so a stalled database or
 // resolver never delays them. With the mode off it warns that nothing
 // confines what executor commands connect to.
-func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, proxyListen, serveListen string, db []string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter, failClosed func()) (func() bool, error) {
+func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, proxyListen, socksListen, serveListen string, db []string, scope func(context.Context) ([]tools.ScopeRule, error), auditor tools.AuditEmitter, failClosed func()) (func() bool, error) {
 	mode, err := api.ResolveEgress(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -1589,7 +1802,7 @@ func setupExecEgress(ctx context.Context, ec tools.ExecConfig, chatShell bool, p
 	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}
-	proxies, err := api.ProxyEgress(ctx, proxyListen, lookup)
+	proxies, err := execProxies(ctx, lookup, proxyListen, socksListen)
 	if err != nil {
 		return nil, fmt.Errorf("ARTEX_EXEC_EGRESS=%s: %w", mode, err)
 	}

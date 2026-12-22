@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 )
 
 const (
@@ -50,7 +52,12 @@ func (a *API) handleStartClaudeLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	start := time.Now()
 	st, err := a.logins.Start(r.Context(), req)
+	if err == nil && st.Active() {
+		a.loginAudit.started(st, req.Method)
+		go a.loginAudit.watchCompletion(context.WithoutCancel(r.Context()), a.logins, st.ID, req.Method, start)
+	}
 	writeClaudeLogin(w, http.StatusCreated, st, err)
 }
 

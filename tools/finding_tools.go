@@ -3,15 +3,17 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 func RegisterFindingTools(reg *Registry, store Store, taskID, explorationID int64) {
 	reg.Register(makeReportFinding(store, taskID, explorationID))
 	reg.Register(makeListFindings(store, explorationID))
-	reg.Register(makeMergeFindings(store))
-	reg.Register(makeDismissFinding(store))
+	reg.Register(makeMergeFindings(store, taskID))
+	reg.Register(makeDismissFinding(store, taskID))
 }
 
 func makeReportFinding(store Store, taskID, explorationID int64) Tool {
@@ -19,12 +21,20 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 		Name:     "report_finding",
 		Category: CategoryFindings,
 		Description: "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. " +
+			"Report only an issue you reproduced, not a bare scanner match or version banner. Quote evidence exactly as recorded, never paraphrased, " +
+			"and never invent traffic ids, quotes, versions or output. " +
 			"Pass the current intent_id when in a task context; it also renews your claim on that intent (pass owner too if you claimed with one). " +
 			"After reporting, the coordinator sees this in graph_overview and can use it as evidence for prove_goal.\n" +
 			"Before reporting, especially when other agents work the same engagement, call list_findings (or list_changes) and check for " +
 			"an existing finding with the same vulnclass on the same asset; if it is the same issue, add to it instead of filing a new one. " +
 			"Pass asset_ids so duplicates can be detected. If the response has possible_duplicates, compare them and call merge_findings for " +
-			"any that are the same issue rather than leaving both.",
+			"any that are the same issue rather than leaving both.\n" +
+			"Say where the issue is: method and path of the vulnerable request as sent (ids in the path are folded to {id} for you), parameter (the one input, " +
+			"header or cookie that carries it) and, on a GraphQL or RPC endpoint, operation. File one finding per vulnerable parameter, and use a vulnclass " +
+			"that names the specific weakness (stored-xss, jwt-none-alg, cookie-missing-httponly) rather than a broad class. With asset_ids, method and path set, " +
+			"a finding whose vulnclass, asset_ids, method, path, parameter and operation all equal a live finding's is not recorded: the response has duplicate_of " +
+			"with that finding's id and node_id instead of finding_id, what matched (matched_on) and the existing finding's name, summary and evidence. " +
+			"If it is the same issue, build on that finding. If it is a different one, report again with distinct: true.",
 		Schema: obj(map[string]any{
 			"vulnclass": str("vulnerability class"),
 			"name":      str("vulnerability name"),
@@ -34,6 +44,11 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			"asset_ids": arr(map[string]any{"type": "integer"}, "affected asset ids"),
 			"evidence":  str("evidence/PoC text"),
 			"owner":     str(renewOwnerArgDesc),
+			"method":    str("HTTP method of the vulnerable request: an HTTP method token such as GET or POST, up to 32 characters"),
+			"path":      str("path of the vulnerable request as sent, e.g. /api/users/12; a full URL is reduced to its path, which is lowercased, and numeric, UUID, hex (16+ characters) and digit-bearing token (24+ characters) segments count as {id}, as do placeholders such as {id} in a traffic_patterns url_template"),
+			"parameter": str("the one input the issue is in: a query or body parameter, header or cookie name, e.g. q, id, Authorization"),
+			"operation": str("GraphQL operation or field, or RPC method, when one endpoint serves several, e.g. user"),
+			"distinct":  map[string]any{"type": "boolean", "description": "record even though a live finding has the same vulnclass, asset_ids and endpoint (only after a duplicate_of response, for a different issue)"},
 		}, "vulnclass", "severity", "summary"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
@@ -45,6 +60,8 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 				IntentID  json.RawMessage   `json:"intent_id"`
 				AssetIDs  []json.RawMessage `json:"asset_ids"`
 				Owner     string            `json:"owner"`
+				Distinct  bool              `json:"distinct"`
+				FindingLocation
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
@@ -55,8 +72,8 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			if err := validateTextLen("vulnclass", a.VulnClass); err != nil {
 				return errResult(err.Error()), nil
 			}
-			sev := strings.ToLower(strings.TrimSpace(a.Severity))
-			if !validSeverities[sev] {
+			sev, ok := NormalizeSeverity(a.Severity)
+			if !ok {
 				return errResult(fmt.Sprintf("severity %q is not valid (use critical/high/medium/low)", a.Severity)), nil
 			}
 			a.Severity = sev
@@ -69,9 +86,18 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 			if err := validateTextLen("evidence", a.Evidence); err != nil {
 				return errResult(err.Error()), nil
 			}
+			for _, f := range [][2]string{{"method", a.Method}, {"path", a.Path}, {"parameter", a.Parameter}, {"operation", a.Operation}} {
+				if err := validateTextLen(f[0], f[1]); err != nil {
+					return errResult(err.Error()), nil
+				}
+			}
+			loc := a.Normalized()
+			if loc.Method != "" && !httpMethod.MatchString(loc.Method) {
+				return errResult("method must be an HTTP method such as GET or POST: at most 32 letters, digits or !#$%&'*+-.^_`|~"), nil
+			}
 
 			if id := pid(a.IntentID); id > 0 {
-				node, err := store.NodeDetail(ctx, id)
+				node, err := store.ExplorationNode(ctx, explorationID, id)
 				if err != nil || node == nil || node.Kind != KindIntent {
 					return errResult("intent_id must be an intent of this task"), nil
 				}
@@ -87,15 +113,40 @@ func makeReportFinding(store Store, taskID, explorationID int64) Tool {
 				Summary:       a.Summary,
 				Evidence:      a.Evidence,
 				AssetIDs:      pidList(a.AssetIDs),
+				Location:      loc,
+			}
+			if !a.Distinct {
+				input.Fingerprint = FindingFingerprint(input.VulnClass, input.AssetIDs, input.Location)
 			}
 
 			dupes, _ := store.FindPotentialDuplicates(ctx, explorationID, input.VulnClass, input.Severity, input.AssetIDs)
 
 			findingID, nodeID, err := store.AddFinding(ctx, input)
+			var dup *DuplicateFindingError
+			if errors.As(err, &dup) {
+				renewHeldIntents(ctx, store, explorationID, a.Owner, []int64{input.IntentID})
+				assets := slices.Compact(slices.Sorted(slices.Values(input.AssetIDs)))
+				return jsonResult(map[string]any{
+					"duplicate_of": dup.Existing.ID,
+					"node_id":      dup.Existing.NodeID,
+					"matched_on": map[string]any{
+						"vulnclass": fingerprintVulnClass(input.VulnClass), "asset_ids": assets, "method": input.Location.Method,
+						"path": input.Location.Path, "parameter": input.Location.Parameter, "operation": input.Location.Operation,
+					},
+					"existing": map[string]any{
+						"id": dup.Existing.ID, "node_id": dup.Existing.NodeID, "vulnclass": dup.Existing.VulnClass,
+						"name": dup.Name, "severity": dup.Existing.Severity, "summary": dup.Existing.Summary,
+						"status": dup.Existing.Status, "evidence_excerpt": dup.Evidence,
+					},
+					"duplicate_note": fmt.Sprintf("Not recorded: finding %d has the same vulnclass, asset_ids and endpoint (matched_on). "+
+						"If it is the same issue, build on it: use node_id %d as evidence_id for prove_goal, and bind_finding_traffic where the traffic tools are registered. "+
+						"If its summary and evidence show a different issue, call report_finding again with distinct: true.", dup.Existing.ID, dup.Existing.NodeID),
+				})
+			}
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			renewHeldIntents(ctx, store, a.Owner, []int64{input.IntentID})
+			renewHeldIntents(ctx, store, explorationID, a.Owner, []int64{input.IntentID})
 
 			resp := map[string]any{"finding_id": findingID, "node_id": nodeID}
 			if len(dupes) > 0 {
@@ -120,7 +171,7 @@ func makeListFindings(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:        "list_findings",
 		Category:    CategoryFindings,
-		Description: "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+state+status+traffic_count).",
+		Description: "List the confirmed findings of this task (compact: id+vulnclass+severity+summary+location+state+status+traffic_count; location is the method, path, parameter and operation it was reported with, if any).",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -140,6 +191,9 @@ func makeListFindings(store Store, explorationID int64) Tool {
 				if f.Severity != "" {
 					m["severity"] = f.Severity
 				}
+				if f.Location != (FindingLocation{}) {
+					m["location"] = f.Location
+				}
 				if f.State != "" {
 					m["state"] = f.State
 				}
@@ -156,6 +210,9 @@ func makeListFindings(store Store, explorationID int64) Tool {
 				if tc, err := store.FindingTrafficCount(ctx, f.ID); err == nil && tc > 0 {
 					m["traffic_count"] = tc
 				}
+				if ec, err := store.FindingEvidenceCount(ctx, f.ID); err == nil && ec > 0 {
+					m["evidence_count"] = ec
+				}
 				out = append(out, m)
 			}
 			return jsonResult(out)
@@ -163,12 +220,14 @@ func makeListFindings(store Store, explorationID int64) Tool {
 	}
 }
 
-func makeBindFindingTraffic(store Store, snapshotExists func(id string) (bool, error)) Tool {
+func makeBindFindingTraffic(store Store, taskID int64, snapshotExists func(id string) (bool, error)) Tool {
 	return Tool{
 		Name:     "bind_finding_traffic",
 		Category: CategoryFindings,
 		Description: "Link a traffic exchange (snapshot) to a finding as evidence. " +
-			"Use traffic_search to find the snapshot_id, then bind it here with a role describing how it supports the finding.",
+			"Use traffic_search to find the snapshot_id, read it with traffic_get, then bind it here with a role describing how it supports the finding: " +
+			"proof for the exchange that demonstrates the issue, verification for a repeat of it, baseline for the normal behavior it differs from, supporting for context. " +
+			"An id that was never recorded is refused, but whether the exchange shows the issue is for you to check.",
 		Schema: obj(map[string]any{
 			"finding_id":  intp("finding id"),
 			"snapshot_id": str("traffic snapshot id from traffic_search/traffic_get"),
@@ -215,7 +274,7 @@ func makeBindFindingTraffic(store Store, snapshotExists func(id string) (bool, e
 			}
 			position := len(existing)
 
-			if err := store.BindFindingTraffic(ctx, findingID, snapshotID, role, a.Note, position); err != nil {
+			if err := store.BindFindingTraffic(ctx, taskID, findingID, snapshotID, role, a.Note, position); err != nil {
 				return errResult(err.Error()), nil
 			}
 			return textResult(fmt.Sprintf("traffic %s bound to finding %d as %s", snapshotID, findingID, role)), nil
@@ -223,12 +282,14 @@ func makeBindFindingTraffic(store Store, snapshotExists func(id string) (bool, e
 	}
 }
 
-func makeMergeFindings(store Store) Tool {
+func makeMergeFindings(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "merge_findings",
 		Category: CategoryFindings,
 		Description: "Merge two or more findings into a single primary finding. " +
-			"Evidence and assets from secondary findings are folded into the primary. " +
+			"Evidence, bound traffic, bound captures and assets from secondary findings are folded into the primary: " +
+			"traffic bindings are copied and capture bindings move, since one capture backs one finding. " +
+			"A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
 			"Secondary findings are marked as duplicates with a pointer to the primary. " +
 			"If primary_id was already merged, the merge goes to the live finding it now points to: " +
 			"the result's id is that finding and requested_primary_id is the one you passed. " +
@@ -269,7 +330,7 @@ func makeMergeFindings(store Store) Tool {
 				return errResult("finding_ids must contain at least one secondary finding"), nil
 			}
 
-			merged, err := store.MergeFindings(ctx, primaryID, secondaryIDs)
+			merged, err := store.MergeFindings(ctx, taskID, primaryID, secondaryIDs)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
@@ -278,7 +339,7 @@ func makeMergeFindings(store Store) Tool {
 	}
 }
 
-func makeDismissFinding(store Store) Tool {
+func makeDismissFinding(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "dismiss_finding",
 		Category: CategoryFindings,
@@ -305,7 +366,7 @@ func makeDismissFinding(store Store) Tool {
 			if reason == "" {
 				return errResult("reason is required"), nil
 			}
-			if err := store.DismissFinding(ctx, findingID, reason); err != nil {
+			if err := store.DismissFinding(ctx, taskID, findingID, reason); err != nil {
 				return errResult(err.Error()), nil
 			}
 			return textResult(fmt.Sprintf("finding %d dismissed: %s", findingID, reason)), nil

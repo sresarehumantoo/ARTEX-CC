@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
 )
 
 // ExecConfig controls how capture_command_output runs the child process.
@@ -34,6 +35,12 @@ type ExecConfig struct {
 	// Gate, when set, must also allow a command, after the check of the
 	// hosts its text names.
 	Gate CommandGate
+	// Proxies are the addresses the recording proxy and the SOCKS5
+	// listener listen on, which the scope gate does not count as targets.
+	Proxies []string
+	// RefuseChat refuses commands from web UI chat conversations, whose
+	// identities start with chat/.
+	RefuseChat bool
 }
 
 // CommandGate returns why command may not run in taskID's engagement, or
@@ -50,11 +57,13 @@ type RiskScorer func(cmd string) (score int, level string, reasons []string)
 // controls privilege dropping for capture_command_output; a zero value
 // runs the command as the server user. risk, when non-nil, scores each
 // captured command and includes the result in the response.
-func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID int64, exec ExecConfig, risk RiskScorer) {
+func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID, explorationID int64, exec ExecConfig, risk RiskScorer) {
 	reg.Register(makeSaveEvidence(evidenceStore, store, taskID))
 	reg.Register(makeListEvidence(evidenceStore, taskID))
 	reg.Register(makeGetEvidence(evidenceStore))
 	reg.Register(makeCaptureCommandOutput(evidenceStore, store, taskID, exec, risk))
+	reg.Register(makeBindFactEvidence(evidenceStore, store, taskID, explorationID))
+	reg.Register(makeBindFindingEvidence(evidenceStore, store, taskID))
 }
 
 func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
@@ -99,7 +108,7 @@ func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 				return errResult("evidence too large (50 MB limit)"), nil
 			}
 
-			exists, err := store.FindingExists(ctx, findingID)
+			exists, err := store.FindingExists(ctx, taskID, findingID)
 			if err != nil {
 				return errResult("check finding: " + err.Error()), nil
 			}
@@ -114,6 +123,16 @@ func makeSaveEvidence(es *evidence.Store, store Store, taskID int64) Tool {
 			data, err := base64.StdEncoding.DecodeString(a.ContentBase64)
 			if err != nil {
 				return errResult("invalid base64: " + err.Error()), nil
+			}
+
+			// A capture could read the file back, so its text and name count
+			// as written by the agent when bind_fact_evidence checks a fact.
+			windows, err := inputWindows(a.Filename, string(data))
+			if err != nil {
+				return errResult("evidence not saved: " + err.Error() + "; compress it or save it in parts"), nil
+			}
+			if err := store.RecordAgentInput(ctx, taskID, windows); err != nil {
+				return errResult("record evidence input: " + err.Error()), nil
 			}
 
 			ev, err := es.Save(ctx, taskID, findingID, a.Kind, a.Filename, bytes.NewReader(data))
@@ -333,13 +352,20 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 		Description: "Run a command and save its combined stdout+stderr as evidence (kind=poc_output). " +
 			"The command must only target in-scope hosts. Returns evidence ID, exit code, and an output preview. " +
 			fmt.Sprintf("The command is killed after %s, or once its output passes %d MiB; ", commandTimeout, maxCaptureBytes/(1024*1024)) +
-			"the output so far is still saved, and the result marks it timed_out or truncated.",
+			"the output so far is still saved, and the result marks it timed_out or truncated. " +
+			"finding_id is optional: with it the output is saved as that finding's evidence, and bind_finding_evidence " +
+			"with the returned evidence_id is what makes it back the finding, so a reproduction the proxy cannot see " +
+			"(SSH, SMB, LDAP) proves it; without it the output is evidence for a fact, which bind_fact_evidence can verify " +
+			"so the fact proves a goal over a protocol the recording proxy does not see.",
 		Schema: obj(map[string]any{
-			"finding_id":  intp("finding to attach this evidence to"),
+			"finding_id":  intp("finding to attach this evidence to (optional)"),
 			"command":     str("shell command to execute"),
 			"description": str("what this command demonstrates"),
-		}, "finding_id", "command"),
+		}, "command"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			if ec.RefuseChat && strings.HasPrefix(IdentityName(ctx), "chat/") {
+				return errResult("command execution is not available to web UI chat conversations in this setup: the server cannot run commands as a separate unprivileged user"), nil
+			}
 			var a struct {
 				FindingID   json.RawMessage `json:"finding_id"`
 				Command     string          `json:"command"`
@@ -350,19 +376,24 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 
 			findingID := pid(a.FindingID)
-			if findingID <= 0 {
-				return errResult("finding_id is required"), nil
+			if findingID <= 0 && len(a.FindingID) > 0 && string(a.FindingID) != "null" {
+				return errResult("finding_id must be a positive finding id, or omitted"), nil
 			}
 			if strings.TrimSpace(a.Command) == "" {
 				return errResult("command is required"), nil
 			}
-
-			exists, err := store.FindingExists(ctx, findingID)
-			if err != nil {
-				return errResult("check finding: " + err.Error()), nil
+			if strings.ContainsRune(a.Command, 0) || strings.ContainsRune(a.Description, 0) {
+				return errResult("command and description must not contain a NUL character"), nil
 			}
-			if !exists {
-				return errResult(fmt.Sprintf("finding %d not found", findingID)), nil
+
+			if findingID > 0 {
+				exists, err := store.FindingExists(ctx, taskID, findingID)
+				if err != nil {
+					return errResult("check finding: " + err.Error()), nil
+				}
+				if !exists {
+					return errResult(fmt.Sprintf("finding %d not found", findingID)), nil
+				}
 			}
 
 			targets := extractTargets(a.Command)
@@ -383,6 +414,18 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				if reason != "" {
 					return errResult(reason), nil
 				}
+			}
+
+			// Recorded before it runs, so even a command whose output is never
+			// saved counts as text the agent wrote when bind_fact_evidence
+			// checks a fact against another capture.
+			windows, err := inputWindows(a.Command, a.Description)
+			if err != nil {
+				return errResult("command not run: " + err.Error()), nil
+			}
+			captureID, err := store.StartCommandCapture(ctx, taskID, a.Command, a.Description, windows)
+			if err != nil {
+				return errResult("record the command: " + err.Error()), nil
 			}
 
 			stopCtx, done, ok := runningExecs.start()
@@ -438,20 +481,26 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 			filename := "poc_" + sanitizeForFilename(desc) + ".txt"
 
-			header := fmt.Sprintf("$ %s\n# exit_code: %d\n# description: %s\n", a.Command, exitCode, desc)
+			// The description goes on one line, so the header's own lines are
+			// exactly the command, the exit code, the description and the
+			// notes: a description that holds a "# timed_out:" line of its own
+			// would otherwise read as one.
+			header := fmt.Sprintf("$ %s\n# exit_code: %d\n# description: %s\n", a.Command, exitCode, headerLine(desc))
 			if timedOut {
 				header += fmt.Sprintf("# timed_out: killed after %s\n", commandTimeout)
 			}
 			if out.truncated {
 				header += fmt.Sprintf("# truncated: killed once its output passed %d bytes\n", maxCaptureBytes)
 			}
+			header += "\n"
 			output := out.buf
-			content := io.MultiReader(strings.NewReader(header+"\n"), bytes.NewReader(output))
+			content := io.MultiReader(strings.NewReader(header), bytes.NewReader(output))
 
 			ev, err := es.Save(ctx, taskID, findingID, "poc_output", filename, content)
 			if err != nil {
 				return errResult("save evidence: " + err.Error()), nil
 			}
+			captureErr := store.FinishCommandCapture(ctx, captureID, ev.ID, ev.SHA256, int64(len(header)))
 
 			preview := output[:min(len(output), 500)]
 
@@ -460,11 +509,17 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 				"exit_code":      exitCode,
 				"output_preview": string(preview),
 			}
+			if findingID > 0 {
+				res["next"] = fmt.Sprintf("bind this output to finding %d with bind_finding_evidence, role proof or verification, so the capture backs it", findingID)
+			}
 			if timedOut {
 				res["timed_out"] = true
 			}
 			if out.truncated {
 				res["truncated"] = true
+			}
+			if captureErr != nil {
+				res["note"] = "the capture could not be recorded, so bind_fact_evidence cannot verify a fact against it: " + captureErr.Error()
 			}
 			if risk != nil {
 				score, level, reasons := risk(a.Command)
@@ -485,6 +540,11 @@ var (
 	domainRe = regexp.MustCompile(`\b([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z]{2,})+)\b`)
 )
 
+// extractTargets lists the IPv4 addresses and host names anywhere in
+// command. A dotted word is a host name when it ends in a public suffix or
+// a lab TLD and has no common file extension, so exploit.py is a file; the
+// gate (ExecConfig.Gate) reads one as a host by its place instead, as a
+// network tool's target, a URL's host or a host:port.
 func extractTargets(command string) []string {
 	seen := map[string]bool{}
 	var targets []string
@@ -505,7 +565,7 @@ func extractTargets(command string) []string {
 
 	for _, m := range domainRe.FindAllString(command, -1) {
 		m = strings.ToLower(m)
-		if m == "github.com" || m == "golang.org" {
+		if m == "github.com" || m == "golang.org" || !hostname.KnownSuffix(m) || hostname.FileExt(m) {
 			continue
 		}
 		if !seen[m] {

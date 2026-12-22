@@ -6,6 +6,7 @@ import { BrandMark } from './BrandMark'
 import { cn } from '../lib/utils'
 import { navGroups } from '../lib/nav'
 import { getEngagement } from '../lib/api'
+import { getScope } from '../lib/api/scope'
 import { SOURCE_URL } from '../lib/source'
 import { useSSEStatus } from '../hooks/useSSEStatus'
 import { useUnreadFindings, clearUnread } from '../hooks/useUnreadFindings'
@@ -58,6 +59,12 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
     refetchInterval: 30_000,
   })
 
+  const { data: scopeEntries, isError: scopeError } = useQuery({
+    queryKey: ['scope'],
+    queryFn: getScope,
+    refetchInterval: 30_000,
+  })
+
   const showLabels = mobileOpen ? 'inline' : (collapsed ? 'hidden' : 'hidden md:inline')
   const showBlock = mobileOpen ? 'block' : (collapsed ? 'hidden' : 'hidden md:block')
 
@@ -69,6 +76,10 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
         urgent: hasHighSeverity(engagement.finding_list),
       }
     }
+  }
+  const pendingScope = scopeError ? 0 : (scopeEntries?.filter((e) => e.pending).length ?? 0)
+  if (pendingScope > 0) {
+    badges.scope = { count: pendingScope, urgent: true }
   }
 
   return (
@@ -103,7 +114,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
             >
               <CollapsibleTrigger
                 className={cn(
-                  'items-center justify-between w-full px-3 py-1 text-xs font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground',
+                  'items-center justify-between w-full px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground',
                   mobileOpen ? 'flex' : (collapsed ? 'hidden' : 'hidden md:flex'),
                 )}
               >
@@ -154,7 +165,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
                       {badge && (
                         <span
                           className={cn(
-                            'ml-auto items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none',
+                            'ml-auto items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-semibold leading-none',
                             mobileOpen ? 'inline-flex' : (collapsed ? 'hidden' : 'hidden md:inline-flex'),
                             badge.urgent
                               ? 'bg-destructive/15 text-destructive'
@@ -189,7 +200,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
         </div>
         {sseStatus.lastEvent && (
           <div className={cn('px-3 py-0.5', showBlock)}>
-            <span className="text-[10px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               Updated {formatRelativeTime(sseStatus.lastEvent)}
             </span>
           </div>

@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -84,10 +86,31 @@ func (a *API) handleFindingDetail(w http.ResponseWriter, r *http.Request) {
 	for _, f := range findings {
 		if f.ID == id {
 			bindings, _ := a.store.ListFindingTraffic(r.Context(), id)
+			evidence, _ := a.store.ListFindingEvidence(r.Context(), id)
 			result := map[string]any{}
 			b, _ := json.Marshal(f)
 			json.Unmarshal(b, &result)
 			result["traffic_bindings"] = bindings
+			evidenceIDs := make([]string, 0, len(evidence))
+			for _, e := range evidence {
+				evidenceIDs = append(evidenceIDs, e.EvidenceID)
+			}
+			commands, _ := a.store.EvidenceCaptureCommands(r.Context(), evidenceIDs)
+			out := make([]map[string]any, 0, len(evidence))
+			for _, e := range evidence {
+				m := map[string]any{
+					"id": e.ID, "finding_id": e.FindingID, "evidence_id": e.EvidenceID,
+					"role": e.Role, "position": e.Position,
+				}
+				if command, ok := commands[e.EvidenceID]; ok {
+					m["capture_command"] = command
+					if code, ok := a.captureExitCode(r.Context(), e.EvidenceID, command); ok {
+						m["capture_exit_code"] = code
+					}
+				}
+				out = append(out, m)
+			}
+			result["evidence_bindings"] = out
 			timestamps := a.findingTimestamps(r.Context())
 			if ts, ok := timestamps[f.ID]; ok {
 				result["created_at"] = ts
@@ -112,11 +135,41 @@ func (a *API) handleDismissFinding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if err := a.store.DismissFinding(r.Context(), id, body.Reason); err != nil {
+	exists, err := a.store.FindingExists(r.Context(), a.taskID, id)
+	if err != nil {
+		slog.Error("dismiss finding", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "finding not found")
+		return
+	}
+	if err := a.store.DismissFinding(r.Context(), a.taskID, id, body.Reason); err != nil {
 		slog.Error("dismiss finding", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	a.Broadcast(eventFindingsChanged, map[string]any{"action": "dismiss", "finding_id": id})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// captureExitCode reads the exit code capture_command_output wrote in an
+// evidence file's header for the command it records, so finding detail shows a
+// capture that failed. A server without a data directory, or a file the tool
+// did not write, reports none rather than 0.
+func (a *API) captureExitCode(ctx context.Context, evidenceID, command string) (int, bool) {
+	if a.dataDir == "" {
+		return 0, false
+	}
+	rc, err := evidence.NewStore(a.dataDir).Read(ctx, evidenceID)
+	if err != nil {
+		return 0, false
+	}
+	defer rc.Close()
+	header, err := io.ReadAll(io.LimitReader(rc, tools.CaptureHeaderLimit))
+	if err != nil {
+		return 0, false
+	}
+	return tools.CaptureExitCode(string(header), command)
 }

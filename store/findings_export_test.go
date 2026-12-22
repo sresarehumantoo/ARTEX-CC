@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -54,10 +56,10 @@ func TestFindingMergeStateExportImport(t *testing.T) {
 		return id
 	}
 	a, b, c := add("A"), add("B"), add("C")
-	if _, err := s.MergeFindings(ctx, a, []int64{b}); err != nil {
+	if _, err := s.MergeFindings(ctx, taskID, a, []int64{b}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DismissFinding(ctx, c, "false positive"); err != nil {
+	if err := s.DismissFinding(ctx, taskID, c, "false positive"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -91,7 +93,7 @@ func TestFindingMergeStateExportImport(t *testing.T) {
 		t.Errorf("imported C = dismissed %v reason %q status %q", newC.Dismissed, newC.DismissReason, newC.Status)
 	}
 
-	merged, err := s.MergeFindings(ctx, newB.ID, []int64{newC.ID})
+	merged, err := s.MergeFindings(ctx, newTaskID, newB.ID, []int64{newC.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +133,39 @@ func TestImportFindingsWithoutMergedInto(t *testing.T) {
 	}
 	if got["B"].Status != "duplicate" {
 		t.Errorf("B status = %q, want duplicate", got["B"].Status)
+	}
+}
+
+func TestImportNormalizesFindingSeverity(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	taskID, _, err := s.ImportEngagementData(ctx, &tools.EngagementExport{
+		Version: 1,
+		Goal:    "mixed case severities",
+		Findings: []map[string]any{
+			{"id": float64(1), "vulnclass": "xss", "name": "A", "severity": " High ", "summary": "a", "status": "pending"},
+			{"id": float64(2), "vulnclass": "sqli", "name": "B", "severity": "CRITICAL", "summary": "b", "status": "pending"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := importedFindings(t, s, taskID)
+	if got["A"].Severity != SeverityHigh || got["B"].Severity != SeverityCritical {
+		t.Errorf("severities = %q, %q, want high, critical", got["A"].Severity, got["B"].Severity)
+	}
+
+	for _, sev := range []string{"info", ""} {
+		_, _, err := s.ImportEngagementData(ctx, &tools.EngagementExport{
+			Version:  1,
+			Goal:     "unknown severity",
+			Findings: []map[string]any{{"id": float64(1), "vulnclass": "xss", "name": "A", "severity": sev, "summary": "a"}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "severity") {
+			t.Errorf("import with severity %q: err = %v, want a severity error", sev, err)
+		}
 	}
 }
 
@@ -261,5 +296,85 @@ func TestImportRemapsSupersededByReopen(t *testing.T) {
 	}
 	if marker != newIntent || newIntent == intent {
 		t.Errorf("imported superseded_by_reopen = %d, want the imported intent %d (old %d)", marker, newIntent, intent)
+	}
+}
+
+func TestFindingLocationExportImport(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "finding-location-export")
+	asset, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "root_domain", Domain: fmt.Sprintf("fp-export-%d.test", taskID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := doneIntent(t, s, expID, "done")
+	loc := tools.FindingLocation{Method: "GET", Path: "/search", Parameter: "q"}
+	fp := tools.FindingFingerprint("xss", []int64{asset}, loc)
+	add := func(name string, intentID int64, fingerprint string) int64 {
+		id, _, err := s.AddFinding(ctx, tools.FindingInput{
+			TaskID: taskID, ExplorationID: expID, IntentID: intentID, VulnClass: "xss", Name: name, Severity: SeverityHigh,
+			Summary: name, AssetIDs: []int64{asset}, Location: loc, Fingerprint: fingerprint,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	add("superseded", intent, fp)
+	if _, err := s.ReopenNode(ctx, expID, intent, "web-ui", "redo"); err != nil {
+		t.Fatal(err)
+	}
+	dismissed := add("dismissed", 0, fp)
+	if err := s.DismissFinding(ctx, taskID, dismissed, "false positive"); err != nil {
+		t.Fatal(err)
+	}
+	merged := add("merged", 0, fp)
+	ownerLoc := tools.FindingLocation{Method: "GET", Path: "/owner"}
+	owner, _, err := s.AddFinding(ctx, tools.FindingInput{
+		TaskID: taskID, ExplorationID: expID, VulnClass: "xss", Name: "owner", Severity: SeverityHigh, Summary: "owner",
+		AssetIDs: []int64{asset}, Location: ownerLoc, Fingerprint: tools.FindingFingerprint("xss", []int64{asset}, ownerLoc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MergeFindings(ctx, taskID, owner, []int64{merged}); err != nil {
+		t.Fatal(err)
+	}
+	add("holder", 0, fp)
+	add("distinct", 0, "")
+
+	export, err := s.ExportEngagementData(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := export.Findings[0]; f["method"] != "GET" || f["path"] != "/search" || f["parameter"] != "q" || f["operation"] != nil {
+		t.Errorf("exported finding %v, want its method, path and parameter", f)
+	}
+	newTaskID, newExpID, err := s.ImportEngagementData(ctx, export)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := importedFindings(t, s, newTaskID)
+	var ids []int64
+	if err := json.Unmarshal(got["holder"].AssetIDs, &ids); err != nil || len(ids) != 1 {
+		t.Fatalf("imported asset_ids %s", got["holder"].AssetIDs)
+	}
+	wantFP := tools.FindingFingerprint("xss", ids, loc)
+	for name, want := range map[string]string{
+		"superseded": "", "dismissed": "", "merged": "", "owner": tools.FindingFingerprint("xss", ids, ownerLoc), "holder": wantFP, "distinct": "",
+	} {
+		if fp := findingFingerprint(t, s, got[name].ID); fp != want {
+			t.Errorf("imported %s fingerprint = %q, want %q", name, fp, want)
+		}
+	}
+
+	reg := tools.NewRegistry()
+	tools.RegisterFindingTools(reg, s, newTaskID, newExpID)
+	tool, _ := reg.Lookup("report_finding")
+	r, err := tool.Run(ctx, fmt.Appendf(nil, `{"vulnclass": "XSS", "severity": "low", "summary": "again", "asset_ids": [%d], "method": "GET", "path": "/search?q=1", "parameter": "q"}`, ids[0]))
+	if err != nil || !strings.Contains(r.Content, fmt.Sprintf(`"duplicate_of":%d`, got["holder"].ID)) {
+		t.Errorf("a report in the imported engagement should point to the holder %d, got %v %s", got["holder"].ID, err, r.Content)
 	}
 }

@@ -65,7 +65,7 @@ recorded. Non-HTTP tools such as `nmap` still connect directly. See
 for what each variable does.
 
 Set the program's scope before Claude starts, so the tools refuse anything
-outside it. The Scope tab lives in the web UI, so start a second `serve` with
+outside it. The Scope page lives in the web UI, so start a second `serve` with
 `--web` against the same database, from the directory where you ran `init` (or
 with the same `--data`). Leave out `--proxy`: the stdio `serve` that Claude
 Code launches already holds port 8788.
@@ -74,8 +74,8 @@ Code launches already holds port 8788.
 artex-cc serve --listen localhost:9400 --pg "postgres://localhost/ccartex" --web
 ```
 
-Open `http://localhost:9400` and, on the [Scope tab](/docs/web-ui/#scope) of
-the Tasks page, add the program's scope with a reason for each entry: a
+Open `http://localhost:9400` and, on the [Scope page](/docs/web-ui/#scope),
+add the program's scope with a reason for each entry: a
 `root_domain` entry `example.com`, which covers every subdomain, and a `cidr`
 entry `93.184.216.0/24` for the program's IP range. An IP only matches an `ip`
 or `cidr` entry, never a domain, so without the range Claude could not record
@@ -178,10 +178,12 @@ Claude calls check_scope({target: "93.184.216.40"})
 {"in_scope":true,"matching_rule":"93.184.216.0/24","reason":"IP matches CIDR rule"}
 ```
 
-`insert_assets`, the `enrich_*` tools, `traffic_replay` and
-`capture_command_output` refuse targets outside the scope. If Claude needs to
-go further, `add_task_scope` only records a `pending` entry, which is not
-enforced until you approve it on the Scope tab (unless the engagement has
+`insert_assets`, the `enrich_*` tools and `traffic_replay` refuse targets
+outside the scope, and `capture_command_output` refuses a command that names
+one. A host the command only builds at run time is left to
+[executor egress](/docs/web-ui/#executor-egress). If Claude needs to go
+further, `add_task_scope` only records a `pending` entry, which is not
+enforced until you approve it on the Scope page (unless the engagement has
 [agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) on).
 
 ### Seed the root domain
@@ -488,6 +490,20 @@ Claude calls record_coverage({
 recorded
 ```
 
+Content discovery is held to a higher bar, since a 404 on a few guessed paths
+says little about what else a host serves. `record_coverage` refuses
+`no_issue_found` or `ruled_out` for a discovery risk area (`content_discovery`,
+`route_discovery`, `endpoint_discovery` and the like) unless
+`discovery_checklist` shows all five checks: a wordlist run of at least 50
+entries (`wordlist`, `entries_tested`), `nested_paths` below the routes found,
+`parameters_tested`, `methods_tested` (the HTTP method matrix) and
+`static_reviewed` (docs and JavaScript read for routes). Until then Claude
+records `needs_follow_up`, or `not_applicable` with a reason when the rules of
+engagement do not permit discovery. The checklist is checked, not stored, so
+`no_issue_found` still needs its own `evidence`. ffuf wordlists for these runs
+are in `/opt/wordlists` in the Docker image and in
+`/usr/share/artex-cc/wordlists` from the .deb.
+
 ---
 
 ## Phase 3: Vulnerability testing
@@ -558,6 +574,8 @@ Claude calls report_finding({
   summary: "The /api/v2/users/{id} endpoint returns full user profiles including email, phone, and address without requiring authentication. Any user ID can be enumerated sequentially.",
   intent_id: 14,
   asset_ids: [7],
+  method: "GET",
+  path: "/api/v2/users/{id}",
   evidence: "GET /api/v2/users/1 with no auth header returns 200 with full PII (email, phone, address). Verified by requesting /api/v2/users/2, which returned a different user's data."
 })
 ```
@@ -565,6 +583,13 @@ Claude calls report_finding({
 ```json
 {"finding_id": 1, "node_id": 18}
 ```
+
+`method` and `path` (with `parameter` when one input carries the issue) let
+the server recognize an exact duplicate: if another subagent later reports
+`idor` on asset 7 at `GET /api/v2/users/{id}`, nothing new is filed and it gets
+`duplicate_of: 1` with this finding's summary and evidence. `list_findings`,
+`graph_overview` and the web UI show the endpoint as the finding's `location`,
+so you can see which finding a refused report matched.
 
 Claude binds the captured traffic as proof:
 
@@ -617,6 +642,8 @@ Claude calls report_finding({
   severity: "critical",
   summary: "admin.example.com:8080 exposes an administrative panel that accepts default credentials admin:admin. The panel provides access to user management, system configuration, and application logs.",
   intent_id: 15,
+  method: "POST",
+  path: "/login",
   evidence: "POST /login with body username=admin&password=admin returns 302 to /dashboard. The dashboard shows 'System Administration' with links to User Management, Configuration, and Logs."
 })
 ```
@@ -637,6 +664,8 @@ Claude calls report_finding({
   summary: "The /auth/login endpoint on app.example.com accepts unlimited authentication attempts with no throttling, lockout, or CAPTCHA. An attacker can brute-force credentials.",
   intent_id: 16,
   asset_ids: [6],
+  method: "POST",
+  path: "/auth/login",
   evidence: "Sent 50 sequential POST /auth/login requests with invalid credentials in under 10 seconds; all returned 401 with identical response times (~45ms). No 429, no CAPTCHA challenge, no account lockout."
 })
 ```
@@ -721,6 +750,9 @@ The tool produces a full Markdown penetration test report:
 ...
 
 ### 2. [HIGH] Unauthenticated IDOR on /api/v2/users/{id}
+
+**Endpoint**: `GET /api/v2/users/{id}`
+
 ...
 
 ### 3. [MEDIUM] No rate limiting on /auth/login endpoint

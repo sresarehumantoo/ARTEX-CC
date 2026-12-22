@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -26,6 +27,8 @@ type EngagementConfig struct {
 	ExplorationID int64  `json:"exploration_id"`
 	Goal          string `json:"goal,omitempty"`
 	Description   string `json:"description,omitempty"`
+	// EndTime is the optional SOW window end time for the engagement.
+	EndTime *time.Time `json:"end_time,omitempty"`
 	// AgentScopeAutoApprove enforces an agent's scope widening at once
 	// instead of holding it for the operator's approval.
 	AgentScopeAutoApprove bool `json:"agent_scope_auto_approve,omitempty"`

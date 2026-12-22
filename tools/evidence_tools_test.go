@@ -20,7 +20,7 @@ type evidenceMockStore struct {
 	scopeReason      string
 }
 
-func (m *evidenceMockStore) FindingExists(_ context.Context, _ int64) (bool, error) {
+func (m *evidenceMockStore) FindingExists(_ context.Context, _, _ int64) (bool, error) {
 	return m.findingExists, m.findingExistsErr
 }
 
@@ -38,7 +38,7 @@ func TestSaveEvidenceHappy(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, ok := reg.Lookup("save_evidence")
 	if !ok {
@@ -73,7 +73,7 @@ func TestSaveEvidenceMissingFindingID(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -97,7 +97,7 @@ func TestSaveEvidenceMissingKind(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -122,7 +122,7 @@ func TestSaveEvidenceMissingFilename(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -147,7 +147,7 @@ func TestSaveEvidenceMissingContent(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -172,7 +172,7 @@ func TestSaveEvidenceFindingNotFound(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: false}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -197,7 +197,7 @@ func TestSaveEvidenceInvalidBase64(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -222,7 +222,7 @@ func TestSaveEvidenceInvalidJSON(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -239,7 +239,7 @@ func TestSaveEvidenceFindingExistsError(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExistsErr: fmt.Errorf("db down")}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("save_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -264,7 +264,7 @@ func TestListEvidenceHappy(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	saveTool, _ := reg.Lookup("save_evidence")
 	content := base64.StdEncoding.EncodeToString([]byte("list test"))
@@ -298,7 +298,7 @@ func TestListEvidenceWithFindingID(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	saveTool, _ := reg.Lookup("save_evidence")
 	content := base64.StdEncoding.EncodeToString([]byte("evidence data"))
@@ -328,7 +328,7 @@ func TestListEvidenceEmpty(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("list_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
@@ -348,7 +348,7 @@ func TestListEvidenceInvalidJSON(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("list_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{bad`))
@@ -365,7 +365,7 @@ func TestGetEvidenceHappy(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	saveTool, _ := reg.Lookup("save_evidence")
 	content := base64.StdEncoding.EncodeToString([]byte("get test data"))
@@ -407,7 +407,7 @@ func TestGetEvidenceMissingID(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("get_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"id": ""}`))
@@ -427,10 +427,10 @@ func TestGetEvidenceNotFound(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("get_evidence")
-	r, err := tool.Run(context.Background(), json.RawMessage(`{"id": "nonexistent"}`))
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id": "ev0123456789abcdef"}`))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -447,7 +447,7 @@ func TestGetEvidenceInvalidJSON(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("get_evidence")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -459,29 +459,79 @@ func TestGetEvidenceInvalidJSON(t *testing.T) {
 	}
 }
 
-func TestCaptureCommandOutputMissingFindingID(t *testing.T) {
+func TestCaptureCommandOutputWithoutFinding(t *testing.T) {
 	t.Parallel()
 	es := newEvidenceStore(t)
-	ms := &evidenceMockStore{}
+	ms := newCaptureMockStore(nil)
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
+	tool, _ := reg.Lookup("capture_command_output")
 
-	tool, ok := reg.Lookup("capture_command_output")
-	if !ok {
-		t.Fatal("capture_command_output not found")
-	}
-
-	r, err := tool.Run(context.Background(), json.RawMessage(`{
-		"command": "echo hello"
-	}`))
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"command": "echo hello", "description": "greet"}`))
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if !r.IsError {
-		t.Fatal("expected error for missing finding_id")
+	if r.IsError {
+		t.Fatalf("capture without finding_id: %s", r.Content)
 	}
-	if !strings.Contains(r.Content, "finding_id is required") {
-		t.Errorf("expected finding_id required, got: %s", r.Content)
+	if len(ms.captures()) != 1 {
+		t.Fatalf("captures = %+v, want one", ms.captures())
+	}
+	c := ms.captures()[0]
+	if c.Command != "echo hello" || c.Description != "greet" {
+		t.Errorf("capture = %+v", c)
+	}
+	ev, err := es.Get(context.Background(), c.EvidenceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.FindingID != 0 || ev.SHA256 != c.SHA256 {
+		t.Errorf("evidence %+v does not match capture %+v", ev, c)
+	}
+	output, err := capturedOutput(context.Background(), es, &c)
+	if err != nil || output != "hello\n" {
+		t.Errorf("captured output = %q, %v", output, err)
+	}
+
+	for _, in := range []string{`{"finding_id": 0, "command": "echo hi"}`, `{"finding_id": "x", "command": "echo hi"}`} {
+		r, err := tool.Run(context.Background(), json.RawMessage(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.IsError || !strings.Contains(r.Content, "positive finding id") {
+			t.Errorf("%s: IsError = %v, content %q", in, r.IsError, r.Content)
+		}
+	}
+}
+
+func TestCaptureCommandOutputRefusesChat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		refuse   bool
+		identity string
+		refused  bool
+	}{
+		{true, "chat/9f1c2d3e-0000-4000-8000-000000000000", true},
+		{true, "alice", false},
+		{true, "", false},
+		{false, "chat/9f1c2d3e-0000-4000-8000-000000000000", false},
+	} {
+		ms := newCaptureMockStore(nil)
+		reg := NewRegistry()
+		RegisterEvidenceTools(reg, newEvidenceStore(t), ms, 1, 1, ExecConfig{RefuseChat: tc.refuse}, nil)
+		tool, _ := reg.Lookup("capture_command_output")
+		ctx := context.Background()
+		if tc.identity != "" {
+			ctx = WithIdentity(ctx, tc.identity)
+		}
+		r, err := tool.Run(ctx, json.RawMessage(`{"command": "echo hello"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := r.IsError && strings.Contains(r.Content, "command execution is not available")
+		if refused != tc.refused || refused == (len(ms.captures()) == 1) {
+			t.Errorf("RefuseChat %v, identity %q: refused = %v, captures %d, content %s", tc.refuse, tc.identity, refused, len(ms.captures()), r.Content)
+		}
 	}
 }
 
@@ -490,7 +540,7 @@ func TestCaptureCommandOutputMissingCommand(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -513,7 +563,7 @@ func TestCaptureCommandOutputFindingNotFound(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: false}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -536,7 +586,7 @@ func TestCaptureCommandOutputOutOfScope(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true, inScope: false, scopeReason: "not authorized"}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -559,7 +609,7 @@ func TestCaptureCommandOutputHappy(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true, inScope: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -589,7 +639,7 @@ func TestCaptureCommandOutputNonZeroExit(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true, inScope: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -612,7 +662,7 @@ func TestCaptureCommandOutputInvalidJSON(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
@@ -637,6 +687,20 @@ func TestExtractTargets(t *testing.T) {
 		{"mixed", "nmap 10.0.0.1 target.example.com", []string{"10.0.0.1", "target.example.com"}},
 		{"no_targets", "echo hello", nil},
 		{"dedup", "curl 10.0.0.1 10.0.0.1", []string{"10.0.0.1"}},
+		{"python_script", "python3 exploit.py", nil},
+		{"shell_script", "bash run.sh", nil},
+		{"node_script", "node poc.js", nil},
+		{"jar", "java -jar ysoserial.jar", nil},
+		{"text_file", "cat notes.txt", nil},
+		{"marker_file", "test -f outside-marker.txt && cat outside-marker.txt", nil},
+		{"perl_and_markdown", "perl x.pl > report.md", nil},
+		{"archive", "unzip loot.zip", nil},
+		{"unknown_suffix", "cp app.conf.orig settings.ini", nil},
+		{"script_with_target", "python3 /tmp/exploit.py -t target.example.com 10.0.0.5", []string{"10.0.0.5", "target.example.com"}},
+		{"echo_domain", "echo out-of-scope.example.test", []string{"out-of-scope.example.test"}},
+		{"quoted_domain", `python3 -c "import socket; socket.create_connection(('evil.example.org', 80))"`, []string{"evil.example.org"}},
+		{"lab_tld", "echo dc01.corp.htb", []string{"dc01.corp.htb"}},
+		{"multi_label_suffix", "echo evil.co.uk", []string{"evil.co.uk"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -662,7 +726,7 @@ func TestCaptureCommandOutputRiskScorer(t *testing.T) {
 		return 70, "high", []string{"reverse shell pattern (/dev/tcp, nc -e)"}
 	}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, scorer)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, scorer)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -695,7 +759,7 @@ func TestCaptureCommandOutputNoRiskScorer(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true, inScope: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -718,7 +782,7 @@ func TestCaptureCommandOutputDropFalse(t *testing.T) {
 	es := newEvidenceStore(t)
 	ms := &evidenceMockStore{findingExists: true, inScope: true}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{Drop: false}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{Drop: false}, nil)
 
 	tool, _ := reg.Lookup("capture_command_output")
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
@@ -799,7 +863,7 @@ func TestCaptureCommandOutputGate(t *testing.T) {
 		return "", nil
 	}
 	reg := NewRegistry()
-	RegisterEvidenceTools(reg, es, ms, 1, ExecConfig{Gate: gate}, nil)
+	RegisterEvidenceTools(reg, es, ms, 1, 1, ExecConfig{Gate: gate}, nil)
 	tool, _ := reg.Lookup("capture_command_output")
 
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"finding_id": 1, "command": "echo blocked"}`))

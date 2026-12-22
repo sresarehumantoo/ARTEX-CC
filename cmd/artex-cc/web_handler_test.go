@@ -56,7 +56,7 @@ func TestWebHandler(t *testing.T) {
 		for k, v := range map[string]string{
 			"X-Content-Type-Options":  "nosniff",
 			"X-Frame-Options":         "DENY",
-			"Content-Security-Policy": "frame-ancestors 'none'",
+			"Content-Security-Policy": "frame-ancestors 'none'; img-src 'self' data: blob:",
 			"Referrer-Policy":         "no-referrer",
 		} {
 			if got := resp.Header.Get(k); got != v {

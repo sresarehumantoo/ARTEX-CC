@@ -19,7 +19,7 @@ func (m *factVerifyStore) ListHints(_ context.Context, _ int64) ([]Hint, error) 
 	return m.hints, nil
 }
 
-func (m *factVerifyStore) UpdateNodeFields(_ context.Context, _ int64, _ string, merge map[string]any) error {
+func (m *factVerifyStore) UpdateNodeFields(_ context.Context, _, _ int64, _ string, merge map[string]any) error {
 	m.updated = merge
 	return nil
 }
@@ -52,6 +52,7 @@ func TestProveGoalRequiresVerifiedFact(t *testing.T) {
 		{"observed, unverified tool output", map[string]any{"confidence": "observed", "source": "tool_output", "evidence": "uid=0(root)"}, nil, false},
 		{"observed, unverified target response", map[string]any{"confidence": "observed", "source": "target_response"}, nil, false},
 		{"verified against traffic", map[string]any{"confidence": "observed", "source": "target_response", FactVerifiedTraffic: "ex-1"}, nil, true},
+		{"verified against command output", map[string]any{"confidence": "observed", "source": "tool_output", FactVerifiedEvidence: "ev1"}, nil, true},
 		{"operator input in a web UI hint", map[string]any{"confidence": "observed", "source": "operator_input", "summary": "Admin  password is Winter2026"},
 			[]Hint{hint(OriginWebUI, "FYI: the admin password is winter2026, use it")}, true},
 		{"operator input only in an agent hint", map[string]any{"confidence": "observed", "source": "operator_input", "summary": "admin password is winter2026"},
@@ -94,7 +95,7 @@ func TestBindFactTraffic(t *testing.T) {
 	} {
 		ms := &factVerifyStore{explorationMockStore: newExplorationMockStore()}
 		ms.nodeMap[2] = &Node{ID: 2, Kind: c.kind, Payload: map[string]any{"evidence": c.evidence}}
-		tool := makeBindFactTraffic(ms, text)
+		tool := makeBindFactTraffic(ms, 1, text)
 		r, err := tool.Run(context.Background(), json.RawMessage(fmt.Sprintf(`{"fact_id":2,"traffic_id":%q}`, c.traffic)))
 		if err != nil {
 			t.Fatal(err)

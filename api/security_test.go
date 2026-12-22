@@ -185,7 +185,7 @@ func TestSecurityHeaders(t *testing.T) {
 	want := map[string]string{
 		"X-Content-Type-Options":  "nosniff",
 		"X-Frame-Options":         "DENY",
-		"Content-Security-Policy": "frame-ancestors 'none'",
+		"Content-Security-Policy": "frame-ancestors 'none'; img-src 'self' data: blob:",
 		"Referrer-Policy":         "no-referrer",
 	}
 	for k, v := range want {

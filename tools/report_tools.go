@@ -16,7 +16,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 	return Tool{
 		Name:        "generate_report",
 		Category:    CategoryReporting,
-		Description: "Generate a Markdown penetration test report from the current engagement's findings, assets, and coverage, with a Target changes section listing every recorded change to a target, whether it was restored to its baseline, and how long it went with no live owner.",
+		Description: "Generate a Markdown penetration test report from the current engagement's findings, assets, and coverage. Scanner leads without traffic bound as proof or verification are listed in their own section, not counted as confirmed findings. A Target changes section lists every recorded change to a target, whether it was restored to its baseline, and how long it went with no live owner.",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
@@ -30,13 +30,20 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				return errResult(err.Error()), nil
 			}
 
-			assets, _, err := store.ListAssets(ctx, AssetFilter{TaskID: taskID, Limit: 10000})
+			assetCounts, err := store.CountAssetsByType(ctx, taskID)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			assetCounts := map[string]int{}
-			for _, a := range assets {
-				assetCounts[a.Type]++
+
+			var leadIDs []int64
+			for _, f := range findings {
+				if f.Status == FindingStatusLead {
+					leadIDs = append(leadIDs, f.ID)
+				}
+			}
+			backing, err := leadFindingsBacking(ctx, store, leadIDs)
+			if err != nil {
+				return errResult(err.Error()), nil
 			}
 
 			reportFindings := make([]report.ReportFinding, len(findings))
@@ -48,7 +55,11 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 					Severity:  f.Severity,
 					Summary:   f.Summary,
 					Evidence:  f.Evidence,
+					Endpoint:  f.Location.String(),
+					Status:    f.Status,
 
+					LeadBacked:         backing[f.ID].backed,
+					LeadBacking:        backing[f.ID].by,
 					SupersededByReopen: f.SupersededByReopen,
 				}
 			}
@@ -88,6 +99,7 @@ func makeGenerateReport(store Store, taskID, explorationID int64) Tool {
 				Findings:         reportFindings,
 				TargetChanges:    reportChanges,
 				UnownedThreshold: UnownedChangeThreshold,
+				EndTime:          EndTime,
 			}
 
 			return textResult(report.Markdown(in)), nil

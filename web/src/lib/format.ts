@@ -1,3 +1,5 @@
+import type { FindingLocation } from './types'
+
 export function timeAgo(ts: number | string): string {
   const date = typeof ts === 'number' ? new Date(ts * 1000) : new Date(ts)
   const now = Date.now()
@@ -46,6 +48,19 @@ export const methodColor: Record<string, string> = {
   PATCH: 'violet',
   OPTIONS: 'slate',
   HEAD: 'slate',
+}
+
+// Matches FindingLocation.String in tools/finding_fingerprint.go.
+export function formatLocation(loc?: FindingLocation): string {
+  if (!loc) return ''
+  const endpoint = [loc.method, loc.path].filter(Boolean).join(' ')
+  const details = [
+    loc.operation && `operation ${loc.operation}`,
+    loc.parameter && `parameter ${loc.parameter}`,
+  ].filter(Boolean).join(', ')
+  if (!endpoint) return details
+  if (!details) return endpoint
+  return `${endpoint} (${details})`
 }
 
 export function statusColor(status: number): string {

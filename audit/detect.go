@@ -2,6 +2,7 @@ package audit
 
 import (
 	"fmt"
+	"hash/maphash"
 	"log/slog"
 	"maps"
 	"slices"
@@ -18,6 +19,20 @@ const DedupWindow = time.Hour
 // Past it, an alert with a new key is written without being tracked, so a
 // flood of distinct keys costs records, never memory or lost alerts.
 const maxAlertKeys = 4096
+
+// maxFineKeys bounds, per rule, the keys of alerts keyed on a Variant finer
+// than their CoarseVariant. Past it, such an alert with a new key is keyed on
+// its CoarseVariant, so a sweep across many subnets or hosts cannot fill the
+// table every rule shares.
+const maxFineKeys = maxAlertKeys / 4
+
+// maxKeyHosts bounds the distinct hosts a key counts, which covers every
+// address of an IPv4 /24, and sampleHosts is how many of them its records
+// list.
+const (
+	maxKeyHosts = 256
+	sampleHosts = 5
+)
 
 // A Detector inspects every record written to the audit streams, except
 // alerts and heartbeats, and returns the alerts it raises. It runs on the
@@ -45,7 +60,7 @@ type Correlation struct {
 	Severity AlertSeverity
 }
 
-type alertKey struct{ signal, identity, domain string }
+type alertKey struct{ signal, identity, domain, variant string }
 
 type alertState struct {
 	first, last time.Time
@@ -54,6 +69,9 @@ type alertState struct {
 	writtenSev  AlertSeverity
 	pending     *Alert
 	stream      Stream
+	fine        bool
+	hosts       map[uint64]struct{}
+	sample      []string
 }
 
 type sighting struct {
@@ -68,6 +86,8 @@ type detections struct {
 	mu     sync.Mutex
 	closed bool
 	states map[alertKey]*alertState
+	fine   map[string]int
+	seed   maphash.Seed
 	seen   map[string]map[string]sighting
 }
 
@@ -76,17 +96,23 @@ func newDetections(opts Options) *detections {
 		detectors:    opts.Detectors,
 		correlations: opts.Correlations,
 		states:       map[alertKey]*alertState{},
+		fine:         map[string]int{},
+		seed:         maphash.MakeSeed(),
 		seen:         map[string]map[string]sighting{},
 	}
 }
 
 // Alert writes a to stream as an artex.alert record, after correlation and
 // deduplication: a repeat of its (signal, identity and its trust, registered
-// domain) key within DedupWindow is counted but not written, unless
+// domain, Variant) key within DedupWindow is counted but not written, unless
 // correlation or the detector raised its severity above the last one written,
-// or a.NoDedup is set. Written records carry artex.alert.count, .first_seen
-// and .last_seen. An alert with a severity other than the five levels is
-// rejected, and after Close every alert returns ErrClosed.
+// or a.NoDedup is set. A new key whose Variant is finer than its
+// CoarseVariant, such as scope.out's per subnet or single-label name, is
+// keyed on the CoarseVariant instead while the rule holds maxFineKeys such
+// keys. Written records carry artex.alert.count, .first_seen and .last_seen,
+// and for alerts with a Host, .distinct_hosts and .sample_hosts. An alert
+// with a severity other than the five levels is rejected, and after Close
+// every alert returns ErrClosed.
 func (l *Log) Alert(stream Stream, a Alert) error {
 	if a.Severity.rank() < 0 {
 		return fmt.Errorf("audit alert %s: unknown severity %q", a.Rule.Name, a.Severity)
@@ -160,17 +186,28 @@ func (d *detections) raise(stream Stream, a Alert) (Event, bool, error) {
 	id := identityKey(&a)
 	d.correlate(id, &a)
 
-	key := alertKey{a.Rule.Name, id, a.Domain}
+	key := alertKey{a.Rule.Name, id, a.Domain, a.Variant}
+	fine := a.CoarseVariant != "" && a.CoarseVariant != a.Variant
 	st := d.states[key]
+	if st == nil && fine && d.fine[a.Rule.Name] >= maxFineKeys {
+		key.variant, fine = a.CoarseVariant, false
+		st = d.states[key]
+	}
 	if st == nil {
 		st = &alertState{first: a.Time, last: a.Time}
 		if len(d.states) >= maxAlertKeys {
 			st.count = 1
+			st.addHost(d.seed, a.Host)
 			return st.event(a), true, nil
+		}
+		if fine {
+			st.fine = true
+			d.fine[a.Rule.Name]++
 		}
 		d.states[key] = st
 	}
 	st.count++
+	st.addHost(d.seed, a.Host)
 	if a.Time.After(st.last) {
 		st.last = a.Time
 	}
@@ -250,11 +287,32 @@ func (d *detections) correlate(id string, a *Alert) {
 	}
 }
 
+func (st *alertState) addHost(seed maphash.Seed, host string) {
+	if host == "" || len(st.hosts) >= maxKeyHosts {
+		return
+	}
+	h := maphash.String(seed, host)
+	if _, ok := st.hosts[h]; ok {
+		return
+	}
+	if st.hosts == nil {
+		st.hosts = map[uint64]struct{}{}
+	}
+	st.hosts[h] = struct{}{}
+	if len(st.sample) < sampleHosts {
+		st.sample = append(st.sample, host)
+	}
+}
+
 func (st *alertState) event(a Alert) Event {
 	ev := a.Event()
 	ev.Attrs["artex.alert.count"] = st.count
 	ev.Attrs["artex.alert.first_seen"] = st.first.UTC().Format(timeLayout)
 	ev.Attrs["artex.alert.last_seen"] = st.last.UTC().Format(timeLayout)
+	if len(st.hosts) > 0 {
+		ev.Attrs["artex.alert.distinct_hosts"] = int64(len(st.hosts))
+		ev.Attrs["artex.alert.sample_hosts"] = slices.Clone(st.sample)
+	}
 	return ev
 }
 
@@ -285,6 +343,9 @@ func (d *detections) flush(now time.Time, all bool) []pendingAlert {
 		}
 		if st.pending == nil && now.Sub(st.last) >= DedupWindow && now.Sub(st.written) >= DedupWindow {
 			delete(d.states, k)
+			if st.fine {
+				d.fine[k.signal]--
+			}
 		}
 	}
 	var keep time.Duration

@@ -17,6 +17,7 @@ type Store interface {
 	InsertAsset(ctx context.Context, taskID int64, item AssetInput) (int64, error)
 	ListAssets(ctx context.Context, filter AssetFilter) ([]Asset, int, error)
 	ListUntestedAssets(ctx context.Context, taskID int64, assetType string, limit, offset int) ([]Asset, int, error)
+	CountAssetsByType(ctx context.Context, taskID int64) (map[string]int, error)
 
 	// Companies
 	ListCompanies(ctx context.Context) ([]Company, error)
@@ -26,22 +27,23 @@ type Store interface {
 	// Findings
 	AddFinding(ctx context.Context, f FindingInput) (findingID, nodeID int64, err error)
 	ListFindings(ctx context.Context, explorationID int64) ([]Finding, error)
-	FindingExists(ctx context.Context, findingID int64) (bool, error)
+	FindingExists(ctx context.Context, taskID, findingID int64) (bool, error)
 	FindPotentialDuplicates(ctx context.Context, explorationID int64, vulnclass, severity string, assetIDs []int64) ([]Finding, error)
-	MergeFindings(ctx context.Context, primaryID int64, secondaryIDs []int64) (*MergedFinding, error)
-	DismissFinding(ctx context.Context, findingID int64, reason string) error
+	MergeFindings(ctx context.Context, taskID, primaryID int64, secondaryIDs []int64) (*MergedFinding, error)
+	DismissFinding(ctx context.Context, taskID, findingID int64, reason string) error
 
 	// Exploration graph
 	GraphOverview(ctx context.Context, explorationID int64) (*Overview, error)
 	AddNode(ctx context.Context, explorationID int64, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error)
 	AddFact(ctx context.Context, explorationID, intentID int64, payload map[string]any, anchors []int64) (int64, error)
 	UpdateNodeState(ctx context.Context, nodeID int64, state string) error
-	ClaimIntent(ctx context.Context, nodeID int64, owner string, lease time.Duration) (*IntentClaim, error)
-	RenewIntentClaims(ctx context.Context, nodeIDs []int64, holder string, lease time.Duration) error
+	ClaimIntent(ctx context.Context, explorationID, nodeID int64, owner string, lease time.Duration) (*IntentClaim, error)
+	RenewIntentClaims(ctx context.Context, explorationID int64, nodeIDs []int64, holder string, lease time.Duration) error
 	ListNodes(ctx context.Context, explorationID int64, kind string, limit int) ([]Node, error)
 	NodeDetail(ctx context.Context, nodeID int64) (*Node, error)
+	ExplorationNode(ctx context.Context, explorationID, nodeID int64) (*Node, error)
 	AddEdge(ctx context.Context, from int64, rel string, to int64) error
-	ProveGoal(ctx context.Context, goalID, evidenceID int64) error
+	ProveGoal(ctx context.Context, explorationID, goalID, evidenceID int64) error
 	Frontier(ctx context.Context, explorationID int64, limit int) ([]Node, error)
 	CountFinishedIntents(ctx context.Context, explorationID int64) (int, error)
 	CountOpenIntents(ctx context.Context, explorationID int64) (int, error)
@@ -69,6 +71,9 @@ type Store interface {
 	// Credentials
 	SaveCredential(ctx context.Context, taskID int64, cred CredentialInput) (int64, error)
 	ListCredentials(ctx context.Context, taskID int64) ([]Credential, error)
+	// CredentialPasswords returns the task's non-empty stored passwords that
+	// read back as plaintext, and how many could not be decrypted.
+	CredentialPasswords(ctx context.Context, taskID int64) (passwords []string, unreadable int, err error)
 
 	// Coverage
 	RecordCoverage(ctx context.Context, taskID int64, entry CoverageEntry) error
@@ -80,11 +85,50 @@ type Store interface {
 	GetEngagement(ctx context.Context, id int64) (*EngagementDetail, error)
 
 	// Finding-traffic bindings
-	BindFindingTraffic(ctx context.Context, findingID int64, snapshotID, role, note string, position int) error
+	BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error
 	ListFindingTraffic(ctx context.Context, findingID int64) ([]TrafficBinding, error)
+	// ListFindingTrafficByFinding returns the bindings of each of findingIDs
+	// in one query, keyed by finding id; a finding with none has no key.
+	ListFindingTrafficByFinding(ctx context.Context, findingIDs []int64) (map[int64][]TrafficBinding, error)
 	// BoundSnapshotIDs lists every traffic snapshot some finding cites.
 	BoundSnapshotIDs(ctx context.Context) ([]string, error)
 	FindingTrafficCount(ctx context.Context, findingID int64) (int, error)
+
+	// Finding-evidence bindings: the output of a capture_command_output run
+	// bound to a finding, so a session without the recording proxy can back
+	// one. TaskFinding returns nil when taskID has no finding findingID, and
+	// EvidenceBindingFinding returns the finding evidenceID is already bound
+	// to in taskID, or 0.
+	TaskFinding(ctx context.Context, taskID, findingID int64) (*TaskFinding, error)
+	// LiveFinding returns the finding that holds findingID's evidence now,
+	// following merged_into through a chain of merges, or 0 when taskID has
+	// no finding findingID.
+	LiveFinding(ctx context.Context, taskID, findingID int64) (int64, error)
+	BindFindingEvidence(ctx context.Context, taskID, findingID int64, evidenceID, role string, position int) error
+	ListFindingEvidence(ctx context.Context, findingID int64) ([]EvidenceBinding, error)
+	// ListFindingEvidenceByFinding returns the bindings of each of findingIDs
+	// in one query, keyed by finding id; a finding with none has no key.
+	ListFindingEvidenceByFinding(ctx context.Context, findingIDs []int64) (map[int64][]EvidenceBinding, error)
+	FindingEvidenceCount(ctx context.Context, findingID int64) (int, error)
+	EvidenceBindingFinding(ctx context.Context, taskID int64, evidenceID string) (int64, error)
+
+	// Agent inputs and command captures, so a fact can be verified against
+	// what capture_command_output saved. StartCommandCapture records a
+	// command before it runs and FinishCommandCapture the evidence it saved;
+	// RecordAgentInput records other text the agent wrote (save_evidence
+	// files, traffic_replay overrides). windows is what inputWindows makes of
+	// the text. CommandCapture returns nil when taskID has no finished
+	// capture of evidenceID. EachCaptureInput calls fn with the windows of
+	// every command started and every input recorded up to until, in any
+	// engagement, deleted ones included.
+	StartCommandCapture(ctx context.Context, taskID int64, command, description string, windows []byte) (int64, error)
+	FinishCommandCapture(ctx context.Context, id int64, evidenceID, sha256 string, outputOffset int64) error
+	RecordAgentInput(ctx context.Context, taskID int64, windows []byte) error
+	CommandCapture(ctx context.Context, taskID int64, evidenceID string) (*CommandCapture, error)
+	// EvidenceCaptureCommands returns the command each of evidenceIDs was
+	// captured from, for the ids a capture_command_output run saved.
+	EvidenceCaptureCommands(ctx context.Context, evidenceIDs []string) (map[string]string, error)
+	EachCaptureInput(ctx context.Context, until time.Time, fn func(windows []byte)) error
 
 	// Engagement management
 	CompleteEngagement(ctx context.Context, taskID int64, summary string) error
@@ -100,7 +144,7 @@ type Store interface {
 	ListFindingsForReport(ctx context.Context, explorationID int64) ([]ReportFinding, error)
 
 	// Intent lifecycle
-	UpdateNodeFields(ctx context.Context, nodeID int64, state string, payloadMerge map[string]any) error
+	UpdateNodeFields(ctx context.Context, explorationID, nodeID int64, state string, payloadMerge map[string]any) error
 	ReopenNode(ctx context.Context, explorationID, nodeID int64, by, reason string) (*ReopenResult, error)
 	ConsumeHint(ctx context.Context, explorationID, nodeID int64, by, note string) error
 	ReactivateHint(ctx context.Context, explorationID, nodeID int64, by, reason string) error
@@ -237,16 +281,43 @@ type ScopeEntry struct {
 
 // FindingInput holds the parameters for creating a finding.
 type FindingInput struct {
-	TaskID        int64   `json:"task_id"`
-	ExplorationID int64   `json:"exploration_id"`
-	IntentID      int64   `json:"intent_id,omitempty"`
-	VulnClass     string  `json:"vulnclass"`
-	Name          string  `json:"name,omitempty"`
-	Severity      string  `json:"severity"`
-	Summary       string  `json:"summary"`
-	Evidence      string  `json:"evidence,omitempty"`
-	AssetIDs      []int64 `json:"asset_ids,omitempty"`
-	Worker        string  `json:"worker,omitempty"`
+	TaskID        int64           `json:"task_id"`
+	ExplorationID int64           `json:"exploration_id"`
+	IntentID      int64           `json:"intent_id,omitempty"`
+	VulnClass     string          `json:"vulnclass"`
+	Name          string          `json:"name,omitempty"`
+	Severity      string          `json:"severity"`
+	Summary       string          `json:"summary"`
+	Evidence      string          `json:"evidence,omitempty"`
+	AssetIDs      []int64         `json:"asset_ids,omitempty"`
+	Worker        string          `json:"worker,omitempty"`
+	Location      FindingLocation `json:"location,omitzero"`
+	// Fingerprint, when set, is stored with the finding, and AddFinding
+	// returns a *DuplicateFindingError instead when a live finding of the
+	// engagement already holds it.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Status is the finding's lifecycle status. Empty means pending, which is
+	// what a finding someone reported is. A scanner import passes
+	// FindingStatusLead, which prove_goal will not take as proof until
+	// recorded traffic or bound captured output backs it.
+	Status string `json:"status,omitempty"`
+}
+
+// FindingStatusLead marks a finding a scanner import created, rather than one
+// an agent reported after reproducing it. It matches store.FindingStatusLead.
+const FindingStatusLead = "lead"
+
+// DuplicateFindingError is AddFinding refusing a finding whose fingerprint a
+// live finding of the engagement already holds. Existing is that finding,
+// with its name and the start of its evidence.
+type DuplicateFindingError struct {
+	Existing Finding
+	Name     string
+	Evidence string
+}
+
+func (e *DuplicateFindingError) Error() string {
+	return fmt.Sprintf("finding %d already reports this issue", e.Existing.ID)
 }
 
 // Finding is a stored vulnerability finding.
@@ -262,6 +333,8 @@ type Finding struct {
 	Dismissed          bool   `json:"dismissed,omitempty"`
 	DismissReason      string `json:"dismiss_reason,omitempty"`
 	SupersededByReopen int64  `json:"superseded_by_reopen,omitempty"`
+
+	Location FindingLocation `json:"location,omitzero"`
 }
 
 // MergedFinding is the result of merging multiple findings into one.
@@ -312,6 +385,10 @@ type Overview struct {
 
 	Wrapup     *WrapupView `json:"wrapup,omitempty"`
 	LastWrapup *LastWrapup `json:"last_wrapup,omitempty"`
+
+	EndTime       *time.Time `json:"end_time,omitempty"`
+	TimeRemaining string     `json:"time_remaining,omitempty"`
+	SOWWarning    string     `json:"sow_warning,omitempty"`
 
 	UnrestoredTargetChanges []map[string]any `json:"unrestored_target_changes,omitempty"`
 	UnownedTargetChanges    *UnownedWarning  `json:"unowned_target_changes,omitempty"`
@@ -541,6 +618,8 @@ type ReportFinding struct {
 	Status    string `json:"status"`
 
 	SupersededByReopen int64 `json:"superseded_by_reopen,omitempty"`
+
+	Location FindingLocation `json:"location,omitzero"`
 }
 
 // TrafficBinding links a finding to a captured traffic exchange used as evidence.
@@ -550,6 +629,75 @@ type TrafficBinding struct {
 	SnapshotID string `json:"snapshot_id"`
 	Role       string `json:"role"`
 	Note       string `json:"note"`
+	Position   int    `json:"position"`
+}
+
+// CommandCapture is a finished capture_command_output run as the server
+// recorded it: the evidence file's SHA-256 and the byte offset where the
+// command's own output starts, after the header the server writes.
+type CommandCapture struct {
+	ID           int64     `json:"id"`
+	EvidenceID   string    `json:"evidence_id"`
+	Command      string    `json:"command"`
+	Description  string    `json:"description"`
+	SHA256       string    `json:"sha256"`
+	OutputOffset int64     `json:"output_offset"`
+	StartedAt    time.Time `json:"started_at"`
+	FinishedAt   time.Time `json:"finished_at"`
+}
+
+// TaskFinding is a finding of the active engagement: the task-scoped id the
+// finding tools take, and the graph node that carries its payload and state.
+type TaskFinding struct {
+	ID         int64     `json:"id"`
+	NodeID     int64     `json:"node_id"`
+	Status     string    `json:"status"`
+	Worker     string    `json:"worker"`
+	CreatedAt  time.Time `json:"created_at"`
+	Dismissed  bool      `json:"dismissed"`
+	MergedInto int64     `json:"merged_into,omitempty"`
+}
+
+// EvidenceAlreadyBoundError is what BindFindingEvidence returns when another
+// finding already holds the capture: evidence ids are unique, so the database
+// decides which bind wins rather than the check before it.
+type EvidenceAlreadyBoundError struct {
+	FindingID int64
+}
+
+func (e EvidenceAlreadyBoundError) Error() string {
+	return fmt.Sprintf("evidence is already bound to finding %d", e.FindingID)
+}
+
+// FindingDismissedError is what a write to a finding returns when the finding
+// was dismissed: the row is still there, but nothing recorded against it backs
+// anything.
+type FindingDismissedError struct {
+	FindingID int64
+}
+
+func (e FindingDismissedError) Error() string {
+	return fmt.Sprintf("finding %d is dismissed", e.FindingID)
+}
+
+// FindingMergedError is what a write to a finding returns when the finding was
+// merged into another, and names the finding that holds its evidence now.
+type FindingMergedError struct {
+	FindingID  int64
+	MergedInto int64
+}
+
+func (e FindingMergedError) Error() string {
+	return fmt.Sprintf("finding %d was merged into finding %d", e.FindingID, e.MergedInto)
+}
+
+// EvidenceBinding is a capture_command_output run's output bound to a finding
+// as its proof or verification.
+type EvidenceBinding struct {
+	ID         int64  `json:"id"`
+	FindingID  int64  `json:"finding_id"`
+	EvidenceID string `json:"evidence_id"`
+	Role       string `json:"role"`
 	Position   int    `json:"position"`
 }
 
@@ -604,6 +752,11 @@ type EngagementExport struct {
 	CompanyID     int64            `json:"company_id,omitempty"`
 	Companies     []map[string]any `json:"companies,omitempty"`
 	TargetChanges []map[string]any `json:"target_changes,omitempty"`
+	// CommandCaptures lists finished capture_command_output metadata so a
+	// reviewer can trace a fact's verified_evidence_id back to its command and
+	// evidence hash. Import ignores it rather than trusting bundle rows in the
+	// server's command_captures store.
+	CommandCaptures []map[string]any `json:"command_captures,omitempty"`
 }
 
 // TimelineEntry is one row in the engagement activity timeline.

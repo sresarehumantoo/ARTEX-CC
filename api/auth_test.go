@@ -1,10 +1,17 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func authDo(h http.Handler, method, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -69,7 +76,7 @@ func TestAuthFlow(t *testing.T) {
 		t.Fatalf("status: %s", w.Body.String())
 	}
 
-	tampered := &http.Cookie{Name: sessionCookie, Value: strings.Replace(cookie.Value, ".", "0.", 1)}
+	tampered := &http.Cookie{Name: sessionCookie, Value: cookie.Value[:len(cookie.Value)-1] + "x"}
 	if w := authDo(h, "POST", "/api/auth/change-password", `{"current_password":"correct horse","new_password":"battery staple"}`, tampered); w.Code != 401 {
 		t.Fatalf("tampered cookie: %d", w.Code)
 	}
@@ -349,5 +356,283 @@ func TestSetupTokenFileRemovedWithoutAuth(t *testing.T) {
 	}
 	if _, tok := LoginState(dir); tok != "" {
 		t.Fatalf("stale setup token %q", tok)
+	}
+}
+
+const authedPath = "/api/llm/settings"
+
+func loginCookie(t *testing.T, h http.Handler, password string) *http.Cookie {
+	t.Helper()
+	w := authDo(h, "POST", "/api/auth/login", `{"password":"`+password+`"}`)
+	if w.Code != 200 {
+		t.Fatalf("login: %d %s", w.Code, w.Body)
+	}
+	return sessionFrom(t, w)
+}
+
+func TestAuthLogoutRevokesOnlyThatSession(t *testing.T) {
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	if w := authDo(h, "POST", "/api/auth/init", initBody(t, a, "correct horse")); w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	first := loginCookie(t, h, "correct horse")
+	second := loginCookie(t, h, "correct horse")
+	if first.Value == second.Value {
+		t.Fatal("two logins share a session token")
+	}
+
+	if w := authDo(h, "POST", "/api/auth/logout", "", first); w.Code != 200 {
+		t.Fatalf("logout: %d", w.Code)
+	}
+	if w := authDo(h, "GET", authedPath, "", first); w.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked cookie: %d", w.Code)
+	}
+	if w := authDo(h, "POST", "/api/auth/change-password", `{"current_password":"correct horse","new_password":"battery staple"}`, first); w.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked cookie changed the password: %d", w.Code)
+	}
+	if w := authDo(h, "GET", authedPath, "", second); w.Code != http.StatusOK {
+		t.Fatalf("other session after logout: %d", w.Code)
+	}
+
+	cfg, _ := a.loadAuth()
+	if len(cfg.Sessions) != 2 {
+		t.Fatalf("sessions after logout: %d, want 2 (init and second login)", len(cfg.Sessions))
+	}
+	raw, err := os.ReadFile(filepath.Join(a.files.root, authFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), second.Value) {
+		t.Fatal("auth.json holds a raw session token")
+	}
+}
+
+func TestAuthChangePasswordRevokesOtherSessions(t *testing.T) {
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	if w := authDo(h, "POST", "/api/auth/init", initBody(t, a, "correct horse")); w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	mine := loginCookie(t, h, "correct horse")
+	other := loginCookie(t, h, "correct horse")
+
+	w := authDo(h, "POST", "/api/auth/change-password", `{"current_password":"correct horse","new_password":"battery staple"}`, mine)
+	if w.Code != 200 {
+		t.Fatalf("change: %d", w.Code)
+	}
+	fresh := sessionFrom(t, w)
+	for name, c := range map[string]*http.Cookie{"other": other, "old own": mine} {
+		if w := authDo(h, "GET", authedPath, "", c); w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s session after password change: %d", name, w.Code)
+		}
+	}
+	if w := authDo(h, "GET", authedPath, "", fresh); w.Code != http.StatusOK {
+		t.Fatalf("new session after password change: %d", w.Code)
+	}
+}
+
+func TestAuthSessionLifetimeCap(t *testing.T) {
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	w := authDo(h, "POST", "/api/auth/init", initBody(t, a, "correct horse"))
+	if w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	cookie := sessionFrom(t, w)
+	setSession := func(created, expires time.Time) {
+		t.Helper()
+		cfg, _ := a.loadAuth()
+		cfg.Sessions[0].Created, cfg.Sessions[0].Expires = created, expires
+		if err := a.files.WriteJSON(authFile, cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Now()
+	created := now.Add(-sessionMaxLifetime + 2*time.Hour)
+	setSession(created, now.Add(time.Minute))
+	w = authDo(h, "GET", authedPath, "", cookie)
+	if w.Code != http.StatusOK {
+		t.Fatalf("session within its lifetime: %d", w.Code)
+	}
+	limit := created.Add(sessionMaxLifetime)
+	if renewed := sessionFrom(t, w); renewed.Expires.After(limit.Add(time.Second)) {
+		t.Fatalf("cookie renewed past the lifetime cap: %v > %v", renewed.Expires, limit)
+	}
+	if cfg, _ := a.loadAuth(); !cfg.Sessions[0].Expires.Equal(limit) {
+		t.Fatalf("stored expiry %v, want %v", cfg.Sessions[0].Expires, limit)
+	}
+
+	setSession(now.Add(-sessionMaxLifetime-time.Second), now.Add(sessionTTL))
+	if w := authDo(h, "GET", authedPath, "", cookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("session past its lifetime: %d", w.Code)
+	}
+
+	setSession(now.Add(-time.Hour), now.Add(-time.Second))
+	if w := authDo(h, "GET", authedPath, "", cookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("idle-expired session: %d", w.Code)
+	}
+}
+
+func TestAuthSessionSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	a := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true))
+	w := authDo(a.Handler(), "POST", "/api/auth/init", initBody(t, a, "correct horse"))
+	if w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	cookie := sessionFrom(t, w)
+	b := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true))
+	if w := authDo(b.Handler(), "GET", authedPath, "", cookie); w.Code != http.StatusOK {
+		t.Fatalf("session after restart: %d", w.Code)
+	}
+}
+
+func TestAuthLegacyHMACConfig(t *testing.T) {
+	dir := t.TempDir()
+	hash, err := bcrypt.GenerateFromPassword([]byte("correct horse"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"password_hash":"` + string(hash) + `","hmac_key":"` + strings.Repeat("ab", 32) + `"}`
+	if err := os.WriteFile(filepath.Join(dir, authFile), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true))
+	h := a.Handler()
+	if w := authDo(h, "GET", "/api/auth/status", ""); !strings.Contains(w.Body.String(), `"initialized":true`) {
+		t.Fatalf("status: %s", w.Body)
+	}
+	old := &http.Cookie{Name: sessionCookie, Value: "4102444800." + strings.Repeat("0", 64)}
+	if w := authDo(h, "GET", authedPath, "", old); w.Code != http.StatusUnauthorized {
+		t.Fatalf("old-format cookie: %d", w.Code)
+	}
+	cookie := loginCookie(t, h, "correct horse")
+	if w := authDo(h, "GET", authedPath, "", cookie); w.Code != http.StatusOK {
+		t.Fatalf("after login: %d", w.Code)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, authFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "hmac_key") {
+		t.Fatalf("hmac_key kept: %s", raw)
+	}
+}
+
+func TestAuthRenewalWritesAtMostHourly(t *testing.T) {
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	w := authDo(h, "POST", "/api/auth/init", initBody(t, a, "correct horse"))
+	if w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	cookie := sessionFrom(t, w)
+	path := filepath.Join(a.files.root, authFile)
+	read := func() string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	before := read()
+	w = authDo(h, "GET", authedPath, "", cookie)
+	if w.Code != http.StatusOK || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("fresh session: %d, cookies %v", w.Code, w.Result().Cookies())
+	}
+	if read() != before {
+		t.Fatal("auth.json rewritten within the renewal interval")
+	}
+
+	cfg, _ := a.loadAuth()
+	cfg.Sessions[0].Expires = time.Now().Add(sessionTTL - sessionRenewEvery - time.Minute)
+	if err := a.files.WriteJSON(authFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	before = read()
+	w = authDo(h, "GET", authedPath, "", cookie)
+	if w.Code != http.StatusOK || len(w.Result().Cookies()) != 1 {
+		t.Fatalf("stale session: %d, cookies %v", w.Code, w.Result().Cookies())
+	}
+	if read() == before {
+		t.Fatal("auth.json not rewritten after the renewal interval")
+	}
+}
+
+func TestAuthSessionCount(t *testing.T) {
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	if w := authDo(h, "POST", "/api/auth/init", initBody(t, a, "correct horse")); w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	cfg, _ := a.loadAuth()
+	now := time.Now()
+	for i := range 2 * maxSessions {
+		cfg.Sessions = append(cfg.Sessions, authSession{
+			Hash:    strings.Repeat("0", 60) + fmt.Sprintf("%04d", i),
+			Created: now.Add(-time.Duration(i+1) * time.Minute),
+			Expires: now.Add(time.Hour),
+		})
+	}
+	if err := a.files.WriteJSON(authFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cookie := loginCookie(t, h, "correct horse")
+	cfg, _ = a.loadAuth()
+	if len(cfg.Sessions) != maxSessions {
+		t.Fatalf("sessions: %d, want %d", len(cfg.Sessions), maxSessions)
+	}
+	oldest := now.Add(-time.Duration(maxSessions-2) * time.Minute)
+	for _, s := range cfg.Sessions {
+		if s.Created.Before(oldest) {
+			t.Fatalf("kept a session from %v, older than %v", s.Created, oldest)
+		}
+	}
+	if w := authDo(h, "GET", authedPath, "", cookie); w.Code != http.StatusOK {
+		t.Fatalf("new session: %d", w.Code)
+	}
+}
+
+func TestLogoutClosesEventStream(t *testing.T) {
+	old := sseKeepaliveEvery
+	sseKeepaliveEvery = 10 * time.Millisecond
+	t.Cleanup(func() { sseKeepaliveEvery = old })
+
+	a := New(nil, nil, 1, 1, WithDataDir(t.TempDir()), WithAuthRequired(true))
+	h := a.Handler()
+	if w := authDo(h, "POST", "/api/auth/init", initBody(t, a, "correct horse")); w.Code != 200 {
+		t.Fatalf("init: %d", w.Code)
+	}
+	streamed := loginCookie(t, h, "correct horse")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, "GET", "/api/events", nil)
+	r.Host = "localhost:9400"
+	r.AddCookie(streamed)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("stream ended while its session was live")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if w := authDo(h, "POST", "/api/auth/logout", "", streamed); w.Code != 200 {
+		t.Fatalf("logout: %d", w.Code)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("event stream outlived logout")
 	}
 }

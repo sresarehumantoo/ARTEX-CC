@@ -15,7 +15,7 @@ type reportMockStore struct {
 	rootErr     error
 	findings    []ReportFinding
 	findingsErr error
-	assets      []Asset
+	assetCounts map[string]int
 	assetsErr   error
 }
 
@@ -30,11 +30,8 @@ func (m *reportMockStore) ListFindingsForReport(_ context.Context, _ int64) ([]R
 	return m.findings, m.findingsErr
 }
 
-func (m *reportMockStore) ListAssets(_ context.Context, _ AssetFilter) ([]Asset, int, error) {
-	if m.assetsErr != nil {
-		return nil, 0, m.assetsErr
-	}
-	return m.assets, len(m.assets), nil
+func (m *reportMockStore) CountAssetsByType(_ context.Context, _ int64) (map[string]int, error) {
+	return m.assetCounts, m.assetsErr
 }
 
 func TestGenerateReportHappyPath(t *testing.T) {
@@ -45,11 +42,7 @@ func TestGenerateReportHappyPath(t *testing.T) {
 			{ID: 1, VulnClass: "xss", Name: "Reflected XSS", Severity: "high", Summary: "XSS in search", Evidence: "alert(1)"},
 			{ID: 2, VulnClass: "sqli", Name: "SQL Injection", Severity: "critical", Summary: "SQLi in login"},
 		},
-		assets: []Asset{
-			{ID: 1, Type: "subdomain", Label: "app.example.com"},
-			{ID: 2, Type: "ip", Label: "10.0.0.1"},
-			{ID: 3, Type: "subdomain", Label: "api.example.com"},
-		},
+		assetCounts: map[string]int{"subdomain": 2, "ip": 1},
 	}
 	reg := NewRegistry()
 	RegisterReportTools(reg, ms, 1, 1)
@@ -79,6 +72,28 @@ func TestGenerateReportHappyPath(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, "alert(1)") {
 		t.Errorf("expected evidence, got: %s", r.Content)
+	}
+}
+
+func TestGenerateReportShowsEndpoint(t *testing.T) {
+	t.Parallel()
+	ms := &reportMockStore{
+		goal: "pentest the api",
+		findings: []ReportFinding{
+			{ID: 1, VulnClass: "idor", Name: "IDOR on users", Severity: "high", Summary: "any user id",
+				Location: FindingLocation{Method: "GET", Path: "/api/users/{id}", Parameter: "id"}},
+			{ID: 2, VulnClass: "info_disclosure", Name: "Banner", Severity: "low", Summary: "version banner"},
+		},
+	}
+	reg := NewRegistry()
+	RegisterReportTools(reg, ms, 1, 1)
+	tool, _ := reg.Lookup("generate_report")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil || r.IsError {
+		t.Fatalf("generate_report: %v %s", err, r.Content)
+	}
+	if n := strings.Count(r.Content, "**Endpoint**: `GET /api/users/{id} (parameter id)`\n"); n != 1 {
+		t.Errorf("endpoint line count = %d, want 1:\n%s", n, r.Content)
 	}
 }
 
@@ -151,7 +166,7 @@ func TestGenerateReportAssetsError(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !r.IsError {
-		t.Fatal("expected error from ListAssets failure")
+		t.Fatal("expected error from CountAssetsByType failure")
 	}
 	if !strings.Contains(r.Content, "assets broken") {
 		t.Errorf("expected store error, got: %s", r.Content)
@@ -191,12 +206,8 @@ func TestGenerateReportSeverityOrdering(t *testing.T) {
 func TestGenerateReportAssetCounts(t *testing.T) {
 	t.Parallel()
 	ms := &reportMockStore{
-		goal: "test",
-		assets: []Asset{
-			{ID: 1, Type: "subdomain"},
-			{ID: 2, Type: "subdomain"},
-			{ID: 3, Type: "ip"},
-		},
+		goal:        "test",
+		assetCounts: map[string]int{"subdomain": 2500, "ip": 1},
 	}
 	reg := NewRegistry()
 	RegisterReportTools(reg, ms, 1, 1)
@@ -212,8 +223,8 @@ func TestGenerateReportAssetCounts(t *testing.T) {
 	if !strings.Contains(r.Content, "ip 1") {
 		t.Errorf("expected 'ip 1', got: %s", r.Content)
 	}
-	if !strings.Contains(r.Content, "subdomain 2") {
-		t.Errorf("expected 'subdomain 2', got: %s", r.Content)
+	if !strings.Contains(r.Content, "subdomain 2500") {
+		t.Errorf("expected 'subdomain 2500', got: %s", r.Content)
 	}
 }
 
@@ -269,5 +280,89 @@ func TestGenerateReportListsTargetChanges(t *testing.T) {
 		if !strings.Contains(r.Content, want) {
 			t.Errorf("report missing %q:\n%s", want, r.Content)
 		}
+	}
+}
+
+type reportLeadMockStore struct {
+	reportMockStore
+	traffic    map[int64][]TrafficBinding
+	trafficErr error
+	queried    [][]int64
+}
+
+func (m *reportLeadMockStore) ListFindingTrafficByFinding(_ context.Context, ids []int64) (map[int64][]TrafficBinding, error) {
+	m.queried = append(m.queried, ids)
+	return m.traffic, m.trafficErr
+}
+
+// TestGenerateReportSeparatesLeads is issue #709: a scanner lead nobody
+// reproduced is not a confirmed finding, and one that proof or verification
+// traffic backs is, the same rule prove_goal applies.
+func TestGenerateReportSeparatesLeads(t *testing.T) {
+	t.Parallel()
+	m := &reportLeadMockStore{
+		reportMockStore: reportMockStore{
+			goal: "g",
+			findings: []ReportFinding{
+				{ID: 1, Name: "IDOR", Severity: "high", Summary: "any user", Status: "pending"},
+				{ID: 2, Name: "Log4Shell", Severity: "critical", Summary: "nuclei: Log4Shell", Status: FindingStatusLead},
+				{ID: 3, Name: "Exposed .git", Severity: "medium", Summary: "nuclei: git config", Status: FindingStatusLead},
+				{ID: 4, Name: "Old jQuery", Severity: "low", Summary: "nuclei: jquery", Status: FindingStatusLead},
+			},
+		},
+		traffic: map[int64][]TrafficBinding{
+			3: {{ID: 1, FindingID: 3, SnapshotID: "snap-git", Role: "Verification"}},
+			4: {{ID: 2, FindingID: 4, SnapshotID: "snap-js", Role: "supporting"}},
+		},
+	}
+	r, err := makeGenerateReport(m, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil || r.IsError {
+		t.Fatalf("err=%v content=%s", err, r.Content)
+	}
+	for _, want := range []string{
+		"Confirmed findings: **2**",
+		"Unreproduced scanner leads: **2**",
+		"[MEDIUM] Exposed .git\n\n_Scanner lead, backed by recorded traffic bound as proof or verification._",
+	} {
+		if !strings.Contains(r.Content, want) {
+			t.Errorf("report missing %q:\n%s", want, r.Content)
+		}
+	}
+	_, leads, ok := strings.Cut(r.Content, "## Unreproduced scanner leads\n")
+	if !ok || !strings.Contains(leads, "Log4Shell") || !strings.Contains(leads, "Old jQuery") || strings.Contains(leads, "Exposed .git") {
+		t.Errorf("lead section should hold Log4Shell and Old jQuery only:\n%s", r.Content)
+	}
+	if len(m.queried) != 1 || fmt.Sprint(m.queried[0]) != "[2 3 4]" {
+		t.Errorf("traffic queries = %v, want one query for the leads [2 3 4]", m.queried)
+	}
+}
+
+func TestGenerateReportWithoutLeadsSkipsTrafficQuery(t *testing.T) {
+	t.Parallel()
+	m := &reportLeadMockStore{reportMockStore: reportMockStore{
+		goal:     "g",
+		findings: []ReportFinding{{ID: 1, Name: "IDOR", Severity: "high", Status: "pending"}},
+	}}
+	r, err := makeGenerateReport(m, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil || r.IsError {
+		t.Fatalf("err=%v content=%s", err, r.Content)
+	}
+	if len(m.queried) != 0 {
+		t.Errorf("traffic queries = %v, want none without leads", m.queried)
+	}
+}
+
+func TestGenerateReportLeadTrafficError(t *testing.T) {
+	t.Parallel()
+	m := &reportLeadMockStore{
+		reportMockStore: reportMockStore{goal: "g", findings: []ReportFinding{{ID: 2, Name: "Log4Shell", Status: FindingStatusLead}}},
+		trafficErr:      fmt.Errorf("bindings broken"),
+	}
+	r, err := makeGenerateReport(m, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !r.IsError || !strings.Contains(r.Content, "bindings broken") {
+		t.Errorf("result = %q, want the store error", r.Content)
 	}
 }

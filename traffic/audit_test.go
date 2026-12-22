@@ -97,7 +97,7 @@ func TestProxyEmitsHTTPEvent(t *testing.T) {
 	}
 	tr.SetAudit(log)
 
-	req, _ := http.NewRequest(http.MethodPost, target.URL+"/api/users/12345?token=s3cret", nil)
+	req, _ := http.NewRequest(http.MethodPost, target.URL+"/api/users/12345/ResetTokenAbcdefghijklmnopQR?token=s3cret", nil)
 	req.Header.Set("User-Agent", "audit-test/1")
 	res, err := proxyClient(t, tr).Do(req)
 	if err != nil {
@@ -134,9 +134,9 @@ func TestProxyEmitsHTTPEvent(t *testing.T) {
 		"artex.stream":              "target",
 		"severity_text":             "INFO",
 		"http.request.method":       "POST",
-		"url.full":                  "http://" + u.Host + "/api/users/{id}?token=REDACTED",
+		"url.full":                  "http://" + u.Host + "/api/users/{id}/{token}?token=REDACTED",
 		"url.scheme":                "http",
-		"url.template":              "/api/users/{id}",
+		"url.template":              "/api/users/{id}/{token}",
 		"server.address":            u.Hostname(),
 		"server.port":               float64(port),
 		"http.response.status_code": float64(404),
@@ -144,7 +144,7 @@ func TestProxyEmitsHTTPEvent(t *testing.T) {
 		"http.response.body.size":   float64(len("missing")),
 		"user_agent.original":       "audit-test/1",
 		"error.type":                "404",
-		"body":                      "POST http://" + u.Host + "/api/users/{id}?token=REDACTED 404",
+		"body":                      "POST http://" + u.Host + "/api/users/{id}/{token}?token=REDACTED 404",
 	}
 	for k, v := range want {
 		if rec[k] != v {

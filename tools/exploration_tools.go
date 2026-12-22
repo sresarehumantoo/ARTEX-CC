@@ -17,7 +17,7 @@ func RegisterExplorationTools(reg *Registry, store Store, explorationID int64) {
 	reg.Register(makeAddIntent(store, explorationID))
 	reg.Register(makeRecordFact(store, explorationID))
 	reg.Register(makeListFacts(store, explorationID))
-	reg.Register(makeNodeDetail(store))
+	reg.Register(makeNodeDetail(store, explorationID))
 	reg.Register(makeAddHint(store, explorationID))
 	reg.Register(makeAckHint(store, explorationID))
 	reg.Register(makeSetGoals(store, explorationID))
@@ -30,6 +30,10 @@ func RegisterExplorationTools(reg *Registry, store Store, explorationID int64) {
 // because interactive sessions and web UI chats are told to ask the operator
 // what to focus on, which the operating mode contradicts.
 var Autonomous bool
+
+// EndTime is the optional SOW window end time. serve sets it from the
+// engagement config's EndTime after loading it.
+var EndTime *time.Time
 
 const overviewOperatingMode = "Work autonomously: do not stop to ask for hints or to be stopped, and do not halt because you are stuck. On a dead end, record what you ruled out (record_fact or record_coverage) and move to the next untested surface or hypothesis. Stop only when every goal is proven, every surface is tested, or wrapup says to."
 
@@ -67,6 +71,23 @@ func makeGraphOverview(store Store, explorationID int64) Tool {
 			}
 			ov.OperatingMode = operatingMode
 			ov.DataNote = overviewDataNote
+			if EndTime != nil {
+				ov.EndTime = EndTime
+				remaining := time.Until(*EndTime)
+				if remaining <= 0 {
+					ov.TimeRemaining = "0s"
+					ov.SOWWarning = "SOW window has ended; wrap up and restore all target changes before sign-off"
+				} else {
+					ov.TimeRemaining = shortDuration(remaining)
+					if remaining <= 1*time.Hour {
+						ov.SOWWarning = "Less than 1 hour remains in the SOW window; prioritize restoring target changes and wrapping up"
+					} else if remaining <= 4*time.Hour {
+						ov.SOWWarning = "Less than 4 hours remain in the SOW window; begin wrapping up"
+					} else if remaining <= 24*time.Hour {
+						ov.SOWWarning = "Less than 24 hours remain in the SOW window"
+					}
+				}
+			}
 			return jsonResult(ov)
 		},
 	}
@@ -116,7 +137,7 @@ func makeAddIntent(store Store, explorationID int64) Tool {
 
 			checkParents := func(parents []int64) error {
 				for _, p := range parents {
-					n, err := store.NodeDetail(ctx, p)
+					n, err := store.ExplorationNode(ctx, explorationID, p)
 					if err != nil || n == nil {
 						return fmt.Errorf("parent_id %d does not exist", p)
 					}
@@ -211,7 +232,7 @@ func makeRecordFact(store Store, explorationID int64) Tool {
 			"Used to record both positive conclusions (fingerprinting/enumeration) and negative conclusions ('port closed'/'parameter not injectable').\n" +
 			"Multiple observations from one exploration must be consolidated into ONE fact, not split into many.\n" +
 			"facts is the preferred parameter: facts:[{...}] with one item per mutually distinct conclusion.\n" +
-			"evidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic.\n" +
+			"evidence = one line of key evidence supporting this conclusion; quote it verbatim from the target's response or command output when the fact may prove a goal, since bind_fact_traffic must find it in recorded traffic, or bind_fact_evidence in capture_command_output output (not repeating the command).\n" +
 			"confidence = observed (seen directly) | inferred (inferred from phenomena).\n" +
 			"source = target_response | tool_output | third_party_intel | operator_input | inference (default).",
 		Schema: obj(map[string]any{
@@ -279,7 +300,7 @@ func makeRecordFact(store Store, explorationID int64) Tool {
 
 				intent := pid(it.IntentID)
 				if intent > 0 {
-					node, err := store.NodeDetail(ctx, intent)
+					node, err := store.ExplorationNode(ctx, explorationID, intent)
 					if err != nil || node == nil || node.Kind != KindIntent {
 						return 0, fmt.Errorf("intent_id must be an intent of this task")
 					}
@@ -296,7 +317,7 @@ func makeRecordFact(store Store, explorationID int64) Tool {
 			}
 
 			ids, errs := runBatch(a.Facts, recordOne)
-			renewHeldIntents(ctx, store, a.Owner, worked)
+			renewHeldIntents(ctx, store, explorationID, a.Owner, worked)
 			isBatch := len(a.Facts) > 1
 			return singleOrBatchReturn(ids, errs, isBatch, "fact")
 		},
@@ -349,7 +370,7 @@ func makeListFacts(store Store, explorationID int64) Tool {
 	}
 }
 
-func makeNodeDetail(store Store) Tool {
+func makeNodeDetail(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:     "node_detail",
 		Category: CategoryExploration,
@@ -368,7 +389,7 @@ func makeNodeDetail(store Store) Tool {
 			if id <= 0 {
 				return errResult("id is required"), nil
 			}
-			n, err := store.NodeDetail(ctx, id)
+			n, err := store.ExplorationNode(ctx, explorationID, id)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
@@ -630,13 +651,29 @@ func makeSetConstraints(store Store, explorationID int64) Tool {
 	}
 }
 
+func shortDuration(d time.Duration) string {
+	s := d.Truncate(time.Minute).String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	if s == "0s" {
+		return "0s"
+	}
+	return s
+}
+
 func makeProveGoal(store Store, explorationID int64) Tool {
 	return Tool{
 		Name:     "prove_goal",
 		Category: CategoryExploration,
 		Description: "Call when you judge that a finding/fact proves a goal met: links the evidence node to the goal node and marks the goal met. " +
-			"A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic, " +
-			"or operator_input whose summary an operator hint from the web UI contains. A finding needs neither. " +
+			"A fact counts as evidence only when its confidence is observed and it is verified: bound to the recorded exchange its evidence quotes with bind_fact_traffic or to the captured command output it quotes with bind_fact_evidence, " +
+			"or operator_input whose summary an operator hint from the web UI contains. A finding needs neither, " +
+			"unless it came from scanner output: a lead finding proves nothing until recorded evidence backs it, " +
+			"a bind_finding_traffic proof or verification binding or a capture bound with bind_finding_evidence. " +
 			"When evidence (findings or facts) proves a goal met, call this. When all goals are proved, the engagement is complete.",
 		Schema: obj(map[string]any{
 			"goal_id":     intp("goal node id"),
@@ -657,14 +694,24 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 				return errResult("goal_id and evidence_id are required"), nil
 			}
 
-			goalNode, err := store.NodeDetail(ctx, goal)
+			goalNode, err := store.ExplorationNode(ctx, explorationID, goal)
 			if err != nil || goalNode == nil || goalNode.Kind != KindGoal {
 				return errResult("goal_id must be a goal node"), nil
 			}
 
-			evidenceNode, err := store.NodeDetail(ctx, ev)
+			evidenceNode, err := store.ExplorationNode(ctx, explorationID, ev)
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != KindFact && evidenceNode.Kind != KindFinding) {
 				return errResult("evidence_id must be a fact/finding node"), nil
+			}
+
+			if lead, findingID := findingLead(evidenceNode); lead {
+				ok, why, err := leadFindingBacked(ctx, store, findingID)
+				if err != nil {
+					return errResult("prove_goal failed: " + err.Error()), nil
+				}
+				if !ok {
+					return errResult(fmt.Sprintf("prove_goal refused: finding %d (node %d) came from scanner output and is still a lead; %s", findingID, ev, why)), nil
+				}
 			}
 
 			if evidenceNode.Kind == KindFact {
@@ -684,13 +731,14 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 				}
 			}
 
-			if err := store.ProveGoal(ctx, goal, ev); err != nil {
+			if err := store.ProveGoal(ctx, explorationID, goal, ev); err != nil {
 				if errors.Is(err, ErrDeadEvidence) {
 					return errResult(fmt.Sprintf("prove_goal refused: node %d is dismissed or merged; prove the goal with a live finding or fact", ev)), nil
 				}
 				return errResult("prove_goal failed: " + err.Error()), nil
 			}
 
+			msg := fmt.Sprintf("goal %d marked met", goal)
 			goals, err := store.ListNodes(ctx, explorationID, KindGoal, 1000)
 			if err == nil && len(goals) > 0 {
 				allMet := true
@@ -701,10 +749,13 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 					}
 				}
 				if allMet {
-					return textResult(fmt.Sprintf("goal %d marked met; all goals of this task are met", goal)), nil
+					msg = fmt.Sprintf("goal %d marked met; all goals of this task are met", goal)
 				}
 			}
-			return textResult(fmt.Sprintf("goal %d marked met", goal)), nil
+			if live, err := store.ListTargetChanges(ctx, explorationID, true); err == nil && len(live) > 0 {
+				msg += fmt.Sprintf("\nBLOCKING: %d unrestored target change(s) block sign-off; restore them before calling goal_met", len(live))
+			}
+			return textResult(msg), nil
 		},
 	}
 }

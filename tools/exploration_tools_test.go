@@ -86,6 +86,10 @@ func (m *explorationMockStore) NodeDetail(_ context.Context, id int64) (*Node, e
 	return n, nil
 }
 
+func (m *explorationMockStore) ExplorationNode(ctx context.Context, _, id int64) (*Node, error) {
+	return m.NodeDetail(ctx, id)
+}
+
 func (m *explorationMockStore) ListNodes(_ context.Context, _ int64, _ string, _ int) ([]Node, error) {
 	return m.listNodes, m.listErr
 }
@@ -94,7 +98,7 @@ func (m *explorationMockStore) AddEdge(_ context.Context, _ int64, _ string, _ i
 	return m.edgeErr
 }
 
-func (m *explorationMockStore) ProveGoal(_ context.Context, _, _ int64) error {
+func (m *explorationMockStore) ProveGoal(_ context.Context, _, _, _ int64) error {
 	return m.proveErr
 }
 
@@ -1036,7 +1040,7 @@ func TestAddIntentBatchMapsIndexesAndListsOpen(t *testing.T) {
 	ms.intentsResult = &IntentsResult{
 		IDs:     []int64{20, 0, 0},
 		Skipped: []SkippedIntent{{Index: 1, Summary: "b", ExistingID: 8, State: "open"}},
-		Errors:  map[int]string{2: "asset_id 99 does not exist"},
+		Errors:  map[int]string{2: "asset_id 99 is not an asset of this engagement; record it with insert_assets first"},
 		Open:    []IntentRef{{ID: 9, Summary: "planned elsewhere", Priority: 5}},
 	}
 	reg := NewRegistry()
@@ -1065,7 +1069,7 @@ func TestAddIntentBatchMapsIndexesAndListsOpen(t *testing.T) {
 	if fmt.Sprint(out.IDs) != "[0 20 0 0]" {
 		t.Errorf("ids = %v, want [0 20 0 0]", out.IDs)
 	}
-	if !strings.Contains(out.Errors["0"], "can only anchor on fact/finding") || out.Errors["3"] != "asset_id 99 does not exist" {
+	if !strings.Contains(out.Errors["0"], "can only anchor on fact/finding") || out.Errors["3"] != "asset_id 99 is not an asset of this engagement; record it with insert_assets first" {
 		t.Errorf("errors = %v", out.Errors)
 	}
 	if len(out.Skipped) != 1 || out.Skipped[0].Index != 2 {
@@ -1118,5 +1122,38 @@ func TestIntentKey(t *testing.T) {
 	}
 	if IntentKey("Enumerate ports", []int64{1}) == IntentKey("Enumerate ports", nil) {
 		t.Error("asset ids ignored")
+	}
+}
+
+type proveGoalChangesStore struct {
+	explorationMockStore
+	changes []TargetChange
+}
+
+func (m *proveGoalChangesStore) ListTargetChanges(_ context.Context, _ int64, _ bool) ([]TargetChange, error) {
+	return m.changes, nil
+}
+
+func TestProveGoalWarnsUnrestoredChanges(t *testing.T) {
+	t.Parallel()
+	ms := &proveGoalChangesStore{
+		explorationMockStore: *newExplorationMockStore(),
+		changes:              []TargetChange{{ID: 7, Target: "srv", Resource: "/etc/shadow"}},
+	}
+	goalNode := &Node{ID: 1, Kind: KindGoal, State: "open", Payload: map[string]any{"text": "pwn"}}
+	findingNode := &Node{ID: 2, Kind: KindFinding, State: "done", Payload: map[string]any{}}
+	ms.nodeMap = map[int64]*Node{1: goalNode, 2: findingNode}
+	ms.listNodes = []Node{*goalNode}
+
+	tool := makeProveGoal(ms, 1)
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"goal_id": 1, "evidence_id": 2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.IsError {
+		t.Fatalf("prove_goal failed: %s", r.Content)
+	}
+	if !strings.Contains(r.Content, "BLOCKING: 1 unrestored target change(s) block sign-off") {
+		t.Errorf("prove_goal result = %q, want unrestored warning", r.Content)
 	}
 }

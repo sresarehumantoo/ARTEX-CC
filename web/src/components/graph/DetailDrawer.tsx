@@ -8,7 +8,8 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Textarea } from '../ui/textarea'
 import { reopenNode } from '../../lib/api'
-import type { GraphNode, GraphEdge } from '../../lib/types'
+import { formatLocation } from '../../lib/format'
+import type { FindingLocation, GraphNode, GraphEdge } from '../../lib/types'
 
 const kindColors: Record<string, string> = {
   goal: 'bg-emerald-500',
@@ -31,7 +32,7 @@ function PayloadField({ label, value }: { label: string; value: unknown }) {
   const display = typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
   return (
     <div className="mb-2">
-      <dt className="text-[10px] uppercase tracking-wide text-muted-foreground mb-0.5">{label}</dt>
+      <dt className="text-xs font-medium first-letter:uppercase text-muted-foreground mb-0.5">{label}</dt>
       <dd className="text-sm text-foreground whitespace-pre-wrap break-words">{display}</dd>
     </div>
   )
@@ -118,7 +119,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
   const [reopening, setReopening] = useState(false)
   const payload = node.payload
   const priorityKeys = ['text', 'summary', 'name', 'title', 'severity', 'evidence', 'description']
-  const shownKeys = new Set(priorityKeys)
+  const shownKeys = new Set(node.kind === 'finding' ? [...priorityKeys, 'location'] : priorityKeys)
   const otherKeys = Object.keys(payload).filter((k) => !shownKeys.has(k))
 
   const nodeMap = new Map(allNodes.map((n) => [n.id, n]))
@@ -154,7 +155,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
         <StatusBadge
           domain={node.kind === 'intent' ? 'intent' : node.kind === 'goal' ? 'goal' : 'node'}
           value={node.state}
-          className="ml-auto px-1.5 text-[10px]"
+          className="ml-auto px-1.5 text-xs"
         />
         <button
           onClick={onClose}
@@ -180,6 +181,9 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
           {priorityKeys.map((key) => (
             <PayloadField key={key} label={key} value={payload[key]} />
           ))}
+          {node.kind === 'finding' && (
+            <PayloadField label="endpoint" value={formatLocation(payload.location as FindingLocation | undefined)} />
+          )}
           {node.origin && <PayloadField label="origin" value={node.origin} />}
           {otherKeys.map((key) => (
             <PayloadField key={key} label={key} value={payload[key]} />
@@ -188,7 +192,7 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
 
         {hasLinks && (
           <div className="mt-3 pt-3 border-t border-border">
-            <h4 className="text-[10px] uppercase tracking-wide text-muted-foreground mb-2">Links</h4>
+            <h4 className="text-xs font-semibold text-muted-foreground mb-2">Links</h4>
             {node.kind === 'finding' && typeof payload.finding_id === 'number' && (
               <Link
                 to={`/findings?id=${payload.finding_id}`}
@@ -212,10 +216,10 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
 
         {neighbors.length > 0 && (
           <div className="mt-3 pt-3 border-t border-border">
-            <h4 className="text-[10px] uppercase tracking-wide text-muted-foreground mb-2">Connections</h4>
+            <h4 className="text-xs font-semibold text-muted-foreground mb-2">Connections</h4>
             {[...groupedByRel.entries()].map(([rel, items]) => (
               <div key={rel} className="mb-2">
-                <span className="text-[10px] font-medium text-muted-foreground">{rel}</span>
+                <span className="text-xs font-medium text-muted-foreground">{rel}</span>
                 <div className="mt-1 space-y-0.5">
                   {items.map((neighbor) => (
                     <button

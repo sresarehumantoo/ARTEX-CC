@@ -30,15 +30,18 @@ type Finding struct {
 	Dismissed     bool            `json:"dismissed"`
 	DismissReason string          `json:"dismiss_reason,omitempty"`
 	CreatedAt     time.Time       `json:"created_at"`
+
+	Location tools.FindingLocation `json:"location,omitzero"`
 }
 
-const findingSelectCols = `id, task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, merged_into, dismissed, dismiss_reason, created_at`
+const findingSelectCols = `id, task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report, merged_into, dismissed, dismiss_reason, created_at, method, path, parameter, operation`
 
 func scanFinding(row interface{ Scan(...any) error }) (Finding, error) {
 	var f Finding
 	err := row.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name,
 		&f.Severity, &f.Summary, &f.Evidence, &f.Worker, &f.AssetIDs,
-		&f.Status, &f.Report, &f.MergedInto, &f.Dismissed, &f.DismissReason, &f.CreatedAt)
+		&f.Status, &f.Report, &f.MergedInto, &f.Dismissed, &f.DismissReason, &f.CreatedAt,
+		&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation)
 	return f, err
 }
 
@@ -66,24 +69,49 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 			return 0, 0, err
 		}
 	}
-
-	if err = tx.QueryRowContext(ctx, `
-		INSERT INTO findings (task_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '')
-		RETURNING id`,
-		nullID(f.TaskID), f.VulnClass, f.Name, f.Severity, f.Summary,
-		f.Evidence, f.Worker, assetIDs, FindingStatusPending,
-	).Scan(&findingID); err != nil {
+	if err := checkAssetsTx(ctx, tx, f.ExplorationID, f.AssetIDs); err != nil {
 		return 0, 0, err
 	}
 
-	payload, _ := json.Marshal(map[string]any{
+	status := f.Status
+	if status == "" {
+		status = FindingStatusPending
+	}
+
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO findings (task_id, vulnclass, name, severity, summary, evidence, worker, asset_ids, status, report,
+		                      method, path, parameter, operation, fingerprint)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '', $10, $11, $12, $13, NULLIF($14, ''))
+		ON CONFLICT (task_id, fingerprint) WHERE fingerprint IS NOT NULL AND merged_into IS NULL AND dismissed = false
+		DO NOTHING
+		RETURNING id`,
+		nullID(f.TaskID), f.VulnClass, f.Name, f.Severity, f.Summary,
+		f.Evidence, f.Worker, assetIDs, status,
+		f.Location.Method, f.Location.Path, f.Location.Parameter, f.Location.Operation, f.Fingerprint,
+	).Scan(&findingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, liveFingerprintHolder(ctx, tx, f.TaskID, f.Fingerprint)
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+
+	fields := map[string]any{
 		"finding_id": findingID,
 		"vulnclass":  f.VulnClass,
 		"name":       f.Name,
 		"severity":   f.Severity,
 		"summary":    f.Summary,
-	})
+	}
+	if f.Location != (tools.FindingLocation{}) {
+		fields["location"] = f.Location
+	}
+	if status == FindingStatusLead {
+		// prove_goal reads this off the node: a lead is an unverified import,
+		// not proof.
+		fields["status"] = FindingStatusLead
+	}
+	payload, _ := json.Marshal(fields)
 	if err = tx.QueryRowContext(ctx, `
 		INSERT INTO exploration_nodes (exploration_id, kind, payload, priority, state, origin)
 		VALUES ($1, $2, $3, 5, 'confirmed', 'worker')
@@ -117,11 +145,36 @@ func (s *Store) AddFinding(ctx context.Context, f tools.FindingInput) (findingID
 	return findingID, nodeID, nil
 }
 
+const duplicateEvidenceExcerpt = 500
+
+// liveFingerprintHolder is the error for an insert the fingerprint index
+// refused. The insert waited for the holder to commit, so this statement sees
+// it, unless it was merged or dismissed in between.
+func liveFingerprintHolder(ctx context.Context, tx *sql.Tx, taskID int64, fingerprint string) error {
+	var dup tools.DuplicateFindingError
+	f := &dup.Existing
+	var nodeID sql.NullInt64
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, node_id, vulnclass, name, severity, summary, left(evidence, $3), status FROM findings
+		WHERE task_id = $1 AND fingerprint = $2 AND merged_into IS NULL AND dismissed = false`,
+		taskID, fingerprint, duplicateEvidenceExcerpt,
+	).Scan(&f.ID, &nodeID, &f.VulnClass, &dup.Name, &f.Severity, &f.Summary, &dup.Evidence, &f.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("the finding this duplicates was merged or dismissed meanwhile; report it again")
+	}
+	if err != nil {
+		return err
+	}
+	f.NodeID = nodeID.Int64
+	return &dup
+}
+
 func (s *Store) ListFindings(ctx context.Context, explorationID int64) ([]tools.Finding, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT f.id, f.node_id, f.vulnclass, f.severity, f.summary, COALESCE(f.status,''),
 		       f.merged_into, f.dismissed, f.dismiss_reason,
-		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0)
+		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0),
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		LEFT JOIN exploration_nodes n ON n.id = f.node_id
@@ -136,7 +189,8 @@ func (s *Store) ListFindings(ctx context.Context, explorationID int64) ([]tools.
 		var f tools.Finding
 		var nodeID, mergedInto sql.NullInt64
 		if err := rows.Scan(&f.ID, &nodeID, &f.VulnClass, &f.Severity, &f.Summary, &f.Status,
-			&mergedInto, &f.Dismissed, &f.DismissReason, &f.SupersededByReopen); err != nil {
+			&mergedInto, &f.Dismissed, &f.DismissReason, &f.SupersededByReopen,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			return nil, err
 		}
 		if nodeID.Valid {
@@ -150,9 +204,9 @@ func (s *Store) ListFindings(ctx context.Context, explorationID int64) ([]tools.
 	return out, rows.Err()
 }
 
-func (s *Store) FindingExists(ctx context.Context, findingID int64) (bool, error) {
+func (s *Store) FindingExists(ctx context.Context, taskID, findingID int64) (bool, error) {
 	var exists bool
-	err := s.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1)", findingID).Scan(&exists)
+	err := s.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM findings WHERE id = $1 AND task_id = $2)", findingID, taskID).Scan(&exists)
 	return exists, err
 }
 
@@ -175,7 +229,8 @@ func (s *Store) SetFindingStatus(id int64, status string) error {
 func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) ([]tools.ReportFinding, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, COALESCE(f.name,''), f.severity, f.summary, COALESCE(f.evidence,''), COALESCE(f.status,''),
-		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0)
+		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0),
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		LEFT JOIN exploration_nodes n ON n.id = f.node_id
@@ -190,7 +245,8 @@ func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) 
 	var out []tools.ReportFinding
 	for rows.Next() {
 		var f tools.ReportFinding
-		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Name, &f.Severity, &f.Summary, &f.Evidence, &f.Status, &f.SupersededByReopen); err != nil {
+		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Name, &f.Severity, &f.Summary, &f.Evidence, &f.Status, &f.SupersededByReopen,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -198,14 +254,27 @@ func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) 
 	return out, rows.Err()
 }
 
-func (s *Store) BindFindingTraffic(ctx context.Context, findingID int64, snapshotID, role, note string, position int) error {
-	_, err := s.ExecContext(ctx, `
+func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error {
+	// Locking the finding before inserting waits out a merge copying bindings
+	// onto it; the foreign key check would lock it only after the insert, and
+	// the merge's copy of the same exchange would then wait on that insert.
+	res, err := s.ExecContext(ctx, `
 		INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position)
-		VALUES ($1, $2, $3, $4, $5)
+		SELECT id, $2, $3, $4, $5 FROM findings WHERE id = $1 AND task_id = $6 FOR KEY SHARE
 		ON CONFLICT (finding_id, snapshot_id) DO UPDATE
 		SET role = EXCLUDED.role, note = EXCLUDED.note, position = EXCLUDED.position`,
-		findingID, snapshotID, role, note, position)
-	return err
+		findingID, snapshotID, role, note, position, taskID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("finding %d not found", findingID)
+	}
+	return nil
 }
 
 func (s *Store) BoundSnapshotIDs(ctx context.Context) ([]string, error) {
@@ -246,10 +315,213 @@ func (s *Store) ListFindingTraffic(ctx context.Context, findingID int64) ([]tool
 	return out, rows.Err()
 }
 
+func (s *Store) ListFindingTrafficByFinding(ctx context.Context, findingIDs []int64) (map[int64][]tools.TrafficBinding, error) {
+	out := make(map[int64][]tools.TrafficBinding)
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.QueryContext(ctx, `
+		SELECT id, finding_id, snapshot_id, role, note, position
+		FROM finding_traffic_bindings
+		WHERE finding_id = ANY($1)
+		ORDER BY finding_id, position, id`, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b tools.TrafficBinding
+		if err := rows.Scan(&b.ID, &b.FindingID, &b.SnapshotID, &b.Role, &b.Note, &b.Position); err != nil {
+			return nil, err
+		}
+		out[b.FindingID] = append(out[b.FindingID], b)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) FindingTrafficCount(ctx context.Context, findingID int64) (int, error) {
 	var count int
 	err := s.QueryRowContext(ctx, `SELECT COUNT(*) FROM finding_traffic_bindings WHERE finding_id = $1`, findingID).Scan(&count)
 	return count, err
+}
+
+// TaskFinding returns the finding taskID holds under the task-scoped id
+// findingID, or nil when there is none. The id is the one the finding tools
+// take; the node it returns is where the graph keeps the finding's payload.
+func (s *Store) TaskFinding(ctx context.Context, taskID, findingID int64) (*tools.TaskFinding, error) {
+	f := tools.TaskFinding{ID: findingID}
+	err := s.QueryRowContext(ctx, `
+		SELECT COALESCE(node_id, 0), COALESCE(status, ''), COALESCE(worker, ''), created_at,
+		       dismissed, COALESCE(merged_into, 0)
+		FROM findings WHERE id = $1 AND task_id = $2`, findingID, taskID).
+		Scan(&f.NodeID, &f.Status, &f.Worker, &f.CreatedAt, &f.Dismissed, &f.MergedInto)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// BindFindingEvidence records that evidenceID backs findingID. The evidence id
+// is unique in the table, so two calls running at once cannot both bind one
+// capture: the second conflicts, changes nothing because the finding it names
+// is not the one holding the capture, and is told which finding holds it.
+// Binding the same capture to the same finding again updates its role and
+// position, which is how a proof becomes a verification.
+//
+// The insert locks the finding and rechecks that it is live, so a dismissal or
+// a merge that commits between the tool's read and this write cannot leave the
+// capture on a finding that backs nothing: the insert waits for the merge and
+// then inserts nothing. When it inserts nothing, the finding is read again so
+// the error names the dismissal or the finding the merge kept.
+func (s *Store) BindFindingEvidence(ctx context.Context, taskID, findingID int64, evidenceID, role string, position int) error {
+	res, err := s.ExecContext(ctx, `
+		INSERT INTO finding_evidence_bindings (finding_id, evidence_id, role, position)
+		SELECT id, $2, $3, $4 FROM findings
+		WHERE id = $1 AND task_id = $5 AND merged_into IS NULL AND NOT dismissed
+		FOR KEY SHARE
+		ON CONFLICT (evidence_id) DO UPDATE
+		SET role = EXCLUDED.role, position = EXCLUDED.position
+		WHERE finding_evidence_bindings.finding_id = EXCLUDED.finding_id`,
+		findingID, evidenceID, role, position, taskID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	finding, err := s.TaskFinding(ctx, taskID, findingID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case finding == nil:
+		return fmt.Errorf("finding %d not found", findingID)
+	case finding.Dismissed:
+		return tools.FindingDismissedError{FindingID: findingID}
+	case finding.MergedInto != 0:
+		live, err := s.LiveFinding(ctx, taskID, findingID)
+		if err != nil {
+			return err
+		}
+		if live == 0 {
+			live = finding.MergedInto
+		}
+		return tools.FindingMergedError{FindingID: findingID, MergedInto: live}
+	}
+	holder, err := s.EvidenceBindingFinding(ctx, taskID, evidenceID)
+	if err != nil {
+		return err
+	}
+	if holder != 0 {
+		return tools.EvidenceAlreadyBoundError{FindingID: holder}
+	}
+	return fmt.Errorf("finding %d not found", findingID)
+}
+
+// LiveFinding returns the finding that holds findingID's evidence now: a
+// finding merged into another is followed through merged_into, so a chain of
+// merges ends at the finding that still stands. It returns 0 when taskID has no
+// finding findingID.
+func (s *Store) LiveFinding(ctx context.Context, taskID, findingID int64) (int64, error) {
+	seen := make(map[int64]bool, 4)
+	for findingID != 0 {
+		if seen[findingID] {
+			return 0, fmt.Errorf("finding %d is merged into itself", findingID)
+		}
+		seen[findingID] = true
+		var mergedInto *int64
+		err := s.QueryRowContext(ctx, `
+			SELECT merged_into FROM findings WHERE id = $1 AND task_id = $2`,
+			findingID, taskID).Scan(&mergedInto)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		if mergedInto == nil {
+			return findingID, nil
+		}
+		findingID = *mergedInto
+	}
+	return 0, nil
+}
+
+func (s *Store) ListFindingEvidence(ctx context.Context, findingID int64) ([]tools.EvidenceBinding, error) {
+	rows, err := s.QueryContext(ctx, `
+		SELECT id, finding_id, evidence_id, role, position
+		FROM finding_evidence_bindings
+		WHERE finding_id = $1
+		ORDER BY position, id`, findingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []tools.EvidenceBinding
+	for rows.Next() {
+		var b tools.EvidenceBinding
+		if err := rows.Scan(&b.ID, &b.FindingID, &b.EvidenceID, &b.Role, &b.Position); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListFindingEvidenceByFinding(ctx context.Context, findingIDs []int64) (map[int64][]tools.EvidenceBinding, error) {
+	out := make(map[int64][]tools.EvidenceBinding)
+	if len(findingIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.QueryContext(ctx, `
+		SELECT id, finding_id, evidence_id, role, position
+		FROM finding_evidence_bindings
+		WHERE finding_id = ANY($1)
+		ORDER BY finding_id, position, id`, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b tools.EvidenceBinding
+		if err := rows.Scan(&b.ID, &b.FindingID, &b.EvidenceID, &b.Role, &b.Position); err != nil {
+			return nil, err
+		}
+		out[b.FindingID] = append(out[b.FindingID], b)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) FindingEvidenceCount(ctx context.Context, findingID int64) (int, error) {
+	var count int
+	err := s.QueryRowContext(ctx, `SELECT COUNT(*) FROM finding_evidence_bindings WHERE finding_id = $1`, findingID).Scan(&count)
+	return count, err
+}
+
+// EvidenceBindingFinding returns the finding of taskID that evidenceID is
+// already bound to, or 0. A capture backs one finding: two findings claiming
+// the same output would let one reproduction prove both.
+func (s *Store) EvidenceBindingFinding(ctx context.Context, taskID int64, evidenceID string) (int64, error) {
+	var findingID int64
+	err := s.QueryRowContext(ctx, `
+		SELECT b.finding_id FROM finding_evidence_bindings b
+		JOIN findings f ON f.id = b.finding_id
+		WHERE b.evidence_id = $1 AND f.task_id = $2
+		ORDER BY b.id LIMIT 1`, evidenceID, taskID).Scan(&findingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return findingID, nil
 }
 
 // FindPotentialDuplicates returns the live findings of an exploration that may
@@ -258,7 +530,8 @@ func (s *Store) FindingTrafficCount(ctx context.Context, findingID int64) (int, 
 func (s *Store) FindPotentialDuplicates(ctx context.Context, explorationID int64, vulnclass, severity string, assetIDs []int64) ([]tools.Finding, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT f.id, f.vulnclass, f.severity, f.summary, f.asset_ids,
-		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0)
+		       COALESCE((n.payload->>'superseded_by_reopen')::bigint, 0),
+		       f.method, f.path, f.parameter, f.operation
 		FROM findings f
 		JOIN tasks t ON t.id = f.task_id
 		LEFT JOIN exploration_nodes n ON n.id = f.node_id
@@ -274,7 +547,8 @@ func (s *Store) FindPotentialDuplicates(ctx context.Context, explorationID int64
 	for rows.Next() {
 		var f tools.Finding
 		var rawAssets []byte
-		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Severity, &f.Summary, &rawAssets, &f.SupersededByReopen); err != nil {
+		if err := rows.Scan(&f.ID, &f.VulnClass, &f.Severity, &f.Summary, &rawAssets, &f.SupersededByReopen,
+			&f.Location.Method, &f.Location.Path, &f.Location.Parameter, &f.Location.Operation); err != nil {
 			return nil, err
 		}
 		var assets []int64
@@ -305,13 +579,9 @@ func possibleDuplicate(vulnclass, severity string, assets []int64, otherClass, o
 	return overlap && severity == otherSeverity
 }
 
-func lockFindingTx(ctx context.Context, tx *sql.Tx, id int64) (*Finding, error) {
-	var f Finding
-	err := tx.QueryRowContext(ctx,
-		"SELECT "+findingSelectCols+" FROM findings WHERE id = $1 FOR UPDATE", id,
-	).Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name,
-		&f.Severity, &f.Summary, &f.Evidence, &f.Worker, &f.AssetIDs,
-		&f.Status, &f.Report, &f.MergedInto, &f.Dismissed, &f.DismissReason, &f.CreatedAt)
+func lockFindingTx(ctx context.Context, tx *sql.Tx, taskID, id int64) (*Finding, error) {
+	f, err := scanFinding(tx.QueryRowContext(ctx,
+		"SELECT "+findingSelectCols+" FROM findings WHERE id = $1 AND task_id = $2 FOR UPDATE", id, taskID))
 	if err != nil {
 		return nil, err
 	}
@@ -319,16 +589,17 @@ func lockFindingTx(ctx context.Context, tx *sql.Tx, id int64) (*Finding, error) 
 }
 
 // MergeFindings folds the secondaries into the live root of primaryID, the
-// finding reached by following merged_into. Secondaries that are already
-// merged, dismissed or the root itself are skipped and reported.
-func (s *Store) MergeFindings(ctx context.Context, primaryID int64, secondaryIDs []int64) (*tools.MergedFinding, error) {
+// finding reached by following merged_into. Every finding involved must be
+// one of taskID's. Secondaries that are already merged, dismissed or the root
+// itself are skipped and reported.
+func (s *Store) MergeFindings(ctx context.Context, taskID, primaryID int64, secondaryIDs []int64) (*tools.MergedFinding, error) {
 	for range mergeAttempts - 1 {
-		out, err := s.mergeFindings(ctx, primaryID, secondaryIDs)
+		out, err := s.mergeFindings(ctx, taskID, primaryID, secondaryIDs)
 		if !errors.Is(err, errMergeChainChanged) {
 			return out, err
 		}
 	}
-	out, err := s.mergeFindings(ctx, primaryID, secondaryIDs)
+	out, err := s.mergeFindings(ctx, taskID, primaryID, secondaryIDs)
 	if errors.Is(err, errMergeChainChanged) {
 		return nil, fmt.Errorf("merge chain of finding %d kept changing during %d attempts; retry the merge", primaryID, mergeAttempts)
 	}
@@ -340,14 +611,14 @@ const mergeAttempts = 5
 var errMergeChainChanged = errors.New("merge chain changed")
 
 // mergeChain returns the merged_into chain above id, read without locks. It
-// stops at a missing finding or a repeated id, leaving those errors to the
-// locked walk.
-func mergeChain(ctx context.Context, tx *sql.Tx, id int64) ([]int64, error) {
+// stops at a finding that is missing or not taskID's, or at a repeated id,
+// leaving those errors to the locked walk.
+func mergeChain(ctx context.Context, tx *sql.Tx, taskID, id int64) ([]int64, error) {
 	var chain []int64
 	seen := map[int64]bool{id: true}
 	for {
 		var next sql.NullInt64
-		err := tx.QueryRowContext(ctx, "SELECT merged_into FROM findings WHERE id = $1", id).Scan(&next)
+		err := tx.QueryRowContext(ctx, "SELECT merged_into FROM findings WHERE id = $1 AND task_id = $2", id, taskID).Scan(&next)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && (!next.Valid || seen[next.Int64])) {
 			return chain, nil
 		}
@@ -360,14 +631,14 @@ func mergeChain(ctx context.Context, tx *sql.Tx, id int64) ([]int64, error) {
 	}
 }
 
-func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs []int64) (*tools.MergedFinding, error) {
+func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, secondaryIDs []int64) (*tools.MergedFinding, error) {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	chain, err := mergeChain(ctx, tx, primaryID)
+	chain, err := mergeChain(ctx, tx, taskID, primaryID)
 	if err != nil {
 		return nil, err
 	}
@@ -381,13 +652,16 @@ func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs
 	ids = slices.Compact(ids)
 	locked := make(map[int64]*Finding, len(ids))
 	for _, id := range ids {
-		f, err := lockFindingTx(ctx, tx, id)
+		f, err := lockFindingTx(ctx, tx, taskID, id)
 		if err != nil {
 			if id == primaryID {
 				return nil, fmt.Errorf("primary finding %d: %w", id, err)
 			}
 			if slices.Contains(secondaryIDs, id) {
 				return nil, fmt.Errorf("secondary finding %d: %w", id, err)
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("primary finding %d was merged into finding %d, which is not a finding of this engagement; pick a live finding as primary_id", primaryID, id)
 			}
 			return nil, fmt.Errorf("finding %d (merge target of %d): %w", id, primaryID, err)
 		}
@@ -448,6 +722,9 @@ func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs
 			merging = append(merging, secID)
 		}
 	}
+	if err := checkPreLeadCapturesTx(ctx, tx, primary, merging); err != nil {
+		return nil, err
+	}
 	if err := lockMergeNodesTx(ctx, tx, merging); err != nil {
 		return nil, err
 	}
@@ -487,6 +764,34 @@ func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs
 		if err := revokeGoalProofsTx(ctx, tx, secID); err != nil {
 			return nil, err
 		}
+		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
+			return nil, err
+		}
+		if err := moveFindingEvidenceTx(ctx, tx, secID, rootID); err != nil {
+			return nil, err
+		}
+	}
+
+	// A primary without an endpoint of its own takes over the fingerprint of
+	// the lowest merged id that has one, so the merge does
+	// not let the same issue be filed again. A primary superseded by a reopen
+	// does not, as reopening cleared its fingerprint for the redo.
+	if len(merging) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE findings p SET fingerprint = s.fingerprint, method = s.method, path = s.path,
+			       parameter = s.parameter, operation = s.operation
+			FROM (SELECT fingerprint, method, path, parameter, operation FROM findings
+			      WHERE id = ANY($2) AND fingerprint IS NOT NULL
+			      ORDER BY id LIMIT 1) s
+			WHERE p.id = $1 AND p.fingerprint IS NULL
+			  AND p.method = '' AND p.path = '' AND p.parameter = '' AND p.operation = ''
+			  AND NOT EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.id = p.node_id AND n.payload ? 'superseded_by_reopen')`,
+			rootID, merging); err != nil {
+			return nil, fmt.Errorf("move fingerprint to primary: %w", err)
+		}
+		if err := setFindingNodeLocationsTx(ctx, tx, []int64{rootID}); err != nil {
+			return nil, err
+		}
 	}
 
 	mergedAssetJSON, _ := json.Marshal(primaryAssets)
@@ -519,7 +824,7 @@ func (s *Store) mergeFindings(ctx context.Context, primaryID int64, secondaryIDs
 	return out, nil
 }
 
-func (s *Store) DismissFinding(ctx context.Context, findingID int64, reason string) error {
+func (s *Store) DismissFinding(ctx context.Context, taskID, findingID int64, reason string) error {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -527,8 +832,8 @@ func (s *Store) DismissFinding(ctx context.Context, findingID int64, reason stri
 	defer tx.Rollback() //nolint:errcheck
 
 	res, err := tx.ExecContext(ctx,
-		"UPDATE findings SET dismissed = true, dismiss_reason = $1, status = $2 WHERE id = $3",
-		reason, FindingStatusFalsePositive, findingID)
+		"UPDATE findings SET dismissed = true, dismiss_reason = $1, status = $2 WHERE id = $3 AND task_id = $4",
+		reason, FindingStatusFalsePositive, findingID, taskID)
 	if err != nil {
 		return err
 	}
@@ -589,6 +894,91 @@ func moveGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID, toNode int64) 
 	return nil
 }
 
+// copyTrafficBindingsTx copies the traffic bindings of a merged finding onto
+// toFinding, after its own and in their order, so a scanner lead whose goal
+// proofs move keeps the traffic that backs it. The merged finding keeps its
+// rows, as it keeps its evidence and assets. An exchange both bind stays the
+// primary's binding, taking the merged finding's role only when that one
+// backs a lead (proof or verification) and the primary's does not.
+func copyTrafficBindingsTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE finding_traffic_bindings p SET role = s.role
+		FROM finding_traffic_bindings s
+		WHERE p.finding_id = $2 AND s.finding_id = $1 AND s.snapshot_id = p.snapshot_id
+		  AND s.role IN ('proof', 'verification') AND p.role NOT IN ('proof', 'verification')`,
+		findingID, toFinding); err != nil {
+		return fmt.Errorf("upgrade shared traffic bindings of finding %d: %w", findingID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position, created_at)
+		SELECT $2, s.snapshot_id, s.role, s.note,
+		       (SELECT COALESCE(MAX(position) + 1, 0) FROM finding_traffic_bindings WHERE finding_id = $2)
+		         + ROW_NUMBER() OVER (ORDER BY s.position, s.id) - 1,
+		       s.created_at
+		FROM finding_traffic_bindings s
+		WHERE s.finding_id = $1
+		  AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings p WHERE p.finding_id = $2 AND p.snapshot_id = s.snapshot_id)`,
+		findingID, toFinding); err != nil {
+		return fmt.Errorf("copy traffic bindings of finding %d: %w", findingID, err)
+	}
+	return nil
+}
+
+// checkPreLeadCapturesTx refuses a merge into a scanner lead when any
+// secondary holds a capture that started before the lead was imported, the
+// same rule bind_finding_evidence enforces.
+func checkPreLeadCapturesTx(ctx context.Context, tx *sql.Tx, primary *Finding, secondaries []int64) error {
+	if primary.Status != FindingStatusLead || len(secondaries) == 0 {
+		return nil
+	}
+	var secID int64
+	var evidenceID string
+	var startedAt time.Time
+	err := tx.QueryRowContext(ctx, `
+		SELECT feb.finding_id, feb.evidence_id, c.started_at
+		FROM finding_evidence_bindings feb
+		JOIN command_captures c ON c.evidence_id = feb.evidence_id
+		JOIN findings p ON p.id = $1
+		WHERE feb.finding_id = ANY($2)
+		  AND c.started_at < p.created_at
+		ORDER BY feb.finding_id, feb.position, feb.id
+		LIMIT 1`,
+		primary.ID, secondaries).Scan(&secID, &evidenceID, &startedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check capture bindings for lead %d: %w", primary.ID, err)
+	}
+	return fmt.Errorf(
+		"finding %d holds capture %s, which started at %s, before lead finding %d was imported at %s; "+
+			"merge with finding %d as primary_id instead",
+		secID, evidenceID, startedAt.UTC().Format(time.RFC3339Nano),
+		primary.ID, primary.CreatedAt.UTC().Format(time.RFC3339Nano), secID,
+	)
+}
+
+// moveFindingEvidenceTx moves the capture bindings of a merged finding to
+// toFinding, after its own and in their order, so a scanner lead whose goal
+// proofs move keeps the capture that backs it. One capture backs one finding,
+// so the rows move rather than being copied and the merged finding keeps none.
+func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding int64) error {
+	// Postgres refuses a window function in an UPDATE's SET clause, so the
+	// rows are numbered in a subquery and the kept finding's next position is
+	// read in another, both from the statement's snapshot.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE finding_evidence_bindings b
+		SET finding_id = $2, position = base.next + s.ord - 1
+		FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY position, id) AS ord
+		      FROM finding_evidence_bindings WHERE finding_id = $1) s,
+		     (SELECT COALESCE(MAX(position) + 1, 0) AS next
+		      FROM finding_evidence_bindings WHERE finding_id = $2) base
+		WHERE b.id = s.id`, findingID, toFinding); err != nil {
+		return fmt.Errorf("move capture bindings of finding %d: %w", findingID, err)
+	}
+	return nil
+}
+
 // revokeGoalProofsTx removes the proves edges of a finding's node and reopens
 // each met goal it proved that has no other proof from a live node.
 func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error {
@@ -621,6 +1011,23 @@ func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error 
 		findingID, RelProves, KindGoal)
 	if err != nil {
 		return fmt.Errorf("revoke goal proofs of finding %d: %w", findingID, err)
+	}
+	return nil
+}
+
+// setFindingNodeLocationsTx copies the location of each of the findings that
+// has one into its node's payload, where graph_overview and node_detail show
+// it.
+func setFindingNodeLocationsTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE exploration_nodes n SET payload = n.payload || jsonb_build_object('location', jsonb_strip_nulls(jsonb_build_object(
+		       'method', NULLIF(f.method, ''), 'path', NULLIF(f.path, ''),
+		       'parameter', NULLIF(f.parameter, ''), 'operation', NULLIF(f.operation, ''))))
+		FROM findings f
+		WHERE n.id = f.node_id AND f.id = ANY($1)
+		  AND (f.method <> '' OR f.path <> '' OR f.parameter <> '' OR f.operation <> '')`,
+		findingIDs); err != nil {
+		return fmt.Errorf("set finding node location: %w", err)
 	}
 	return nil
 }

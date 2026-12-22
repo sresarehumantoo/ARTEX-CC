@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMatchesDomain(t *testing.T) {
@@ -508,5 +510,160 @@ func TestScopeBreadthLabRanges(t *testing.T) {
 	// matches the address itself.
 	if r := parseScopeCheckRule("root_domain", "10.10.10.10", ""); r == nil || r.tooBroad {
 		t.Errorf("stored IP root_domain rule = %+v, want it kept", r)
+	}
+}
+
+func TestScopeCheck(t *testing.T) {
+	t.Parallel()
+	if c := (&Scope{}).Check("anything.example"); !c.InScope || c.Rule != "" {
+		t.Errorf("empty scope = %+v, want in scope by the permissive default", c)
+	}
+	sc := &Scope{}
+	for _, r := range []*scopeCheckRule{
+		parseScopeCheckRule("root_domain", "example.com", ""),
+		parseScopeCheckRule("subdomain", "*.lab.test", ""),
+		parseScopeCheckRule("cidr", "", "10.1.0.0/16"),
+		parseScopeCheckRule("ip", "", "2001:db8::5/128"),
+		parseScopeCheckRule("cidr", "", "0.0.0.0/0"),
+	} {
+		sc.rules = append(sc.rules, *r)
+	}
+	for _, tc := range []struct {
+		host string
+		in   bool
+		rule string
+	}{
+		{"example.com", true, "example.com"},
+		{"API.Example.com.", true, "example.com"},
+		{"a.lab.test", true, "*.lab.test"},
+		{"lab.test", false, ""},
+		{"10.1.2.3", true, "10.1.0.0/16"},
+		{"2001:db8::5", true, "2001:db8::5/128"},
+		{"8.8.8.8", false, ""},
+		{"example.com.evil.test", false, ""},
+		{"", false, ""},
+	} {
+		if c := sc.Check(tc.host); c.InScope != tc.in || c.Rule != tc.rule {
+			t.Errorf("Check(%q) = %+v, want in=%v rule=%q", tc.host, c, tc.in, tc.rule)
+		}
+	}
+	if c := sc.Check("8.8.8.8"); !strings.Contains(c.Reason, "0.0.0.0/0") {
+		t.Errorf("reason %q does not name the skipped broad rule", c.Reason)
+	}
+	sc = &Scope{unscoped: []string{"acme"}}
+	if c := sc.Check("anything.example"); c.InScope {
+		t.Error("a company without host scope allowed everything, want fail closed")
+	}
+	if c := (&Scope{missing: 7}).Check("anything.example"); c.InScope || !strings.Contains(c.Reason, "engagement 7 does not exist") {
+		t.Errorf("deleted engagement = %+v, want fail closed", c)
+	}
+}
+
+// Rules keep the form they were written in; clients send punycode.
+func TestScopeCheckIDN(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ rule, host string }{
+		{"bücher.example", "xn--bcher-kva.example"},
+		{"bücher.example", "www.Bücher.example."},
+		{"xn--bcher-kva.example", "bücher.example"},
+		{"*.bücher.example", "shop.xn--bcher-kva.example"},
+	} {
+		sc := &Scope{rules: []scopeCheckRule{*parseScopeCheckRule("subdomain", tc.rule, "")}}
+		if c := sc.Check(tc.host); !c.InScope || c.Rule != tc.rule {
+			t.Errorf("rule %q, host %q = %+v, want in scope", tc.rule, tc.host, c)
+		}
+		if res := matchScopeHost(t, tc.rule, tc.host); !res {
+			t.Errorf("CheckScope path: rule %q did not match %q", tc.rule, tc.host)
+		}
+	}
+	sc := &Scope{rules: []scopeCheckRule{*parseScopeCheckRule("root_domain", "bücher.example", "")}}
+	if c := sc.Check("xn--bchen-kva.example"); c.InScope {
+		t.Error("another punycode name matched")
+	}
+}
+
+func matchScopeHost(t *testing.T, rule, target string) bool {
+	t.Helper()
+	_, ok := matchScopeRules(extractScopeTarget("https://"+target+"/"), []scopeCheckRule{*parseScopeCheckRule("subdomain", rule, "")}, nil)
+	return ok
+}
+
+func TestScopeOpen(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sc   Scope
+		want bool
+	}{
+		{"empty", Scope{}, true},
+		{"rule", Scope{rules: []scopeCheckRule{*parseScopeCheckRule("root_domain", "example.com", "")}}, false},
+		{"company without host scope", Scope{unscoped: []string{"Acme"}}, false},
+		{"missing task", Scope{missing: 7}, false},
+	} {
+		if got := tc.sc.Open(); got != tc.want {
+			t.Errorf("%s: Open() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestScopeAddressBlocksMustBeCovered(t *testing.T) {
+	t.Parallel()
+	rules := func(nets ...string) []scopeCheckRule {
+		var out []scopeCheckRule
+		for _, n := range nets {
+			out = append(out, *parseScopeCheckRule("cidr", "", n))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		target string
+		rules  []scopeCheckRule
+		in     bool
+	}{
+		{"10.0.0.1-10.0.0.254", rules("10.0.0.1/32", "10.0.0.254/32"), false},
+		{"10.0.0.1-10.0.0.254", rules("10.0.0.0/24"), true},
+		{"10.0.0.0/16", rules("10.0.0.0/24", "10.0.255.0/24"), false},
+		{"10.0.0.0/23", rules("10.0.0.0/24", "10.0.1.0/24"), true},
+		{"10.0.0.0/24", rules("10.0.0.0/25", "10.0.0.128/26", "10.0.0.192/26"), true},
+		{"10.0.0.0/24", rules("10.0.0.0/25", "10.0.0.128/26", "10.0.0.192/27"), false},
+		{"10.0.0.5-10.0.0.1", rules("10.0.0.0/29"), true},
+		{"10.0.0.0-10.0.1.255", rules("10.0.0.0/24", "10.0.1.0/24"), true},
+		{"10.0.0.0-10.0.2.0", rules("10.0.0.0/24", "10.0.1.0/24"), false},
+		{"10.0.0.1-10.0.0.200", append(rules("10.0.0.0/24"), *parseScopeCheckRule("domain", "example.com", "")), true},
+		{"fd00::/120", rules("fd00::/64"), true},
+		{"fd00::/48", rules("fd00::/64"), false},
+		{"10.0.0.0/24", nil, false},
+	} {
+		got, matched := matchScopeRules(c.target, c.rules, cidrSpans(c.rules))
+		if got.InScope != c.in || matched != c.in {
+			t.Errorf("%s against %d rules: %+v, matched %v; want in scope %v", c.target, len(c.rules), got, matched, c.in)
+		}
+		sc := &Scope{rules: c.rules, spans: cidrSpans(c.rules), unscoped: []string{"acme"}}
+		if got := sc.Check(c.target); got.InScope != c.in {
+			t.Errorf("Scope.Check(%s) against %d rules: %+v; want in scope %v", c.target, len(c.rules), got, c.in)
+		}
+	}
+}
+
+func TestScopeCoverageOfManyRules(t *testing.T) {
+	t.Parallel()
+	var rules []scopeCheckRule
+	for i := range 4096 {
+		if i == 2048 {
+			continue
+		}
+		rules = append(rules, *parseScopeCheckRule("cidr", "", fmt.Sprintf("10.%d.%d.0/20", i>>4, (i&15)<<4)))
+	}
+	start := time.Now()
+	spans := cidrSpans(rules)
+	for range 64 {
+		if _, matched := matchScopeRules("10.0.0.0/8", rules, spans); matched {
+			t.Fatal("10.0.0.0/8 is covered with one /20 missing")
+		}
+	}
+	if _, matched := matchScopeRules("10.0.0.0-10.127.255.255", rules, spans); !matched {
+		t.Error("the half below the gap is not covered")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("64 checks against %d rules took %v", len(rules), d)
 	}
 }

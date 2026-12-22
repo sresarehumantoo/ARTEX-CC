@@ -86,6 +86,13 @@ var validSeverities = map[string]bool{
 	"critical": true, "high": true, "medium": true, "low": true,
 }
 
+// NormalizeSeverity trims and lowercases s and reports whether the result is
+// one of critical, high, medium or low.
+func NormalizeSeverity(s string) (string, bool) {
+	sev := strings.ToLower(strings.TrimSpace(s))
+	return sev, validSeverities[sev]
+}
+
 func validateTextLen(name, value string) error {
 	if len(value) > maxTextLen {
 		return fmt.Errorf("%s exceeds maximum length (%d bytes)", name, maxTextLen)
