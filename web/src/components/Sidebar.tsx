@@ -37,7 +37,8 @@ function LinkTooltip({ label, isIconOnly, children }: { label: string; isIconOnl
   const [open, setOpen] = useState(false)
   return (
     <Tooltip open={open} onOpenChange={(v) => setOpen(v && isIconOnly())}>
-      <TooltipTrigger asChild>
+      {/* NavLink cancels the click event, which stops Radix from closing the tooltip a tap opened. */}
+      <TooltipTrigger asChild onClick={() => setOpen(false)}>
         <div>{children}</div>
       </TooltipTrigger>
       <TooltipContent side="right">{label}</TooltipContent>
