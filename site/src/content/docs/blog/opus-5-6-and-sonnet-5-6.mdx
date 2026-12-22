@@ -1,0 +1,55 @@
+---
+title: 'Running ARTEX-CC on Claude Opus 5.6 and Sonnet 5.6'
+description: How to run ARTEX-CC on Claude Opus 5.6 and Sonnet 5.6, what changes in the web UI and the Docker image, and what to know about safeguards before you switch.
+date: 2026-12-22
+authors: artex
+tags:
+  - claude-code
+  - models
+excerpt: Anthropic released Claude Opus 5.6 and Sonnet 5.6 on December 21, and ARTEX-CC works with both. Most setups only need a Claude Code update. Here is what to do for each one, and what to know about safeguards before you switch.
+head:
+  - tag: link
+    attrs:
+      rel: canonical
+      href: https://artex-cc.com/blog/opus-5-6-and-sonnet-5-6/
+---
+
+Anthropic released Claude Opus 5.6 and Claude Sonnet 5.6 on December 21, and ARTEX-CC works with both. ARTEX has no model client of its own: Claude Code runs the model and ARTEX gives it the tools. So for most setups, the only thing to update is Claude Code.
+
+## How to get them
+
+Both models need [Claude Code 2.1.354 or later](https://code.claude.com/docs/en/model-config).
+
+**Claude Code with ARTEX as an MCP server.** Run `claude update`, then pick the model with `/model`. ARTEX itself needs no change.
+
+**The web UI, outside Docker.** Run `claude update` on the machine that runs `serve`. The **Opus (latest)** and **Sonnet (latest)** choices then run 5.6, on v0.14.2 too. They are the defaults for chat conversations and their subagents, so if you never changed the models, you have nothing to set.
+
+**Docker.** The image pins its own Claude Code, and `main` now pins 2.1.354. Update your checkout and rebuild:
+
+```sh
+git pull
+docker compose up --build
+```
+
+To pin an exact version instead of following the latest, choose **Opus 5.6** or **Sonnet 5.6** in the model picker. Those entries are on `main` and will be in the next release.
+
+## Know what the safeguards do
+
+Pentest work can trip a model's cyber safeguards. When that happens, Claude Code can move the conversation to an older model: Opus 4.8 if you were on Opus 5.6, or Sonnet 5 if you were on Sonnet 5.6. The session then stays on that model.
+
+ARTEX shows you when this happens. The chat header gets a **Fallback** badge naming the model that took over, and the transcript marks where it switched. In the terminal, Claude Code prints its own notice, and `/model` switches back.
+
+If flags keep blocking authorized work, Anthropic points security teams to its [Cyber Verification Program](https://support.claude.com/en/articles/14604842).
+
+## Before you switch
+
+- **Price:** the same per token as 5.5. Opus 5.6 is $4 in and $20 out per million tokens, and Sonnet 5.6 is $2 and $10.
+- **Thinking:** it can't be turned off on either model, so **Off** under **Settings > LLM > Thinking level** has no effect. Use **Low** to reduce it.
+- **Zero data retention:** Opus 5.6 [requires 30-day data retention](https://platform.claude.com/docs/en/models/opus-5-6/overview) unless your organization is eligible to use it without. Check this first if a client contract covers how long data is kept.
+- **Enterprise plans:** an admin has to turn the 5.6 models on.
+
+## What we tested
+
+We ran both models through the web UI's chat runner with Claude Code 2.1.354. Each one called ARTEX's tools, its API traffic went through the recording proxy, and the model that answered was the one we asked for. The chat shell and the hook that checks its commands worked as they did on the previous version. We have not yet run agents' shell commands inside the Docker container on the new version.
+
+That shows the models work with ARTEX, not how well they pentest. Our [Forest eval](/evals/htb-forest/) ran on Opus 5.5, and we have not repeated it on 5.6. If you run an engagement on either model, [tell us how it went](https://github.com/SREsAreHumanToo/ARTEX-CC/issues).
