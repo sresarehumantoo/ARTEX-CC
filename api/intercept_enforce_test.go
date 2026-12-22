@@ -127,7 +127,7 @@ func TestApprovalWaitHoldsOffTheGraceStop(t *testing.T) {
 	}
 }
 
-func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
+func TestUsageGateCoversWebAndStateChangingArtexTools(t *testing.T) {
 	h := newHookHarness(t, WithToolList([]tools.Tool{{Name: "start_intent"}, {Name: "graph_overview", ReadOnly: true}}),
 		WithGateTools([]tools.Tool{{Name: "list_sessions", ReadOnly: true}, {Name: "switch_engagement"}}))
 	id := h.startBusy(t)
@@ -139,6 +139,8 @@ func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
 		"mcp__artex__unknown_tool":      gateBeforeUsage,
 		"mcp__artex__graph_overview":    "",
 		"mcp__other__start_intent":      "",
+		"WebSearch":                     gateBeforeUsage,
+		"WebFetch":                      gateBeforeUsage,
 		"Write":                         "",
 	} {
 		d := h.call(t, id, tool)
@@ -156,15 +158,20 @@ func TestUsageGateCoversStateChangingArtexTools(t *testing.T) {
 	rc := h.rc(id)
 	rc.toolResulted.Store(true)
 	rc.readUsage.Store(true)
-	if d := h.call(t, id, "mcp__artex__start_intent"); d.Decision != "allow" {
-		t.Errorf("after the reading = %+v", d)
+	gated := []string{"mcp__artex__start_intent", "WebSearch", "WebFetch"}
+	for _, tool := range gated {
+		if d := h.call(t, id, tool); d.Decision != "allow" {
+			t.Errorf("%s after the reading = %+v", tool, d)
+		}
 	}
 
 	h.r.wrapup.mu.Lock()
 	h.r.wrapup.holding[id] = true
 	h.r.wrapup.mu.Unlock()
-	if d := h.call(t, id, "mcp__artex__start_intent"); d.Reason != gateHeld {
-		t.Errorf("while holding = %+v", d)
+	for _, tool := range gated {
+		if d := h.call(t, id, tool); d.Reason != gateHeld {
+			t.Errorf("%s while holding = %+v", tool, d)
+		}
 	}
 	if d := h.call(t, id, "mcp__artex__graph_overview"); d.Decision != "allow" {
 		t.Errorf("read-only tool while holding = %+v", d)

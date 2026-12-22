@@ -1253,11 +1253,11 @@ func deny(reason string) hookDecision { return hookDecision{Decision: "deny", Re
 // RunnerHookHandler answers the chat conversations' PreToolUse hook: POST
 // {"tool_name", "tool_input", "cwd"} with a conversation's hook token
 // returns {"decision": "allow"|"deny", "reason"} for a call of the
-// conversation the token was issued to. A Bash call, or an ARTEX
-// tool call that is not read-only, must pass the usage gate, and a shell
-// command, from Bash or capture_command_output, must name only in-scope
-// targets; then the intercept rules apply, and a call they mark ask waits
-// for the operator's decision.
+// conversation the token was issued to. A Bash, WebSearch or WebFetch call,
+// or an ARTEX tool call that is not read-only, must pass the usage gate, and
+// a shell command, from Bash or capture_command_output, must name only
+// in-scope targets; then the intercept rules apply, and a call they mark ask
+// waits for the operator's decision.
 func (a *API) RunnerHookHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		runner, ok := a.runner.(*Runner)
@@ -1296,7 +1296,8 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	if msg := withheld(runner.shell, call.ToolName); msg != "" {
 		return deny(msg), nil
 	}
-	if call.ToolName == "Bash" || a.changesState(call.ToolName) {
+	switch {
+	case call.ToolName == "Bash", call.ToolName == "WebSearch", call.ToolName == "WebFetch", a.changesState(call.ToolName):
 		if msg := runner.usageGate(ctx, call.Conversation); msg != "" {
 			return deny(msg), nil
 		}
