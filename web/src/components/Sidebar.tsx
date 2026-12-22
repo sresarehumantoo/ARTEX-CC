@@ -125,7 +125,9 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
                 forceMount
                 className={cn(
                   'space-y-1 pt-1',
-                  !mobileOpen && (collapsed ? 'data-[state=closed]:block' : 'data-[state=closed]:max-md:block'),
+                  mobileOpen
+                    ? 'data-[state=closed]:hidden'
+                    : (!collapsed && 'md:data-[state=closed]:hidden'),
                 )}
               >
                 {group.items.map(({ to, icon: Icon, label, badgeKey }) => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import type { ScopeEntry } from '../../lib/api/scope'
@@ -34,6 +35,11 @@ function renderSidebar(mobileOpen = true) {
 const scopeLink = () => screen.getByRole('link', { name: /Scope/ })
 const findingsLink = () => screen.getByRole('link', { name: /Findings/ })
 const badgeDot = (link: HTMLElement) => link.querySelector('span.relative > span.rounded-full')
+const groupContent = (label: string) => {
+  const id = screen.getByRole('button', { name: label }).getAttribute('aria-controls')
+  expect(id).toBeTruthy()
+  return document.getElementById(id!)!
+}
 
 beforeEach(() => {
   getScope.mockResolvedValue([])
@@ -99,5 +105,64 @@ describe('Sidebar collapsed badge dots', () => {
     const dot = badgeDot(scopeLink())
     expect(dot).not.toBeNull()
     expect(dot).toHaveClass('md:hidden')
+  })
+})
+
+describe('Sidebar group folding', () => {
+  it('hides closed group items on desktop while keeping them for the mobile rail', async () => {
+    const user = userEvent.setup()
+    renderSidebar(false)
+
+    const content = groupContent('Functions')
+    expect(content).toHaveAttribute('data-state', 'open')
+
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'closed')
+    expect(content).toHaveClass('md:data-[state=closed]:hidden')
+    expect(content).not.toHaveClass('data-[state=closed]:hidden')
+
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'open')
+  })
+
+  it('hides closed group items in the mobile drawer', async () => {
+    const user = userEvent.setup()
+    renderSidebar(true)
+
+    const content = groupContent('Functions')
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'closed')
+    expect(content).toHaveClass('data-[state=closed]:hidden')
+  })
+
+  it('keeps closed group items visible when the desktop sidebar is collapsed', async () => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Sidebar mobileOpen={false} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(tree)
+
+    const content = groupContent('Functions')
+    await user.click(screen.getByRole('button', { name: 'Functions' }))
+    expect(content).toHaveAttribute('data-state', 'closed')
+
+    usePreferences.mockReturnValue({ sidebar_collapsed: true, setSidebarCollapsed: vi.fn() })
+    rerender(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <Sidebar mobileOpen={false} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(content).toHaveAttribute('data-state', 'closed')
+    expect(content).not.toHaveClass('data-[state=closed]:hidden')
+    expect(content).not.toHaveClass('md:data-[state=closed]:hidden')
+    expect(within(content).getByRole('link', { name: /Dashboard/ })).toBeInTheDocument()
   })
 })
