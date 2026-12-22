@@ -152,7 +152,8 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps) {
                         {badge && !mobileOpen && (
                           <span
                             className={cn(
-                              'absolute -top-1 -right-1.5 block h-2 w-2 rounded-full md:hidden',
+                              'absolute -top-1 -right-1.5 block h-2 w-2 rounded-full',
+                              !collapsed && 'md:hidden',
                               badge.urgent ? 'bg-destructive' : 'bg-muted-foreground',
                             )}
                           />
