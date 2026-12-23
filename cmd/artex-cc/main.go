@@ -501,6 +501,7 @@ func cmdServe(args []string) {
 	claudeBin := fs.String("claude-bin", "", "path to the claude CLI binary (or ARTEX_CLAUDE_BIN env, default claude)")
 	proxyAddr := fs.String("proxy", "", "start the recording proxy on ADDR (e.g., 127.0.0.1:8788; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
 	socksAddr := fs.String("socks5", "", "start a SOCKS5 listener on ADDR that records raw TCP streams (or ARTEX_SOCKS5 env; needs --proxy; a bare :port binds loopback; a non-loopback address needs ARTEX_PROXY_AUTH=user:password)")
+	oobURL := fs.String("oob", "", "poll this interactsh server for out-of-band interaction callbacks and register the oob_* tools (or ARTEX_OOB_URL env; ARTEX_OOB_TOKEN authenticates)")
 	pluginDir := fs.String("plugin-dir", "", "plugin directory (or ARTEX_PLUGIN_DIR env, default ~/.artex/plugins)")
 	noPlugins := fs.Bool("no-plugins", false, "disable plugin loading")
 	shutdownSecs := fs.Int("timeout", 30, "graceful shutdown timeout in seconds")
@@ -866,6 +867,29 @@ func cmdServe(args []string) {
 		tools.RegisterTrafficTools(reg, t, s, engCfg.TaskID, engCfg.ExplorationID, auditLog)
 	}
 
+	oobClient, err := newOOBClient(ctx, *dataDir, *oobURL)
+	if err != nil {
+		slog.Error("failed to start the out-of-band listener", "err", err)
+		os.Exit(1)
+	}
+	var oobListener tools.OOBSource
+	if oobClient != nil {
+		oobListener, err = newOOBListener(oobClient, oobListenerOptions{
+			Store: s,
+			InScope: func(ctx context.Context, taskID int64, host string) (bool, error) {
+				ok, _, _, err := s.IsInScope(ctx, taskID, host)
+				return ok, err
+			},
+			Auditor: auditLog,
+		})
+		if err != nil {
+			slog.Error("failed to start the out-of-band listener", "err", err)
+			os.Exit(1)
+		}
+		tools.RegisterOOBTools(reg, s, oobListener, engCfg.TaskID)
+		slog.Info("out-of-band interaction listener started", "domain", oobListener.Domain())
+	}
+
 	// srv is assigned below; plugin handlers and the chat runner only read it
 	// once serving starts.
 	var srv *mcpserver.Server
@@ -915,6 +939,9 @@ func cmdServe(args []string) {
 	srvOpts = append(srvOpts, mcpserver.WithMaskCredentials(maskCredentials))
 	if t != nil {
 		srvOpts = append(srvOpts, mcpserver.WithTraffic(t))
+	}
+	if oobListener != nil {
+		srvOpts = append(srvOpts, mcpserver.WithOOB(oobListener))
 	}
 	var restAPI *api.API
 	var runner *api.Runner
@@ -1155,6 +1182,13 @@ func cmdServe(args []string) {
 	}
 
 	tools.StopExecs()
+	if oobClient != nil {
+		closeCtx, cancelClose := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := oobClient.Close(closeCtx); err != nil {
+			slog.Warn("closing the out-of-band listener failed", "err", err)
+		}
+		cancelClose()
+	}
 	shutdown(t, s, auditLog, time.Duration(*shutdownSecs)*time.Second)
 	if removeEgress != nil && !removeEgress() {
 		failed = true

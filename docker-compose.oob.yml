@@ -1,0 +1,58 @@
+# Out-of-band interaction listener overlay.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.oob.yml up
+#
+# It passes the ARTEX_OOB_* settings from your .env to the artex service, so
+# serve polls an interactsh server for DNS, HTTP and SMTP callbacks and
+# registers the oob_* tools. ARTEX does not bind :53/:80/:443 itself and does
+# not reuse the recording proxy's CA; it is only a client of the interactsh
+# server you point it at.
+#
+# Point ARTEX_OOB_URL at a server you control. A self-hosted interactsh server
+# needs a public IP and a domain whose NS records delegate to it, so it cannot
+# run as a turnkey sidecar on this compose network; see the interactsh docs
+# (https://github.com/projectdiscovery/interactsh). The commented service
+# below is a starting point for a lab where that delegation is already set up.
+#
+# A shared public server (oast.pro, interact.sh, ...) works without any setup
+# but is visible to its operator and other users, so serve refuses one unless
+# ARTEX_OOB_HOSTED_OK=1 is set. Never plant a hosted domain against a target
+# whose callbacks you must keep private.
+
+services:
+  artex:
+    environment:
+      # The interactsh server to poll, e.g. https://oob.example.com, and the
+      # token it was started with (interactsh-server -auth). Empty ARTEX_OOB_URL
+      # leaves the feature off and the oob_* tools unregistered.
+      ARTEX_OOB_URL: ${ARTEX_OOB_URL:-}
+      ARTEX_OOB_TOKEN: ${ARTEX_OOB_TOKEN:-}
+      # Override the domain minted names are built under, when it differs from
+      # the URL host (for a server reached through another name). Empty uses
+      # the URL host.
+      ARTEX_OOB_DOMAIN: ${ARTEX_OOB_DOMAIN:-}
+      # How often to poll (default 5s), how long to keep callbacks (a Go
+      # duration that may start with days, such as 7d; 0, the default, keeps
+      # them forever), and the most callbacks to keep per engagement (0, the
+      # default, keeps all).
+      ARTEX_OOB_POLL: ${ARTEX_OOB_POLL:-}
+      ARTEX_OOB_RETENTION: ${ARTEX_OOB_RETENTION:-}
+      ARTEX_OOB_MAX: ${ARTEX_OOB_MAX:-}
+      # Set to 1 to allow a shared public interactsh server in ARTEX_OOB_URL.
+      ARTEX_OOB_HOSTED_OK: ${ARTEX_OOB_HOSTED_OK:-}
+
+  # A self-hosted interactsh server. Uncomment and adapt for a lab where
+  # OOB_DOMAIN's NS records already delegate to this host's public IP. It must
+  # reach ports 53 (UDP/TCP), 80 and 443 from the internet, so it binds the
+  # host network; set ARTEX_OOB_URL=https://${OOB_DOMAIN} and ARTEX_OOB_TOKEN
+  # in .env to match -auth below.
+  #
+  # interactsh:
+  #   image: projectdiscovery/interactsh-server:latest
+  #   network_mode: host
+  #   command:
+  #     - -domain
+  #     - ${OOB_DOMAIN:?set OOB_DOMAIN to your delegated domain}
+  #     - -auth
+  #     - ${ARTEX_OOB_TOKEN:?set ARTEX_OOB_TOKEN}
+  #   restart: unless-stopped
