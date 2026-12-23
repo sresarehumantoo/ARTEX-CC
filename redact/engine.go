@@ -188,21 +188,54 @@ func (c *compiled) spans(value string) []span {
 			}
 		}
 	}
-	for _, v := range c.values {
-		for from := 0; from <= len(value)-len(v); {
-			i := strings.Index(value[from:], v)
-			if i < 0 {
-				break
-			}
-			s, e := from+i, from+i+len(v)
-			if atBoundary(value, s, e) {
-				out = append(out, span{s, e, c})
-				from = e
-			} else {
-				_, size := utf8.DecodeRuneInString(value[s:])
-				from = s + size
-			}
+	return append(out, c.valueSpans(value)...)
+}
+
+func (c *compiled) indexValues() {
+	if len(c.values) == 0 {
+		return
+	}
+	// values is sorted longest first.
+	c.prefixLen = min(8, len(c.values[len(c.values)-1]))
+	c.byPrefix = map[string][]int{}
+	for i, v := range c.values {
+		c.byPrefix[v[:c.prefixLen]] = append(c.byPrefix[v[:c.prefixLen]], i)
+		c.firstByte[v[0]] = true
+	}
+}
+
+// valueSpans finds the literal values in one pass over value. Spans are
+// ordered by value, longest first, and those of one value do not overlap.
+func (c *compiled) valueSpans(value string) []span {
+	if len(c.values) == 0 {
+		return nil
+	}
+	type match struct {
+		span
+		value int
+	}
+	var found []match
+	var ends map[int]int // by value, the end of its last match
+	for s := 0; s+c.prefixLen <= len(value); s++ {
+		if !c.firstByte[value[s]] {
+			continue
 		}
+		for _, i := range c.byPrefix[value[s:s+c.prefixLen]] {
+			v := c.values[i]
+			if s < ends[i] || !strings.HasPrefix(value[s:], v) || !atBoundary(value, s, s+len(v)) {
+				continue
+			}
+			if ends == nil {
+				ends = map[int]int{}
+			}
+			ends[i] = s + len(v)
+			found = append(found, match{span{s, s + len(v), c}, i})
+		}
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].value < found[j].value })
+	out := make([]span, len(found))
+	for i, m := range found {
+		out[i] = m.span
 	}
 	return out
 }

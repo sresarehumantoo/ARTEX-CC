@@ -340,7 +340,7 @@ With `ARTEX_MCP_MASK_CREDENTIALS=1`, MCP tool results and the `artex://engagemen
 - `list_task_credentials`, `save_task_credential` and the `password` of each credential record in `export_engagement` are never masked, so agents can still hand accounts to each other.
 - A password that cannot be decrypted (a wrong or missing `ARTEX_CREDENTIAL_KEY`) is not masked, and `serve` logs a warning once. If the passwords cannot be listed at all, the tool result is replaced with an error starting `[redaction-skipped]`, and reading the resource fails with one.
 
-Each tool call reads the stored passwords and scans its result once per password, so large results with many stored credentials take noticeably longer.
+Each tool call reads the stored passwords and scans its result for them, which adds noticeable time only to results of several megabytes.
 
 ## Recording proxy
 
