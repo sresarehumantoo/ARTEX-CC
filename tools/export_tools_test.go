@@ -227,6 +227,26 @@ func TestImportEngagementHappy(t *testing.T) {
 	}
 }
 
+func TestImportEngagementReportsCredentialsWithoutPassword(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterExportTools(reg, &exportMockStore{importTask: 10, importExpl: 20}, 1, 1)
+	tool, _ := reg.Lookup("import_engagement")
+	for _, tc := range []struct{ creds, want string }{
+		{`{"username":"a","password":"x"},{"username":"b","password":""}`, ""},
+		{`{"username":"a","password":"x"},{"username":"b","password_error":"e"},{"username":"c","encrypted_password":"enc:00"}`, "no readable password: 2;"},
+	} {
+		in, _ := json.Marshal(map[string]string{"data": `{"version":1,"credentials":[` + tc.creds + `]}`})
+		r, err := tool.Run(context.Background(), in)
+		if err != nil || r.IsError {
+			t.Fatalf("import: %v %s", err, r.Content)
+		}
+		if strings.Contains(r.Content, `"warning"`) != (tc.want != "") || !strings.Contains(r.Content, tc.want) {
+			t.Errorf("credentials %s: result %s, want a warning with %q", tc.creds, r.Content, tc.want)
+		}
+	}
+}
+
 func TestImportEngagementEmptyData(t *testing.T) {
 	t.Parallel()
 	ms := &exportMockStore{}

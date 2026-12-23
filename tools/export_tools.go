@@ -101,11 +101,21 @@ func makeImportEngagement(store Store) Tool {
 				return errResult(err.Error()), nil
 			}
 
-			return jsonResult(map[string]any{
+			out := map[string]any{
 				"task_id":        taskID,
 				"exploration_id": explorationID,
 				"message":        "engagement imported successfully",
-			})
+			}
+			noPassword := 0
+			for _, c := range export.Credentials {
+				if _, ok := c["password"].(string); !ok {
+					noPassword++
+				}
+			}
+			if noPassword > 0 {
+				out["warning"] = fmt.Sprintf("credentials in the export with no readable password: %d; they were imported without one; use save_task_credential to record the missing passwords", noPassword)
+			}
+			return jsonResult(out)
 		},
 	}
 }

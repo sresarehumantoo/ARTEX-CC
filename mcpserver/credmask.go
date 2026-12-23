@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/redact"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -29,25 +33,34 @@ func WithMaskCredentials(on bool) Option {
 	return func(s *Server) { s.maskCreds = on }
 }
 
+// maskedEngagements is called before a tool runs, and the function it returns
+// after. That returns the engagements whose passwords the result may hold: the
+// one the tool is bound to, or for a tool that follows the active engagement
+// every one active at some point of the call, since switch_engagement can
+// change it before or after the tool looks. switch_engagement itself is such a
+// tool, so its result is masked for the engagements it left and entered.
+func (s *Server) maskedEngagements(boundTo int64) func() []int64 {
+	if boundTo > 0 {
+		return func() []int64 { return []int64{boundTo} }
+	}
+	s.engMu.RLock()
+	defer s.engMu.RUnlock()
+	start := len(s.switched) - 1
+	return func() []int64 {
+		s.engMu.RLock()
+		defer s.engMu.RUnlock()
+		return slices.Compact(slices.Sorted(slices.Values(s.switched[start:])))
+	}
+}
+
 // maskCredentials masks, in every text block of res, each stored password of
-// engagement taskID that redact.Distinctive accepts, wherever it appears as a
-// whole token. taskID is read first thing in the handler, since
-// switch_engagement can change the active engagement while a tool runs.
-// switch_engagement's own result describes the engagement named by its
-// task_id argument, so that engagement's passwords are masked in it too; the
-// active engagement is not read again, since another session may have
-// switched since. The credential tools and the password fields of
+// engagements taskIDs that redact.Distinctive accepts, wherever it appears as
+// a whole token. The credential tools and the password fields of
 // export_engagement's credential records are left as they are. When the
 // passwords cannot be listed the result is withheld.
-func (s *Server) maskCredentials(ctx context.Context, req mcp.CallToolRequest, taskID int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
+func (s *Server) maskCredentials(ctx context.Context, taskIDs []int64, tool string, res *mcp.CallToolResult) *mcp.CallToolResult {
 	if !s.maskCreds || res == nil || credentialTools[tool] {
 		return res
-	}
-	taskIDs := []int64{taskID}
-	if tool == "switch_engagement" {
-		if to := int64(req.GetInt("task_id", 0)); to > 0 && to != taskID {
-			taskIDs = append(taskIDs, to)
-		}
 	}
 	e, err := s.credentialMasker(ctx, taskIDs, tool)
 	if err != nil {
@@ -138,8 +151,9 @@ func maskText(e *redact.Engine, text string) string {
 	return out
 }
 
-// jsonEscaped returns the forms p takes inside a JSON string, with and
-// without HTML escaping, that differ from p. Tools embed JSON in text results
+// jsonEscaped returns the forms p takes inside a JSON string that differ from
+// p: with and without HTML escaping, with non-ASCII text as \u escapes in
+// either hex case, and with / as \/. Tools embed JSON in text results
 // (start_intent) and traffic bodies hold JSON-encoded strings, where a
 // password such as P<ss&w0rd appears only escaped.
 func jsonEscaped(p string) []string {
@@ -156,6 +170,30 @@ func jsonEscaped(p string) []string {
 		if s != p && (len(out) == 0 || out[0] != s) {
 			out = append(out, s)
 		}
+		for _, format := range []string{`\u%04x`, `\u%04X`} {
+			if a := asciiEscaped(s, format); a != s && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	for _, s := range append([]string{p}, out...) {
+		if strings.Contains(s, "/") {
+			out = append(out, strings.ReplaceAll(s, "/", `\/`))
+		}
 	}
 	return out
+}
+
+func asciiEscaped(s, format string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			b.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&b, format, u)
+		}
+	}
+	return b.String()
 }

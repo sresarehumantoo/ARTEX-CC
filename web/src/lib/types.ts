@@ -249,6 +249,7 @@ export interface Credential {
   domain: string
   username: string
   password?: string
+  password_error?: string
   source?: string
   note?: string
 }

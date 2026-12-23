@@ -170,6 +170,9 @@ type compiled struct {
 	re           *regexp.Regexp
 	group        int
 	values       []string
+	prefixLen    int
+	byPrefix     map[string][]int // indexes into values by their first prefixLen bytes
+	firstByte    [256]bool
 	minLen       int
 	action       string
 	marker       string
@@ -341,6 +344,7 @@ func compileRule(r Rule) (*compiled, error) {
 	}
 	// Longer values first, so one containing another wins the overlap.
 	sort.SliceStable(c.values, func(i, j int) bool { return len(c.values[i]) > len(c.values[j]) })
+	c.indexValues()
 
 	if r.Allow {
 		if r.Action != "" || r.Marker != "" || r.Type != "" || r.KeepStart != 0 || r.KeepEnd != 0 {

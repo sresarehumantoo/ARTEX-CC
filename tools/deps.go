@@ -564,8 +564,10 @@ type Credential struct {
 	Domain   string `json:"domain"`
 	Username string `json:"username"`
 	Password string `json:"password,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Note     string `json:"note,omitempty"`
+	// PasswordError says why a stored password could not be decrypted.
+	PasswordError string `json:"password_error,omitempty"`
+	Source        string `json:"source,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 // CoverageEntry records one test-coverage data point against an attack surface and risk area.

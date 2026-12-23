@@ -383,6 +383,26 @@ func TestValueBoundariesInCJKText(t *testing.T) {
 	}
 }
 
+func TestValueBoundariesInTextWithoutSpaces(t *testing.T) {
+	t.Parallel()
+	e := mustCompile(t, Options{}, Rule{ID: "v", In: []string{"body"}, Values: []string{"Secret123", "密码Secret密码", "รหัสผ่านลับมาก"}})
+	cases := map[string]string{
+		`รหัสผ่านSecret123ครับ`:    `รหัสผ่าน[REDACTED:secret]ครับ`,
+		`ລະຫັດຜ່ານSecret123ນີ້`:    `ລະຫັດຜ່ານ[REDACTED:secret]ນີ້`,
+		`ពាក្យសម្ងាត់Secret123នេះ`: `ពាក្យសម្ងាត់[REDACTED:secret]នេះ`,
+		`စကားဝှက်သSecret123ဖြစ်`:   `စကားဝှက်သ[REDACTED:secret]ဖြစ်`,
+		`пароSecret123`:            `пароSecret123`,
+		`Secret123ابجد`:            `Secret123ابجد`,
+		`新密码Secret密码是x密码Secret密码y`: `新[REDACTED:secret]是x[REDACTED:secret]y`,
+		`คือรหัสผ่านลับมากครับ`: `คือ[REDACTED:secret]ครับ`,
+	}
+	for in, want := range cases {
+		if got, _ := e.Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	j := []string{"body:json"}
@@ -438,6 +458,8 @@ func TestJSONObjectKeys(t *testing.T) {
 		{"keyed rules still see the original key", []Rule{{ID: "r", In: j, Values: []string{"pw-SecretPassw0rd"}}, {ID: "k", In: j, Keys: []string{"pw-*"}, Type: "k"}}, `{"pw-SecretPassw0rd":"v"}`, `{"[REDACTED:secret]":"[REDACTED:k]"}`},
 		{"drop removes the member", []Rule{{ID: "r", In: j, Values: []string{"bad-key-1"}, Action: ActionDrop}}, `{"a":1,"bad-key-1":2}`, `{"a":1}`},
 		{"allow exempts keys", []Rule{{ID: "r", In: j, Values: []string{"SecretPassw0rd!"}}, {ID: "a", Allow: true, In: j, Values: []string{"SecretPassw0rd!"}}}, `{"SecretPassw0rd!":1}`, `{"SecretPassw0rd!":1}`},
+		{"keys that mask alike stay apart", []Rule{{ID: "r", In: j, Values: []string{"SecretPassw0rd!", "0therSecret!"}}}, `{"SecretPassw0rd!":1,"b":1.50,"0therSecret!":{"SecretPassw0rd!":2,"0therSecret!":3},"0therSecret!":4}`, `{"[REDACTED:secret]":1,"b":1.50,"[REDACTED:secret] (2)":{"[REDACTED:secret]":2,"[REDACTED:secret] (2)":3},"[REDACTED:secret] (3)":4}`},
+		{"masked key avoids an existing one", []Rule{{ID: "r", In: j, Values: []string{"SecretPassw0rd!"}}}, `{"SecretPassw0rd!":1,"[REDACTED:secret]":2,"[REDACTED:secret] (2)":3,"a":4,"a":5}`, `{"[REDACTED:secret] (3)":1,"[REDACTED:secret]":2,"[REDACTED:secret] (2)":3,"a":4,"a":5}`},
 		{"escaped key re-encoded", []Rule{{ID: "r", In: j, Values: []string{"Secret123"}}}, `{"a\u0026 Secret123":1,"b\u0026":2}`, `{"a\u0026 [REDACTED:secret]":1,"b\u0026":2}`},
 	}
 	for _, tc := range cases {

@@ -36,6 +36,9 @@ type Server struct {
 	engMu         sync.RWMutex
 	taskID        int64
 	explorationID int64
+	// switched lists the engagement the server started with and every one
+	// switched to since, for masking (see maskedEngagements).
+	switched []int64
 	// serveTaskID is the engagement the server started with; unlike taskID it
 	// does not change on switch_engagement.
 	serveTaskID   int64
@@ -174,31 +177,38 @@ func New(registry *tools.Registry, opts ...Option) *Server {
 	)
 
 	s.serveTaskID = s.taskID
+	s.switched = []int64{s.taskID}
 	tools.KeepServeEngagement(registry, s.serveTaskID)
 	for _, t := range registry.Tools() {
-		s.addTool(t)
+		boundTo := s.taskID
+		if t.Category == "" {
+			boundTo = 0 // a plugin's tool, which looks the active engagement up itself
+		}
+		s.addTool(t, boundTo)
 	}
 
-	s.addTool(s.listSessionsTool())
+	s.addTool(s.listSessionsTool(), 0)
 
 	if s.store != nil && s.explorationID > 0 {
 		s.registerEngagementResource()
-		s.addTool(s.switchEngagementTool())
+		s.addTool(s.switchEngagementTool(), 0)
 	}
 
 	return s
 }
 
-func (s *Server) addTool(t tools.Tool) {
+// addTool registers t. boundTo is the engagement t works on, or 0 when it
+// follows the active one.
+func (s *Server) addTool(t tools.Tool, boundTo int64) {
 	handle := makeHandlerWithNotifier(t, s.notifier, s.wrapup, s.toolCalls)
 	s.mcp.AddTool(convertTool(t), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		taskID, _ := s.ActiveEngagement()
+		maskFor := s.maskedEngagements(boundTo)
 		s.noteIdentity(ctx)
 		if s.callHook != nil {
 			defer s.callHook(tools.IdentityName(ctx))()
 		}
 		res, err := handle(ctx, req)
-		res = s.maskCredentials(ctx, req, taskID, t.Name, res)
+		res = s.maskCredentials(ctx, maskFor(), t.Name, res)
 		s.releaseIfSessionEnded(ctx)
 		return res, err
 	})
