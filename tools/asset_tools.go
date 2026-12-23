@@ -50,7 +50,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					"category":       str("application category (optional)"),
 					"description":    str("application description (optional)"),
 					"app_icp":        str("application ICP registration (optional)"),
-					"company_id":     intp("owning company id (optional for app type)"),
+					"company_id":     intp("owning company id from list_companies or add_company_scope (optional for app type); an id with no such company is kept only as unverified_company_id"),
 					"url":            str("full URL including scheme and port (required for HTTP service)"),
 					"status_code":    intp("HTTP response status code (optional)"),
 					"content_length": intp("HTTP response body size in bytes (optional)"),

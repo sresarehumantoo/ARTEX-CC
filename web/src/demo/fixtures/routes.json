@@ -1474,7 +1474,7 @@
          "type": "string"
         },
         "company_id": {
-         "description": "owning company id (optional for app type)",
+         "description": "owning company id from list_companies or add_company_scope (optional for app type); an id with no such company is kept only as unverified_company_id",
          "type": "integer"
         },
         "content_length": {

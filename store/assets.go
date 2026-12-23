@@ -221,9 +221,6 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 	if item.AppICP != "" {
 		extra["app_icp"] = item.AppICP
 	}
-	if item.CompanyID != nil {
-		extra["company_id"] = *item.CompanyID
-	}
 	if len(item.Technologies) > 0 {
 		internal.Technologies = item.Technologies
 	}
@@ -266,6 +263,20 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 	id, err := insertAssetReturningID(tx, taskID, internal, false)
 	if err != nil {
 		return 0, fmt.Errorf("insert %s: %w", item.Type, err)
+	}
+	if item.CompanyID != nil {
+		// An id with no such company never counts as the asset's company, even
+		// if one is created with it later.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE assets
+			SET company_id = c.id, company_source = 'explicit',
+			    extra = CASE WHEN c.id IS NULL THEN extra || jsonb_build_object('unverified_company_id', $2::bigint) ELSE extra - 'unverified_company_id' END
+			FROM (SELECT (SELECT id FROM companies WHERE id = $2) AS id) c
+			WHERE assets.id = $1 AND (c.id IS NOT NULL OR assets.company_id IS NULL)`,
+			id, *item.CompanyID,
+		); err != nil {
+			return 0, fmt.Errorf("set company: %w", err)
+		}
 	}
 	if err := s.saveAssetURLCredential(ctx, tx, taskID, internal.URL); err != nil {
 		return 0, fmt.Errorf("save url credential: %w", err)
@@ -594,6 +605,9 @@ func assetToTools(a Asset) tools.Asset {
 				data[k] = v
 			}
 		}
+	}
+	if a.CompanyID != nil {
+		data["company_id"] = *a.CompanyID
 	}
 	label := assetLabel(a)
 	return tools.Asset{ID: a.ID, Type: a.Type, Label: label, Data: data}
