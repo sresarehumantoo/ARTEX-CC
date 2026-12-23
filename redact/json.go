@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 )
 
 // jnode is a JSON value that keeps object member order, duplicate keys and
@@ -117,7 +119,8 @@ func (n *jnode) encode(b *bytes.Buffer) {
 // JSON applies the body:json rules. Rules match scalar values by the key of
 // their member (array elements take the key of the array) and their path. A
 // rule with a regex or values and none of keys, except_keys or json_paths
-// also matches object keys; one that drops a key drops its member. A rule
+// also matches object keys; one that drops a key drops its member, and keys
+// that come out equal are numbered. A rule
 // that matches an object or array by key or path alone, with no regex or
 // values, acts on the whole of it as compact JSON text. A body that is too
 // large or not JSON is replaced by SkippedMarker when any body:json rule
@@ -179,6 +182,7 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 
 	var keys, raws []string
 	var kids []*jnode
+	var masked []bool
 	for i, kid := range n.kids {
 		k := key
 		seg := pathSeg{idx: i, isIdx: true}
@@ -193,8 +197,7 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 			}
 			name, raw = k, n.raws[i]
 			if r.Redacted+r.Skipped > 0 {
-				b, _ := json.Marshal(out)
-				name, raw = out, string(b)
+				name = out
 			}
 		}
 		out, drop := e.walk(kid, k, append(path[:len(path):len(path)], seg), rep)
@@ -202,12 +205,41 @@ func (e *Engine) walk(n *jnode, key string, path []pathSeg, rep *Report) (*jnode
 			continue
 		}
 		if n.kind == '{' {
+			masked = append(masked, name != k)
 			keys = append(keys, name)
 			raws = append(raws, raw)
 		}
 		kids = append(kids, out)
 	}
+	numberKeys(keys, raws, masked)
 	return &jnode{kind: n.kind, keys: keys, raws: raws, kids: kids}, false
+}
+
+// numberKeys adds " (2)", " (3)" and so on to each masked key that equals
+// another key of the object, since JSON parsers keep one value per key.
+func numberKeys(keys, raws []string, masked []bool) {
+	if !slices.Contains(masked, true) {
+		return
+	}
+	used := make(map[string]bool, len(keys))
+	for i, k := range keys {
+		if !masked[i] {
+			used[k] = true
+		}
+	}
+	last := map[string]int{}
+	for i, base := range keys {
+		if !masked[i] {
+			continue
+		}
+		for used[keys[i]] {
+			last[base]++
+			keys[i] = fmt.Sprintf("%s (%d)", base, last[base]+1)
+		}
+		used[keys[i]] = true
+		b, _ := json.Marshal(keys[i])
+		raws[i] = string(b)
+	}
 }
 
 // keyRules returns the body:json rules that match object keys.
