@@ -1541,11 +1541,11 @@
          "type": "integer"
         },
         "record_type": {
-         "description": "DNS record type: A/AAAA/CNAME/MX etc. (optional for subdomain)",
+         "description": "DNS record type: A/AAAA/CNAME/MX etc. (optional for subdomain); each type of a domain is its own asset",
          "type": "string"
         },
         "record_value": {
-         "description": "list of DNS record values (optional for subdomain)",
+         "description": "list of DNS record values (optional for subdomain); replaces the values stored for that record type, or for the domain without one when record_type is left out",
          "items": {
           "type": "string"
          },

@@ -36,8 +36,8 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					},
 					"domain":        str("root domain or subdomain (required for root_domain/subdomain)"),
 					"icp":           str("ICP registration number (optional)"),
-					"record_type":   str("DNS record type: A/AAAA/CNAME/MX etc. (optional for subdomain)"),
-					"record_value":  arr(map[string]any{"type": "string"}, "list of DNS record values (optional for subdomain)"),
+					"record_type":   str("DNS record type: A/AAAA/CNAME/MX etc. (optional for subdomain); each type of a domain is its own asset"),
+					"record_value":  arr(map[string]any{"type": "string"}, "list of DNS record values (optional for subdomain); replaces the values stored for that record type, or for the domain without one when record_type is left out"),
 					"ip":            str("IP address (must be IPv4/IPv6, not a hostname; required for ip type)"),
 					"bound_domains": arr(map[string]any{"type": "string"}, "list of domains bound to this IP (optional for ip type)"),
 					"open_ports": map[string]any{

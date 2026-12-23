@@ -1086,6 +1086,7 @@ func exportMapToAssetInput(m map[string]any) AssetInput {
 
 	if extra, ok := m["extra"].(map[string]any); ok {
 		extra = maps.Clone(extra)
+		input.RecordType = exportMapString(extra, "record_type")
 		// Ids of another database.
 		delete(extra, "company_id")
 		delete(extra, "unverified_company_id")

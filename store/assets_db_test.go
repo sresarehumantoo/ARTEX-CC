@@ -240,6 +240,8 @@ func TestInsertAsset_Subdomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE assets SET record_type").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("INSERT INTO assets.*type.*subdomain").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(102)))
 	mock.ExpectCommit()

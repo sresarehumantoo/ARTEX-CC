@@ -132,6 +132,10 @@ const (
 	statusCodeExpr = "(CASE WHEN jsonb_typeof(extra->'status_code') = 'number' THEN (extra->>'status_code')::numeric ELSE status_code END)"
 )
 
+// Subdomains keep the record type in its column, but older ones and other asset
+// types have it only in extra, as it was given.
+const recordTypeExpr = `UPPER(BTRIM(COALESCE(record_type, extra->>'record_type'), E' \t\n\r\f\x0B'))`
+
 var fieldToColumn = map[string]string{
 	"domain":       "domain",
 	"root_domain":  "root_domain",
@@ -149,7 +153,7 @@ var fieldToColumn = map[string]string{
 	"method":       "method",
 	"service_type": "service_type",
 	"icp":          "COALESCE(extra->>'icp', icp)",
-	"record_type":  "COALESCE(extra->>'record_type', record_type)",
+	"record_type":  recordTypeExpr,
 }
 
 var numericFields = map[string]bool{
@@ -273,8 +277,8 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 	if fieldLower == "url" && (op == "==" || op == "!=") {
 		value = NormalizeAssetURL(value)
 	}
-	if fieldLower == "method" && (op == "==" || op == "!=") {
-		value = strings.ToUpper(value) // stored in upper case
+	if (fieldLower == "method" || fieldLower == "record_type") && (op == "==" || op == "!=") {
+		value = strings.ToUpper(value) // compared in upper case
 	}
 
 	if fieldLower == "technology" {

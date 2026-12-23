@@ -60,6 +60,7 @@ type Asset struct {
 type AssetInput struct {
 	Type         string          `json:"type"`
 	Domain       string          `json:"domain,omitempty"`
+	RecordType   string          `json:"record_type,omitempty"`
 	IP           string          `json:"ip,omitempty"`
 	Port         *int            `json:"port,omitempty"`
 	URL          string          `json:"url,omitempty"`
@@ -179,6 +180,7 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 	internal := AssetInput{
 		Type:         item.Type,
 		Domain:       item.Domain,
+		RecordType:   item.RecordType,
 		IP:           item.IP,
 		URL:          item.URL,
 		ServiceName:  item.ServiceName,
@@ -352,13 +354,38 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 			return 0, fmt.Errorf("subdomain requires domain")
 		}
 		rd, _ := RootDomain(d)
+		if !fillMissing {
+			// Concurrent inserts of one domain could each miss the other's row.
+			// An import skips this: one lock per subdomain in a single
+			// transaction can exhaust the server's lock table.
+			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "subdomain "+d); err != nil {
+				return 0, err
+			}
+		}
+		recordType := strings.ToUpper(strings.TrimSpace(item.RecordType))
+		// A subdomain with its type only in extra takes it into the column, and
+		// one with no type or value becomes the asset for this type.
+		if _, err := tx.Exec(`
+			UPDATE assets SET record_type = COALESCE(NULLIF(`+recordTypeExpr+`,''), $2)
+			WHERE type='subdomain' AND domain = $1 AND COALESCE(record_type,'') = ''
+			  AND (`+recordTypeExpr+` <> '' OR ($2 <> '' AND COALESCE(extra->'record_value','null') IN ('null','[]')))
+			  AND COALESCE(NULLIF(`+recordTypeExpr+`,''), $2) <> ALL (
+			      SELECT t.record_type FROM assets t WHERE t.type='subdomain' AND t.domain = $1 AND t.record_type IS NOT NULL)`,
+			d, recordType); err != nil {
+			return 0, err
+		}
+		// With no type or value, update an asset the domain already has, the
+		// untyped one first.
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, domain, root_domain, ip, task_ids, extra)
-			VALUES ('subdomain', $2, $3, NULLIF($4,''), ARRAY[$1::bigint], $5)
+			INSERT INTO assets (type, domain, root_domain, ip, task_ids, extra, record_type)
+			VALUES ('subdomain', $2, $3, NULLIF($4,''), ARRAY[$1::bigint], $5,
+			        CASE WHEN $6 <> '' THEN $6
+			             WHEN COALESCE($5::jsonb->'record_value','null') IN ('null','[]') THEN
+			                 (SELECT record_type FROM assets WHERE type='subdomain' AND domain = $2 ORDER BY record_type NULLS FIRST LIMIT 1) END)
 			ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type='subdomain' DO UPDATE
 			SET `+update("ip")+`
 			RETURNING id`,
-			taskID, d, rd, strings.TrimSpace(item.IP), extra).Scan(&id)
+			taskID, d, rd, strings.TrimSpace(item.IP), extra, recordType).Scan(&id)
 		return id, err
 
 	case AssetService:
@@ -605,6 +632,9 @@ func assetToTools(a Asset) tools.Asset {
 				data[k] = v
 			}
 		}
+	}
+	if a.RecordType != "" {
+		data["record_type"] = a.RecordType
 	}
 	if a.CompanyID != nil {
 		data["company_id"] = *a.CompanyID

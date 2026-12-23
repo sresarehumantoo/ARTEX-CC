@@ -525,7 +525,7 @@ func TestBuildDSLWhereListedFields(t *testing.T) {
 		"method==GET":        "method = $1",
 		"service_type!=http": "(service_type IS NULL OR service_type != $1)",
 		"icp=12345":          "COALESCE(extra->>'icp', icp) ILIKE $1",
-		"record_type==CNAME": "COALESCE(extra->>'record_type', record_type) = $1",
+		"record_type==CNAME": recordTypeExpr + " = $1",
 	} {
 		sql, args, err := buildDSLWhere(dsl)
 		if err != nil {
@@ -538,16 +538,20 @@ func TestBuildDSLWhereListedFields(t *testing.T) {
 	}
 }
 
-// Endpoint methods are stored in upper case, so an exact match has to follow.
-func TestBuildDSLWhereMethodExactMatchIgnoresCase(t *testing.T) {
+// Endpoint methods and record types are compared in upper case, so an exact
+// match has to follow.
+func TestBuildDSLWhereExactMatchIgnoresCase(t *testing.T) {
 	t.Parallel()
-	for _, dsl := range []string{"method==get", "method!=get"} {
+	for dsl, want := range map[string]string{
+		"method==get": "GET", "method!=get": "GET",
+		"record_type==cname": "CNAME", "record_type!=cname": "CNAME",
+	} {
 		_, args, err := buildDSLWhere(dsl)
 		if err != nil {
 			t.Fatalf("%s: %v", dsl, err)
 		}
-		if len(args) != 1 || args[0] != "GET" {
-			t.Errorf("%s: args = %v, want [GET]", dsl, args)
+		if len(args) != 1 || args[0] != want {
+			t.Errorf("%s: args = %v, want [%s]", dsl, args, want)
 		}
 	}
 }
