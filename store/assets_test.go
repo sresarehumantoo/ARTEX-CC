@@ -433,9 +433,9 @@ func TestRecordingAssetAgain(t *testing.T) {
 	}{
 		"http service": {
 			first:    tools.AssetInput{Type: AssetService, URL: "http://" + host + "/", PageTitle: "Old", IP: "192.0.2.1", ContentLength: new(int64), Technologies: []string{"nginx"}},
-			second:   tools.AssetInput{Type: AssetService, URL: "http://" + host + "/", PageTitle: "New", StatusCode: status(200), IP: "192.0.2.2", Domain: host, Port: 80, Technologies: []string{"PHP"}},
-			live:     map[string]any{"page_title": "New", "status_code": 200, "content_length": 0, "ip": "192.0.2.2", "domain": host, "port": 80, "technologies": "[PHP nginx]"},
-			imported: map[string]any{"page_title": "Old", "status_code": 200, "content_length": 0, "ip": "192.0.2.1", "domain": host, "port": 80, "technologies": "[PHP nginx]"},
+			second:   tools.AssetInput{Type: AssetService, URL: "http://" + host + "/", PageTitle: "New", StatusCode: status(200), IP: "192.0.2.2", Domain: host, Port: 80, Technologies: []string{"php"}},
+			live:     map[string]any{"page_title": "New", "status_code": 200, "content_length": 0, "ip": "192.0.2.2", "domain": host, "port": 80, "technologies": "[nginx php]"},
+			imported: map[string]any{"page_title": "Old", "status_code": 200, "content_length": 0, "ip": "192.0.2.1", "domain": host, "port": 80, "technologies": "[nginx php]"},
 		},
 		"other service": {
 			first:    tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 22, Proto: "tcp"},
