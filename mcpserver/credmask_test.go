@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 type credStore struct {
@@ -258,6 +260,63 @@ func TestSwitchEngagementMaskedForTheEngagementItSwitchedTo(t *testing.T) {
 	got, _ := callTextArgs(t, srv, "switch_engagement", `{"task_id":2}`)
 	if strings.Contains(got, "Correct-Horse-9") || strings.Contains(got, "Tr0ub4dor") {
 		t.Errorf("got %q, want engagement 2's and engagement 1's passwords masked", got)
+	}
+}
+
+func TestPluginResultMaskedForEveryEngagementActiveDuringTheCall(t *testing.T) {
+	t.Parallel()
+	st := &credStore{byTask: map[int64][]tools.Credential{
+		1: {{ID: 1, Password: "Tr0ub4dor&3"}},
+		2: {{ID: 2, Password: "Correct-Horse-9"}},
+		3: {{ID: 3, Password: "Battery-Staple-7"}},
+	}}
+	var srv *Server
+	switchTo := func(args string) {
+		if got, isErr := callTextArgs(t, srv, "switch_engagement", args); isErr {
+			t.Errorf("switch_engagement: %s", got)
+		}
+	}
+	reg := tools.NewRegistry()
+	reg.Register(tools.Tool{Name: "scan_run", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		switchTo(`{"task_id":2}`)
+		taskID, _, _ := srv.ActiveRegistry()
+		switchTo(`{"task_id":3}`)
+		return tools.Result{Content: fmt.Sprintf("engagement %d login: Correct-Horse-9", taskID)}, nil
+	}})
+	reg.Register(echoTool("scan_echo", "Tr0ub4dor&3 Correct-Horse-9 Battery-Staple-7", false))
+	srv = New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true))
+	if got, _ := callText(t, srv, "scan_run"); got != "engagement 2 login: [REDACTED:credential]" {
+		t.Errorf("got %q, want engagement 2's password masked", got)
+	}
+	if got, _ := callText(t, srv, "scan_echo"); got != "Tr0ub4dor&3 Correct-Horse-9 [REDACTED:credential]" {
+		t.Errorf("got %q, want only the active engagement's password masked once the switches are done", got)
+	}
+}
+
+func TestToolResultMaskedForTheEngagementItsHandlerIsBoundTo(t *testing.T) {
+	t.Parallel()
+	st := &credStore{byTask: map[int64][]tools.Credential{
+		1: {{ID: 1, Password: "Tr0ub4dor&3"}},
+		2: {{ID: 2, Password: "Correct-Horse-9"}},
+	}}
+	bound := echoTool("graph_overview", "engagement 1 login: Tr0ub4dor&3", false)
+	bound.Category = tools.CategoryExploration
+	reg := tools.NewRegistry()
+	reg.Register(bound)
+	srv := New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true))
+
+	// mcp-go looks the handler up before it runs it, so a switch can land in
+	// between.
+	handler := srv.MCPServer().GetTool("graph_overview").Handler
+	if got, isErr := callTextArgs(t, srv, "switch_engagement", `{"task_id":2}`); isErr {
+		t.Fatalf("switch_engagement: %s", got)
+	}
+	res, err := handler(context.Background(), mcp.CallToolRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Content[0].(mcp.TextContent).Text; got != "engagement 1 login: [REDACTED:credential]" {
+		t.Errorf("got %q, want engagement 1's password masked", got)
 	}
 }
 

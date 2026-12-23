@@ -57,8 +57,9 @@ func (s *Server) switchEngagementTool() tools.Tool {
 			s.taskID = eng.ID
 			s.explorationID = eng.ExplorationID
 			s.registry = reg
+			s.switched = append(s.switched, eng.ID)
 			for _, t := range reg.Tools() {
-				s.addTool(t)
+				s.addTool(t, eng.ID)
 			}
 			s.engMu.Unlock()
 
