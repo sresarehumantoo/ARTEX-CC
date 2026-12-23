@@ -383,6 +383,26 @@ func TestValueBoundariesInCJKText(t *testing.T) {
 	}
 }
 
+func TestValueBoundariesInTextWithoutSpaces(t *testing.T) {
+	t.Parallel()
+	e := mustCompile(t, Options{}, Rule{ID: "v", In: []string{"body"}, Values: []string{"Secret123", "密码Secret密码", "รหัสผ่านลับมาก"}})
+	cases := map[string]string{
+		`รหัสผ่านSecret123ครับ`:    `รหัสผ่าน[REDACTED:secret]ครับ`,
+		`ລະຫັດຜ່ານSecret123ນີ້`:    `ລະຫັດຜ່ານ[REDACTED:secret]ນີ້`,
+		`ពាក្យសម្ងាត់Secret123នេះ`: `ពាក្យសម្ងាត់[REDACTED:secret]នេះ`,
+		`စကားဝှက်သSecret123ဖြစ်`:   `စကားဝှက်သ[REDACTED:secret]ဖြစ်`,
+		`пароSecret123`:            `пароSecret123`,
+		`Secret123ابجد`:            `Secret123ابجد`,
+		`新密码Secret密码是x密码Secret密码y`: `新[REDACTED:secret]是x[REDACTED:secret]y`,
+		`คือรหัสผ่านลับมากครับ`: `คือ[REDACTED:secret]ครับ`,
+	}
+	for in, want := range cases {
+		if got, _ := e.Text(in); got != want {
+			t.Errorf("Text(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	j := []string{"body:json"}

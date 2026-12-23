@@ -338,6 +338,24 @@ func TestToolResultsMaskJSONEscapedPasswords(t *testing.T) {
 	}
 }
 
+func TestToolResultsMaskASCIIEscapedPasswords(t *testing.T) {
+	t.Parallel()
+	reg := tools.NewRegistry()
+	reg.Register(echoTool("python_body", `body: {"pw": "\u5bc6\u7801<Secret1\ud83d\udd11"}`, false))
+	reg.Register(echoTool("dotnet_body", `body: {"pw": "\u5BC6\u7801<Secret1\uD83D\uDD11"}`, false))
+	reg.Register(echoTool("php_body", `body: {"pw": "\u5bc6\/Secret1", "path": "\/Secret\/2nd"}`, false))
+	creds := []tools.Credential{{ID: 1, Password: "密码<Secret1🔑"}, {ID: 2, Password: "密/Secret1"}, {ID: 3, Password: "/Secret/2nd"}}
+	srv := New(reg, WithEngagement(&credStore{creds: creds}, 1, 1), WithMaskCredentials(true))
+	for _, tool := range []string{"python_body", "dotnet_body"} {
+		if got, _ := callText(t, srv, tool); got != `body: {"pw": "[REDACTED:credential]"}` {
+			t.Errorf("%s = %s, want the password masked", tool, got)
+		}
+	}
+	if got, _ := callText(t, srv, "php_body"); got != `body: {"pw": "[REDACTED:credential]", "path": "[REDACTED:credential]"}` {
+		t.Errorf("php_body = %s, want both passwords masked", got)
+	}
+}
+
 func TestJSONEscaped(t *testing.T) {
 	t.Parallel()
 	html, _ := json.Marshal("a<b&c")

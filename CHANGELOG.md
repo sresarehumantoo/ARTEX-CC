@@ -26,6 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Clicking a group header in the web UI sidebar now folds its items (#767). The chevron turned but the list stayed. Icon-only views have no group headers and still show every item.
 - The collapsed desktop sidebar now shows a dot on the icon of any item with a badge, in the badge's color (#757). Collapsing it used to hide both the count and the dot, leaving no sign of unread findings or of scope entries awaiting approval.
 - Links in the web UI's collapsed sidebar, and in the icon strip on narrow screens, now have a name for screen readers and show it in a tooltip on hover and keyboard focus (#766). The name says what an item's badge counts, such as `Scope, 1 awaiting approval`; the collapsed sidebar shows only a dot for it.
+- `ARTEX_MCP_MASK_CREDENTIALS` now masks a stored password that runs straight into Thai, Lao, Khmer or Burmese text, as it already did for Chinese, Japanese and Korean, and a password that itself holds non-ASCII characters where a JSON body writes them as `\u` escapes, such as `\u5bc6\u7801` for `密码` (#680). A password holding `/` is also masked where a JSON body writes it as `\/`, as PHP does.
 
 ## [0.14.2] - 2026-12-21
 

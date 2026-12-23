@@ -212,8 +212,9 @@ func (c *compiled) spans(value string) []span {
 // percent escape (%3D) or backslash escape (\n, ") just before the match
 // counts as a boundary, since its last character belongs to the escape, not
 // to a word; letters, digits and _ otherwise join words, so x_Secret123 and
-// 1Secret123 are not matches. Chinese, Japanese and Korean text runs words
-// together without spaces, so its letters never join a word.
+// 1Secret123 are not matches. Chinese, Japanese, Korean, Thai, Lao, Khmer and
+// Burmese text runs words together without spaces, so its letters never join
+// a word.
 func atBoundary(value string, s, e int) bool {
 	first, _ := utf8.DecodeRuneInString(value[s:e])
 	if isWord(first) && s > 0 && !endsWithEscape(value[:s]) {
@@ -260,7 +261,8 @@ func isHex(c byte) bool {
 }
 
 func isWord(r rune) bool {
-	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) || cjkMark(r) {
+	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul,
+		unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar) || cjkMark(r) {
 		return false
 	}
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)

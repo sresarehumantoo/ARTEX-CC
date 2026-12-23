@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/redact"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -138,8 +142,9 @@ func maskText(e *redact.Engine, text string) string {
 	return out
 }
 
-// jsonEscaped returns the forms p takes inside a JSON string, with and
-// without HTML escaping, that differ from p. Tools embed JSON in text results
+// jsonEscaped returns the forms p takes inside a JSON string that differ from
+// p: with and without HTML escaping, with non-ASCII text as \u escapes in
+// either hex case, and with / as \/. Tools embed JSON in text results
 // (start_intent) and traffic bodies hold JSON-encoded strings, where a
 // password such as P<ss&w0rd appears only escaped.
 func jsonEscaped(p string) []string {
@@ -156,6 +161,30 @@ func jsonEscaped(p string) []string {
 		if s != p && (len(out) == 0 || out[0] != s) {
 			out = append(out, s)
 		}
+		for _, format := range []string{`\u%04x`, `\u%04X`} {
+			if a := asciiEscaped(s, format); a != s && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	for _, s := range append([]string{p}, out...) {
+		if strings.Contains(s, "/") {
+			out = append(out, strings.ReplaceAll(s, "/", `\/`))
+		}
 	}
 	return out
+}
+
+func asciiEscaped(s, format string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			b.WriteRune(r)
+			continue
+		}
+		for _, u := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&b, format, u)
+		}
+	}
+	return b.String()
 }
