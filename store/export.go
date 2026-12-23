@@ -738,7 +738,7 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 	for _, a := range data.Assets {
 		oldID := exportMapInt64(a, "id")
 		input := exportMapToAssetInput(a)
-		id, err := insertAssetReturningID(tx, taskID, input)
+		id, err := insertAssetReturningID(tx, taskID, input, true)
 		if err != nil {
 			return 0, 0, fmt.Errorf("import asset (old id %d): %w", oldID, err)
 		}
@@ -1083,7 +1083,7 @@ func exportMapToAssetInput(m map[string]any) AssetInput {
 		input.Technologies = exportToStringSlice(techs)
 	}
 
-	if extra, ok := m["extra"]; ok {
+	if extra, ok := m["extra"].(map[string]any); ok {
 		if raw, err := json.Marshal(extra); err == nil {
 			input.Extra = raw
 		}

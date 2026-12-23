@@ -1,9 +1,13 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
 func TestDomainKey(t *testing.T) {
@@ -399,6 +403,181 @@ func TestNormalizeAssetURL(t *testing.T) {
 	for _, tt := range tests {
 		if got := NormalizeAssetURL(tt.in); got != tt.want {
 			t.Errorf("NormalizeAssetURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func assetData(t *testing.T, s *Store, taskID, id int64) map[string]any {
+	t.Helper()
+	got, _, err := s.ListAssets(context.Background(), tools.AssetFilter{ID: id, TaskID: taskID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("asset %d: got %d assets, want 1", id, len(got))
+	}
+	return got[0].Data
+}
+
+func TestRecordingAssetAgain(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, _ := testEngagement(t, s, "record-again")
+	host := fmt.Sprintf("record-again-%d.invalid", taskID)
+	status := func(n int) *int { return &n }
+
+	for name, tt := range map[string]struct {
+		first, second  tools.AssetInput
+		live, imported map[string]any
+	}{
+		"http service": {
+			first:    tools.AssetInput{Type: AssetService, URL: "http://" + host + "/", PageTitle: "Old", IP: "192.0.2.1", ContentLength: new(int64), Technologies: []string{"nginx"}},
+			second:   tools.AssetInput{Type: AssetService, URL: "http://" + host + "/", PageTitle: "New", StatusCode: status(200), IP: "192.0.2.2", Domain: host, Port: 80, Technologies: []string{"PHP"}},
+			live:     map[string]any{"page_title": "New", "status_code": 200, "content_length": 0, "ip": "192.0.2.2", "domain": host, "port": 80, "technologies": "[PHP nginx]"},
+			imported: map[string]any{"page_title": "Old", "status_code": 200, "content_length": 0, "ip": "192.0.2.1", "domain": host, "port": 80, "technologies": "[PHP nginx]"},
+		},
+		"other service": {
+			first:    tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 22, Proto: "tcp"},
+			second:   tools.AssetInput{Type: AssetService, ServiceName: "ssh", Domain: host, Port: 22, Proto: "udp", Description: "sftp only"},
+			live:     map[string]any{"proto": "udp", "description": "sftp only"},
+			imported: map[string]any{"proto": "tcp", "description": "sftp only"},
+		},
+		"endpoint": {
+			first:    tools.AssetInput{Type: AssetEndpoint, URL: "http://" + host + "/a", Method: "GET", IP: "192.0.2.1", Params: []map[string]any{{"name": "a"}}},
+			second:   tools.AssetInput{Type: AssetEndpoint, URL: "http://" + host + "/a", Method: "get", IP: "192.0.2.2", Domain: host, StatusCode: status(403), Params: []map[string]any{{"name": "b"}}},
+			live:     map[string]any{"ip": "192.0.2.2", "domain": host, "status_code": 403, "params": "[map[name:a] map[name:b]]"},
+			imported: map[string]any{"ip": "192.0.2.1", "domain": host, "status_code": 403, "params": "[map[name:a] map[name:b]]"},
+		},
+		"root domain": {
+			first:    tools.AssetInput{Type: AssetRootDomain, Domain: host, ICP: "old"},
+			second:   tools.AssetInput{Type: AssetRootDomain, Domain: host, ICP: "new", Description: "main site"},
+			live:     map[string]any{"icp": "new", "description": "main site"},
+			imported: map[string]any{"icp": "old", "description": "main site"},
+		},
+		"subdomain": {
+			first:    tools.AssetInput{Type: AssetSubdomain, Domain: "www." + host, IP: "192.0.2.1"},
+			second:   tools.AssetInput{Type: AssetSubdomain, Domain: "www." + host, IP: "192.0.2.2", RecordValue: []string{"192.0.2.2"}},
+			live:     map[string]any{"ip": "192.0.2.2", "record_value": "[192.0.2.2]"},
+			imported: map[string]any{"ip": "192.0.2.1", "record_value": "[192.0.2.2]"},
+		},
+		"ip": {
+			first:    tools.AssetInput{Type: AssetIP, IP: fmt.Sprintf("2001:db8::%x", taskID), BoundDomains: []string{"a." + host}},
+			second:   tools.AssetInput{Type: AssetIP, IP: fmt.Sprintf("2001:db8::%x", taskID), BoundDomains: []string{"b." + host}, OpenPorts: []tools.PortService{{Port: 22}}},
+			live:     map[string]any{"bound_domains": "[b." + host + "]", "open_ports": "[map[port:22]]"},
+			imported: map[string]any{"bound_domains": "[a." + host + "]", "open_ports": "[map[port:22]]"},
+		},
+		"app by bundle id": {
+			first:    tools.AssetInput{Type: AssetApp, BundleID: "invalid.bundle." + host, AppName: "Old"},
+			second:   tools.AssetInput{Type: AssetApp, BundleID: "invalid.bundle." + host, AppName: "New", Domain: host, Category: "shop"},
+			live:     map[string]any{"app_name": "New", "domain": host, "category": "shop"},
+			imported: map[string]any{"app_name": "Old", "domain": host, "category": "shop"},
+		},
+		"app by name": {
+			first:    tools.AssetInput{Type: AssetApp, AppName: host, Category: "old"},
+			second:   tools.AssetInput{Type: AssetApp, AppName: host, Category: "new", Domain: host},
+			live:     map[string]any{"category": "new", "domain": host},
+			imported: map[string]any{"category": "old", "domain": host},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			record := func(in tools.AssetInput) int64 {
+				t.Helper()
+				id, err := s.InsertAsset(ctx, taskID, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			check := func(how string, id int64, want map[string]any) {
+				t.Helper()
+				data := assetData(t, s, taskID, id)
+				for k, v := range want {
+					if got := fmt.Sprint(data[k]); got != fmt.Sprint(v) {
+						t.Errorf("%s: %s = %s, want %v", how, k, got, v)
+					}
+				}
+			}
+
+			id := record(tt.first)
+			if again := record(tt.second); again != id {
+				t.Fatalf("second insert returned asset %d, want %d", again, id)
+			}
+			check("insert", id, tt.live)
+
+			if _, err := s.ExecContext(ctx, `DELETE FROM assets WHERE id = $1`, id); err != nil {
+				t.Fatal(err)
+			}
+			id = record(tt.second)
+			exportTask, _ := testEngagement(t, s, "record-again-export")
+			if _, err := s.ExecContext(ctx, `UPDATE assets SET task_ids = ARRAY[$2::bigint] WHERE id = $1`, id, exportTask); err != nil {
+				t.Fatal(err)
+			}
+			export, err := s.ExportEngagementData(ctx, exportTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ExecContext(ctx, `DELETE FROM assets WHERE id = $1`, id); err != nil {
+				t.Fatal(err)
+			}
+			id = record(tt.first)
+			if _, _, err := s.ImportEngagementData(ctx, export); err != nil {
+				t.Fatal(err)
+			}
+			check("import", id, tt.imported)
+		})
+	}
+}
+
+func TestRecordingAssetAgainAppendsAuthAndParams(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, _ := testEngagement(t, s, "append-lists")
+
+	const incoming = `[{"pass":"b","user":"admin"},{"user":"new","n":1},{"user":"new","n":1}]`
+	for name, tt := range map[string]struct{ stored, want string }{
+		"adds only new entries": {`{"auth":[{"user":"admin","pass":"a"},{"user":"admin","pass":"b"}]}`, `[{"user":"admin","pass":"a"},{"user":"admin","pass":"b"},{"user":"new","n":1}]`},
+		"stored object":         {`{"auth":{"user":"root"}}`, `[{"user":"root"},{"user":"admin","pass":"b"},{"user":"new","n":1}]`},
+		"stored string":         {`{"auth":"root:toor"}`, `["root:toor",{"user":"admin","pass":"b"},{"user":"new","n":1}]`},
+		"stored null":           {`{"auth":null}`, `[{"user":"admin","pass":"b"},{"user":"new","n":1}]`},
+	} {
+		for _, how := range []string{"insert", "import"} {
+			t.Run(name+", "+how, func(t *testing.T) {
+				url := fmt.Sprintf("http://append-lists-%d-%d.invalid/", taskID, time.Now().UnixNano())
+				var id int64
+				if err := s.QueryRowContext(ctx, `INSERT INTO assets(type, service_type, url, task_ids, extra)
+					VALUES ('service', 'http', $1, ARRAY[$2::bigint], $3::jsonb || jsonb_build_object('params', $3::jsonb->'auth')) RETURNING id`,
+					url, taskID, tt.stored).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				var entries []map[string]any
+				if err := json.Unmarshal([]byte(incoming), &entries); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					var err error
+					if how == "insert" {
+						_, err = s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetService, URL: url, Auth: entries, Params: entries})
+					} else {
+						_, _, err = s.ImportEngagementData(ctx, &tools.EngagementExport{Version: 1, Goal: "append lists", Assets: []map[string]any{
+							{"type": AssetService, "service_type": "http", "url": url, "extra": map[string]any{"auth": entries, "params": entries}},
+						}})
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				var auth, params string
+				var ok bool
+				if err := s.QueryRowContext(ctx, `SELECT extra->>'auth', extra->>'params', extra->'auth' = $2::jsonb AND extra->'params' = $2::jsonb
+					FROM assets WHERE id = $1`, id, tt.want).Scan(&auth, &params, &ok); err != nil {
+					t.Fatal(err)
+				}
+				if !ok {
+					t.Errorf("auth = %s, params = %s, want %s", auth, params, tt.want)
+				}
+			})
 		}
 	}
 }

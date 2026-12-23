@@ -74,6 +74,7 @@ func makeImportEngagement(store Store) Tool {
 		Category: CategoryReporting,
 		Description: "Import a previously exported engagement from JSON. " +
 			"Creates a new engagement with all the imported data (assets, graph, findings, credentials, coverage, scope). " +
+			"An asset already in the database keeps its stored values and gains only the ones it lacks, including missing auth, params and technologies entries. " +
 			"command_captures metadata is not imported into the capture store and does not verify facts. " +
 			"Returns the new task_id and exploration_id.",
 		Schema: obj(map[string]any{
