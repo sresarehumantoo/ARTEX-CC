@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -234,10 +235,62 @@ func TestCredentialPasswordsWithoutKey(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	mock.ExpectQuery("SELECT password FROM task_credentials").
 		WithArgs(int64(1)).
-		WillReturnRows(sqlmock.NewRows([]string{"password"}).AddRow("enc:abc").AddRow("plain_pass"))
+		WillReturnRows(sqlmock.NewRows([]string{"password"}).AddRow("enc:" + strings.Repeat("ab", 40)).AddRow("plain_pass").AddRow("enc:Saved1!"))
 	got, unreadable, err := s.CredentialPasswords(context.Background(), 1)
-	if err != nil || len(got) != 1 || got[0] != "plain_pass" || unreadable != 1 {
+	if err != nil || len(got) != 2 || got[0] != "plain_pass" || got[1] != "enc:Saved1!" || unreadable != 1 {
 		t.Errorf("got %v, %d, %v", got, unreadable, err)
+	}
+}
+
+func TestSaveCredentialEscapesEncPrefixWithoutKey(t *testing.T) {
+	t.Parallel()
+	s, mock := newRegexpMockStore(t)
+	mock.ExpectQuery("INSERT INTO task_credentials").
+		WithArgs(int64(1), "app.example.com", "admin", "enc:plain:enc:Saved1!", "agent", "").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	if _, err := s.SaveCredential(context.Background(), 1, tools.CredentialInput{
+		Domain: "app.example.com", Username: "admin", Password: "enc:Saved1!",
+	}); err != nil {
+		t.Fatalf("SaveCredential: %v", err)
+	}
+}
+
+func TestListCredentialsReportsUnreadableRows(t *testing.T) {
+	t.Parallel()
+	key := make([]byte, 32)
+	good, err := SealSecret(key, "decrypted_pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := SealSecret([]byte(strings.Repeat("k", 32)), "other_key_pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  []byte
+		want []string
+	}{
+		{"key", key, []string{"decrypted_pass", "", "enc:Saved1!", "enc:Escaped1!"}},
+		{"no key", nil, []string{"", "", "enc:Saved1!", "enc:Escaped1!"}},
+	} {
+		s, mock := newRegexpMockStore(t)
+		s.credentialKey = tc.key
+		rows := sqlmock.NewRows([]string{"id", "domain", "username", "password", "source", "note"})
+		for i, stored := range []string{good, bad, "enc:Saved1!", "enc:plain:enc:Escaped1!"} {
+			rows.AddRow(int64(i+1), "app.example.com", "admin", stored, "agent", "")
+		}
+		mock.ExpectQuery("SELECT .+ FROM task_credentials").WithArgs(int64(1)).WillReturnRows(rows)
+
+		creds, err := s.ListCredentials(context.Background(), 1)
+		if err != nil || len(creds) != len(tc.want) {
+			t.Fatalf("%s: ListCredentials = %+v, %v, want every row", tc.name, creds, err)
+		}
+		for i, want := range tc.want {
+			if creds[i].Password != want || (creds[i].PasswordError != "") != (want == "") {
+				t.Errorf("%s: row %d = %+v, want password %q", tc.name, i+1, creds[i], want)
+			}
+		}
 	}
 }
 

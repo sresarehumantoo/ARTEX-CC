@@ -186,19 +186,21 @@ export default function Credentials() {
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-1.5">
                         <span className="text-sm text-foreground font-mono">
-                          {revealed.has(cred.id) ? (cred.password ?? '') : '••••••••'}
+                          {cred.password_error ?? (revealed.has(cred.id) ? (cred.password ?? '') : '••••••••')}
                         </span>
-                        <button
-                          onClick={() => toggleReveal(cred.id)}
-                          className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
-                          title={revealed.has(cred.id) ? 'Hide password' : 'Show password'}
-                        >
-                          {revealed.has(cred.id) ? (
-                            <EyeOff className="w-3.5 h-3.5" />
-                          ) : (
-                            <Eye className="w-3.5 h-3.5" />
-                          )}
-                        </button>
+                        {!cred.password_error && (
+                          <button
+                            onClick={() => toggleReveal(cred.id)}
+                            className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+                            title={revealed.has(cred.id) ? 'Hide password' : 'Show password'}
+                          >
+                            {revealed.has(cred.id) ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                         {cred.password && (
                           <button
                             onClick={() => copyPassword(cred.password!)}

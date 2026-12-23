@@ -326,7 +326,7 @@ Set `ARTEX_CREDENTIAL_KEY` to a hex-encoded 32-byte key to encrypt stored creden
 export ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32)
 ```
 
-Without it, credentials are stored in plaintext and the server logs a warning at startup. Keep the key somewhere durable: credentials encrypted with a lost key cannot be recovered. The same key encrypts the API keys of [Claude accounts](#claude-accounts); `claude-account add` reads it from its own environment, so give it the same value as `serve`.
+Without it, credentials are stored in plaintext and the server logs a warning at startup. Keep the key somewhere durable: credentials encrypted with a lost key cannot be recovered. A credential whose password cannot be decrypted is still listed, with a `password_error` in place of the password, and is exported the same way. The same key encrypts the API keys of [Claude accounts](#claude-accounts); `claude-account add` reads it from its own environment, so give it the same value as `serve`.
 
 If the server exits with `invalid credential key`, the variable is set but is not valid hex or not 32 bytes. Unset it to skip encryption, or generate a new one with the command above.
 

@@ -390,17 +390,15 @@ func (s *Store) exportCredentials(ctx context.Context, taskID int64) ([]map[stri
 		if err := rows.Scan(&domain, &username, &password, &source, &note); err != nil {
 			return nil, err
 		}
-		if s.credentialKey != nil && strings.HasPrefix(password, "enc:") {
-			plain, err := aesGCMDecrypt(s.credentialKey, password[4:])
-			if err == nil {
-				password = plain
-			}
-		}
 		m := map[string]any{
 			"domain":   domain,
 			"username": username,
-			"password": password,
 			"source":   source,
+		}
+		if plain, err := s.openPassword(password); err == nil {
+			m["password"] = plain
+		} else {
+			m["password_error"] = undecryptable(err)
 		}
 		if note != "" {
 			m["note"] = note
@@ -944,13 +942,11 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 	}
 
 	for _, c := range data.Credentials {
-		password := exportMapString(c, "password")
-		if s.credentialKey != nil && password != "" {
-			enc, err := aesGCMEncrypt(s.credentialKey, password)
-			if err != nil {
-				return 0, 0, fmt.Errorf("encrypt credential: %w", err)
-			}
-			password = "enc:" + enc
+		// Never store a bundle's value as ciphertext: ARTEX_CREDENTIAL_KEY also
+		// seals other secrets, which reading the credential would decrypt.
+		password, err := s.sealPassword(exportMapString(c, "password"))
+		if err != nil {
+			return 0, 0, fmt.Errorf("encrypt credential: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO task_credentials(task_id, domain, username, password, source, note)

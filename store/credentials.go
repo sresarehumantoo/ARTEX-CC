@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -42,17 +43,13 @@ func (s *Store) SaveCredential(ctx context.Context, taskID int64, cred tools.Cre
 	if password == "" && source == "agent" {
 		return 0, fmt.Errorf("agent-recorded credentials require a password")
 	}
-	stored := password
-	if s.credentialKey != nil && password != "" {
-		enc, err := aesGCMEncrypt(s.credentialKey, password)
-		if err != nil {
-			return 0, fmt.Errorf("encrypt credential: %w", err)
-		}
-		stored = "enc:" + enc
+	stored, err := s.sealPassword(password)
+	if err != nil {
+		return 0, fmt.Errorf("encrypt credential: %w", err)
 	}
 
 	var id int64
-	err := s.QueryRowContext(ctx, `
+	err = s.QueryRowContext(ctx, `
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (task_id, domain, username) DO UPDATE
@@ -65,6 +62,41 @@ func (s *Store) SaveCredential(ctx context.Context, taskID int64, cred tools.Cre
 	return id, err
 }
 
+// escapedPrefix marks a password stored without a key that itself starts with
+// "enc:". A sealed password is "enc:" and hex, so it never starts this way.
+const escapedPrefix = "enc:plain:"
+
+// sealedPassword matches what SealSecret returns for a non-empty password: the
+// hex of a 12-byte nonce, the ciphertext and a 16-byte tag. Any other value
+// starting with "enc:" is a password saved before escapedPrefix existed.
+var sealedPassword = regexp.MustCompile(`^enc:[0-9a-f]{58,}$`)
+
+func (s *Store) sealPassword(password string) (string, error) {
+	switch {
+	case password == "":
+		return "", nil
+	case s.credentialKey != nil:
+		return SealSecret(s.credentialKey, password)
+	case strings.HasPrefix(password, "enc:"):
+		return escapedPrefix + password, nil
+	}
+	return password, nil
+}
+
+func (s *Store) openPassword(stored string) (string, error) {
+	if plain, ok := strings.CutPrefix(stored, escapedPrefix); ok {
+		return plain, nil
+	}
+	if !sealedPassword.MatchString(stored) {
+		return stored, nil
+	}
+	return OpenSecret(s.credentialKey, stored)
+}
+
+func undecryptable(err error) string { return "cannot be decrypted: " + err.Error() }
+
+// ListCredentials returns every credential of the task. One whose password
+// cannot be decrypted has PasswordError set and no Password.
 func (s *Store) ListCredentials(ctx context.Context, taskID int64) ([]tools.Credential, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT id, domain, username, password, source, note
@@ -79,12 +111,8 @@ func (s *Store) ListCredentials(ctx context.Context, taskID int64) ([]tools.Cred
 		if err := rows.Scan(&c.ID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note); err != nil {
 			return nil, err
 		}
-		if s.credentialKey != nil && strings.HasPrefix(c.Password, "enc:") {
-			plain, err := aesGCMDecrypt(s.credentialKey, c.Password[4:])
-			if err != nil {
-				return nil, fmt.Errorf("decrypt credential %d: %w", c.ID, err)
-			}
-			c.Password = plain
+		if c.Password, err = s.openPassword(c.Password); err != nil {
+			c.PasswordError = undecryptable(err)
 		}
 		out = append(out, c)
 	}
@@ -109,20 +137,13 @@ func (s *Store) CredentialPasswords(ctx context.Context, taskID int64) ([]string
 		if err := rows.Scan(&p); err != nil {
 			return nil, 0, err
 		}
-		if strings.HasPrefix(p, "enc:") {
-			if s.credentialKey == nil {
-				unreadable++
-				continue
-			}
-			plain, err := aesGCMDecrypt(s.credentialKey, p[4:])
-			if err != nil {
-				unreadable++
-				continue
-			}
-			p = plain
+		plain, err := s.openPassword(p)
+		if err != nil {
+			unreadable++
+			continue
 		}
-		if p != "" {
-			out = append(out, p)
+		if plain != "" {
+			out = append(out, plain)
 		}
 	}
 	return out, unreadable, rows.Err()
@@ -166,17 +187,14 @@ func (s *Store) saveAssetURLCredential(ctx context.Context, tx *sql.Tx, taskID i
 	if !ok {
 		return nil
 	}
-	if s.credentialKey != nil && password != "" {
-		enc, err := aesGCMEncrypt(s.credentialKey, password)
-		if err != nil {
-			return fmt.Errorf("encrypt credential: %w", err)
-		}
-		password = "enc:" + enc
+	stored, err := s.sealPassword(password)
+	if err != nil {
+		return fmt.Errorf("encrypt credential: %w", err)
 	}
-	_, err := tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO task_credentials (task_id, domain, username, password, source)
 		VALUES ($1, $2, $3, $4, 'asset_url')
 		ON CONFLICT (task_id, domain, username) DO NOTHING`,
-		taskID, domain, username, password)
+		taskID, domain, username, stored)
 	return err
 }
