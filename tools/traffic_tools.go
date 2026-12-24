@@ -86,6 +86,9 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			"query":         str("URL/metadata substring filter (optional)"),
 			"body_contains": str("full-text body search (min 3 chars; optional)"),
 			"identity":      str("proxy attribution tag label substring, e.g. chat/ (optional; tags are claimed by the client)"),
+			"kind":          enm([]string{"http", "tcp"}, "http for exchanges (default) or tcp for raw TCP streams"),
+			"since":         str("only streams started at or after this RFC 3339 time (optional; kind tcp only)"),
+			"until":         str("only streams started before this RFC 3339 time (optional; kind tcp only)"),
 			"limit":         intp("results per page, default 3, max 10"),
 			"page":          intp("0-based page number for pagination"),
 		}, "host"),
@@ -95,6 +98,9 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				Query        string `json:"query"`
 				BodyContains string `json:"body_contains"`
 				Identity     string `json:"identity"`
+				Kind         string `json:"kind"`
+				Since        string `json:"since"`
+				Until        string `json:"until"`
 				Limit        int    `json:"limit"`
 				Page         int    `json:"page"`
 			}
@@ -109,6 +115,30 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			}
 			if a.Limit > 10 {
 				a.Limit = 10
+			}
+			switch a.Kind {
+			case "tcp":
+				if a.Query != "" || a.BodyContains != "" {
+					return errResult("query and body_contains search exchanges; find a TCP stream by host, identity, since and until, then read it with traffic_get"), nil
+				}
+				since, err := parseStreamTime("since", a.Since)
+				if err != nil {
+					return errResult(err.Error()), nil
+				}
+				until, err := parseStreamTime("until", a.Until)
+				if err != nil {
+					return errResult(err.Error()), nil
+				}
+				return searchTCPStreams(t, traffic.RawTCPFilter{
+					Host: a.Host, Identity: a.Identity, Since: since, Until: until,
+					Limit: a.Limit, Offset: max(a.Page, 0) * a.Limit,
+				})
+			case "", "http":
+				if a.Since != "" || a.Until != "" {
+					return errResult("since and until filter TCP streams; pass kind tcp with them"), nil
+				}
+			default:
+				return errResult(fmt.Sprintf("kind %q is not valid (use http or tcp)", a.Kind)), nil
 			}
 			results, _, err := t.Page(traffic.PageQuery{
 				Host:     a.Host,
@@ -133,7 +163,15 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			for i, m := range results {
 				out[i] = row{ID: m.ID, Method: m.Method, URL: m.URL, Status: m.Status, RespLen: m.RespLen, Attribution: m.Attribution}
 			}
-			return jsonResult(map[string]any{"count": len(out), "results": out})
+			res := map[string]any{"count": len(out), "results": out}
+			streams, err := t.CountRawTCPStreams(traffic.RawTCPFilter{Host: a.Host})
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+			if streams > 0 {
+				res["tcp_streams"] = streams
+			}
+			return jsonResult(res)
 		},
 	}
 }
@@ -145,17 +183,33 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 		Description: traffic.TrafficGetDescription,
 		ReadOnly:    true,
 		Schema: obj(map[string]any{
-			"id": str("exchange id from traffic_search"),
+			"id":        str("exchange or TCP stream id from traffic_search"),
+			"direction": enm([]string{traffic.RawTCPClientToServer, traffic.RawTCPServerToClient}, "TCP stream only: read just what the client sent (c2s) or the server sent (s2c); default both"),
+			"offset":    intp("TCP stream only: byte offset to start reading each direction at (default 0)"),
+			"limit":     intp("TCP stream only: bytes to read of each direction, max 8192 (default 8192)"),
 		}, "id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
-				ID string `json:"id"`
+				ID        string `json:"id"`
+				Direction string `json:"direction"`
+				Offset    int64  `json:"offset"`
+				Limit     int64  `json:"limit"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
 			}
 			if strings.TrimSpace(a.ID) == "" {
 				return errResult("id is required"), nil
+			}
+			stream, err := t.GetRawTCPStream(strings.TrimSpace(a.ID))
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+			if stream != nil {
+				return readTCPStream(t, stream, a.Direction, a.Offset, a.Limit)
+			}
+			if a.Direction != "" || a.Offset != 0 || a.Limit != 0 {
+				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction, offset and limit read only those; read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
 			}
 
 			rewritten, ruleIDs, _ := t.RewriteInfo(a.ID)
@@ -416,7 +470,7 @@ func makeTrafficHosts(t *traffic.Traffic) Tool {
 	return Tool{
 		Name:        "traffic_hosts",
 		Category:    CategoryTraffic,
-		Description: "List all recorded target hosts with their exchange counts, most recent activity first.",
+		Description: "List all recorded target hosts with their exchange counts (count) and raw TCP stream counts (tcp_streams, when there are any), most recent activity first.",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {

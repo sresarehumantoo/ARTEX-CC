@@ -196,7 +196,7 @@ func TestPruneKeepsCitedTCPStreams(t *testing.T) {
 			t.Errorf("dry run %v: %+v, %v; want %+v", dry, p, err, want)
 		}
 	}
-	if n, _ := tr.CountRawTCPStreams(""); n != 1 {
+	if n, _ := tr.CountRawTCPStreams(RawTCPFilter{}); n != 1 {
 		t.Errorf("%d streams left, want the cited one", n)
 	}
 	s, err := tr.GetRawTCPStream(cited)

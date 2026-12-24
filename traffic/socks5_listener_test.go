@@ -337,7 +337,7 @@ func TestSOCKS5StreamsDeletedWithTraffic(t *testing.T) {
 	if _, _, err := tr.DeleteAll(); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := tr.CountRawTCPStreams(""); n != 0 {
+	if n, _ := tr.CountRawTCPStreams(RawTCPFilter{}); n != 0 {
 		t.Fatalf("%d streams left after DeleteAll", n)
 	}
 	var refs int

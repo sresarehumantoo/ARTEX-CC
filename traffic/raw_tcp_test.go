@@ -447,7 +447,7 @@ func TestListRawTCPStreamsNilTraffic(t *testing.T) {
 func TestCountRawTCPStreamsEmpty(t *testing.T) {
 	t.Parallel()
 	tr := openTestTraffic(t)
-	n, err := tr.CountRawTCPStreams("")
+	n, err := tr.CountRawTCPStreams(RawTCPFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +470,7 @@ func TestCountRawTCPStreams(t *testing.T) {
 		StartedAt: time.Now().UTC(), EndedAt: time.Now().UTC(),
 	}, 0)
 
-	n, err := tr.CountRawTCPStreams("")
+	n, err := tr.CountRawTCPStreams(RawTCPFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +478,7 @@ func TestCountRawTCPStreams(t *testing.T) {
 		t.Fatalf("all count=%d, want 4", n)
 	}
 
-	n, err = tr.CountRawTCPStreams("count.test")
+	n, err = tr.CountRawTCPStreams(RawTCPFilter{Host: "count.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +490,7 @@ func TestCountRawTCPStreams(t *testing.T) {
 func TestCountRawTCPStreamsNilTraffic(t *testing.T) {
 	t.Parallel()
 	var tr *Traffic
-	_, err := tr.CountRawTCPStreams("")
+	_, err := tr.CountRawTCPStreams(RawTCPFilter{})
 	if err == nil {
 		t.Fatal("expected error for nil traffic")
 	}

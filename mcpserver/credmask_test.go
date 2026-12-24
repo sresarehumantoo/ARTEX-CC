@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -148,6 +149,27 @@ func TestToolResultsMaskStoredPasswords(t *testing.T) {
 		if got != tc.want || isErr != tc.isErr {
 			t.Errorf("%s = %q (error %v), want %q (error %v)", tc.tool, got, isErr, tc.want, tc.isErr)
 		}
+	}
+}
+
+func TestTCPStreamsMaskStoredPasswords(t *testing.T) {
+	t.Parallel()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	id, err := tr.RecordRawTCPStream(traffic.RawTCPCapture{Host: "db.example", Port: 5432, C2SData: []byte("\x00\x0fTr0ub4dor&3\x00\xff")}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &credStore{creds: testCreds}
+	reg := tools.NewRegistry()
+	tools.RegisterTrafficTools(reg, tr, st, 1, 1, nil)
+	srv := New(reg, WithEngagement(st, 1, 1), WithMaskCredentials(true))
+	got, isErr := callTextArgs(t, srv, "traffic_get", `{"id":"`+id+`"}`)
+	if isErr || !strings.Contains(got, `\x{00 0F}[REDACTED:credential]\x{00 FF}`) {
+		t.Errorf("traffic_get = %s (error %v), want the password masked", got, isErr)
 	}
 }
 
