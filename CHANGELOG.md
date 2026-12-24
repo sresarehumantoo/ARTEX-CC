@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The web UI asks you to sign in to Claude when no account is signed in. Chat and the Dashboard say so and open the sign-in form in one click, and you return to Chat when it is done. A conversation whose turn fails on its credentials says why and offers another signed-in account.
 - **Settings > Claude accounts** shows whether the server's own `claude` login works, with a **Check** button, and any account can be made the default for new conversations. `GET /api/claude/accounts/host` returns that status and `POST /api/claude/accounts/host/refresh` checks it again. Each Settings tab has its own address, such as `/settings?tab=accounts`.
 - Chat: messages can be sent while Claude works, a **Jump to latest** button returns to the end of the transcript, tool calls show their state and duration, and code and results have copy buttons.
+- Pending approvals show the time left to decide, in chat and on the Intercept page's Approvals tab, and stand out in the last minute. `GET /api/approvals` returns `expires_at`, and `expires_in_ms` while a call waits.
 - Graph: search, filters by kind and state, arrow keys to move between nodes, and the path that led to a selected node. The asset graph links services and endpoints to their hosts.
 - The shortcuts help lists the graph keys, and the login and setup forms can show the password.
 
