@@ -76,4 +76,23 @@ const { description } = post.entry.data;
       <a class="blog-back" href="/blog/">All posts &rarr;</a>
     </div>
   </footer>
+
+  <dialog class="blog-lightbox not-content" data-lightbox aria-label="Enlarged image" data-pagefind-ignore>
+    <button type="button" class="blog-lightbox-close" aria-label="Close">
+      <svg
+        viewBox="0 0 24 24"
+        width="20"
+        height="20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg
+      >
+    </button>
+  </dialog>
 </div>
+
+<script>
+  import '../../scripts/lightbox.ts';
+</script>
