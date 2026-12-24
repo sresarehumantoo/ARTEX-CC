@@ -239,7 +239,7 @@ function RulesTab() {
 
       {error && <ErrorNotice what="rules" error={error} stale={!!data} onRetry={() => refetch()} />}
 
-      {isLoading && <TableSkeleton label="Loading rules" columns={5} rows={4} />}
+      {isLoading && <TableSkeleton label="Loading rules" columns={4} rows={4} />}
 
       {data && data.length === 0 && (
         <EmptyState
@@ -257,9 +257,8 @@ function RulesTab() {
               <TableRow>
                 <TableHead className="hidden w-8 pl-3 sm:table-cell">#</TableHead>
                 <TableHead className="max-sm:pl-3">Action</TableHead>
-                <TableHead>Pattern</TableHead>
+                <TableHead>Pattern and description</TableHead>
                 <TableHead className="hidden sm:table-cell">Scope</TableHead>
-                <TableHead className="hidden lg:table-cell">Description</TableHead>
                 <TableHead>Enabled</TableHead>
                 <TableHead><span className="sr-only">Edit or delete</span></TableHead>
               </TableRow>
@@ -274,10 +273,9 @@ function RulesTab() {
                   <TableCell className="w-full min-w-28 whitespace-normal">
                     <span className="font-mono [overflow-wrap:anywhere]">{rule.pattern}</span>
                     <span className="block text-muted-foreground sm:hidden">{rule.scope}</span>
-                    {rule.description && <span className="block text-muted-foreground lg:hidden">{rule.description}</span>}
+                    {rule.description && <span className="block text-muted-foreground">{rule.description}</span>}
                   </TableCell>
                   <TableCell className="hidden text-muted-foreground sm:table-cell">{rule.scope}</TableCell>
-                  <TableCell className="hidden min-w-64 whitespace-normal text-muted-foreground lg:table-cell">{rule.description}</TableCell>
                   <TableCell>
                     <Switch
                       size="sm"
