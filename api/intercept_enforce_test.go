@@ -127,6 +127,53 @@ func TestApprovalWaitHoldsOffTheGraceStop(t *testing.T) {
 	}
 }
 
+func TestApprovalDeadlineIsWhenTheWaitEnds(t *testing.T) {
+	const timeout = time.Second
+	h := newHookHarness(t, WithApprovalTimeout(timeout))
+	rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}
+	if err := h.a.files.WriteJSON(interceptRulesPath, rules); err != nil {
+		t.Fatal(err)
+	}
+	id := h.startBusy(t)
+	done := make(chan time.Time, 1)
+	go func() {
+		h.call(t, id, "Write")
+		done <- time.Now()
+	}()
+
+	var ap Approval
+	var seen time.Time
+	waitFor(t, func() bool {
+		rec := httptest.NewRecorder()
+		h.a.handleListApprovals(rec, httptest.NewRequest(http.MethodGet, "/api/approvals?status=pending", nil))
+		seen = time.Now()
+		var list []Approval
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 1 {
+			return false
+		}
+		ap = list[0]
+		return true
+	})
+	ended := <-done
+
+	if got := ap.ExpiresAt.Sub(ap.CreatedAt); got != timeout {
+		t.Errorf("expires_at is %v after created_at, want %v", got, timeout)
+	}
+	if ap.ExpiresInMS == nil {
+		t.Fatal("no expires_in_ms on a waiting approval")
+	}
+	counted := seen.Add(time.Duration(*ap.ExpiresInMS) * time.Millisecond)
+	for name, deadline := range map[string]time.Time{"expires_at": ap.ExpiresAt, "expires_in_ms": counted} {
+		if ended.Before(deadline.Add(-50*time.Millisecond)) || ended.After(deadline.Add(2*time.Second)) {
+			t.Errorf("the wait ended %v after %s", ended.Sub(deadline), name)
+		}
+	}
+	list, _ := h.a.loadApprovals()
+	if len(list) != 1 || list[0].Status != "expired" || list[0].DecidedBy != "timeout" || !list[0].ExpiresAt.Equal(ap.ExpiresAt) || list[0].ExpiresInMS != nil {
+		t.Errorf("saved approval = %+v", list)
+	}
+}
+
 func TestApprovalEndsWhenTheHookGoesAway(t *testing.T) {
 	h := newHookHarness(t)
 	rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}
