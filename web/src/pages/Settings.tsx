@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, Settings as SettingsIcon, ShieldCheck, Lock, Info, Download } from 'lucide-react'
@@ -385,13 +385,20 @@ const TABS = [
 export default function Settings() {
   const [params, setParams] = useSearchParams()
   const tab = TABS.find(t => t.id === params.get('tab'))?.id ?? TABS[0].id
+  const listRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const list = listRef.current
+    const active = list?.querySelector<HTMLElement>('[data-state="active"]')
+    if (list && active) list.scrollLeft = active.offsetLeft - (list.clientWidth - active.offsetWidth) / 2
+  }, [tab])
 
   return (
     <div className="space-y-4 p-3 md:space-y-6 md:p-6">
       <h1 className="text-lg md:text-2xl font-semibold text-foreground">Settings</h1>
       {/* Automatic activation fires on both press and focus, which would add two history entries. */}
       <Tabs value={tab} activationMode="manual" onValueChange={t => setParams({ tab: t })} className="max-w-3xl">
-        <TabsList className="max-w-full justify-start overflow-x-auto">
+        <TabsList ref={listRef} className="relative max-w-full justify-start overflow-x-auto">
           {TABS.map(t => (
             <TabsTrigger key={t.id} value={t.id}>{t.label}</TabsTrigger>
           ))}
