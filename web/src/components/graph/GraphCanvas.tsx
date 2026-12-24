@@ -275,6 +275,7 @@ function Canvas({
         lit?.has(n.id) && 'lit',
         n.id === selectedId && 'is-selected',
         n.id === markedId && 'is-marked',
+        n.id === tabStop && 'is-tab-stop',
       )
       // One tab stop for the whole graph; the arrow keys move between nodes.
       const tabIndex = n.id === tabStop ? 0 : -1
@@ -375,8 +376,14 @@ function Canvas({
   return (
     <div
       ref={container}
-      className={cn('graph-canvas', lit && 'has-lit', settling && 'is-settling', ready && 'is-ready')}
-      data-detail={detail}
+      className={cn(
+        'graph-canvas',
+        detail !== 'near' && 'is-compact',
+        detail === 'far' && 'is-far',
+        lit && 'has-lit',
+        settling && 'is-settling',
+        ready && 'is-ready',
+      )}
       onKeyDown={onKeyDown}
       onPointerDownCapture={releaseFromMinimap}
       onWheelCapture={releaseFromMinimap}
