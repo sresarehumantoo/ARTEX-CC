@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowRight, ChevronRight, Download, SearchX, Target, AlertTriangle, CheckCircle2, XCircle, HelpCircle, MinusCircle } from 'lucide-react'
@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { CoverageSkeleton } from '../components/skeletons/CoverageSkeleton'
 import { toast } from 'sonner'
 import { exportCoverageCSV } from '../lib/export'
+import { useParamSync } from '../hooks/useParamSync'
 import { riskLabel } from '../lib/format'
 import { statusMeta, toneClasses } from '../lib/status'
 import { cn } from '../lib/utils'
@@ -295,19 +296,11 @@ function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
   )
 }
 
-
 export default function Coverage() {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const [outcomeFilter, setOutcomeFilter] = useState<string | null>(() => searchParams.get('outcome'))
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = new URLSearchParams()
-      if (outcomeFilter) next.set('outcome', outcomeFilter)
-      setSearchParams(next, { replace: true })
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [outcomeFilter, setSearchParams])
+  useParamSync({ outcome: outcomeFilter ?? '' })
 
   const { data: stats, isLoading: statsLoading, error: statsError, refetch: refetchStats } = useQuery({
     queryKey: ['coverage'],

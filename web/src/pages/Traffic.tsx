@@ -16,6 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { freshRow, useFreshIds } from '../hooks/useFreshIds'
+import { useParamSync } from '../hooks/useParamSync'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
 import { exportTrafficCSV } from '../lib/export'
@@ -56,7 +57,7 @@ function useDebounced(value: string): string {
 const clampHeight = (h: number) => Math.max(MIN_DETAIL_HEIGHT, Math.min(MAX_DETAIL_HEIGHT, h))
 
 export default function Traffic() {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const [host, setHost] = useState(searchParams.get('host') ?? '')
   const [method, setMethod] = useState(searchParams.get('method') ?? '')
   const [statusInput, setStatusInput] = useState(searchParams.get('status') ?? '')
@@ -82,19 +83,7 @@ export default function Traffic() {
   const [detailHeight, setDetailHeight] = useState(360)
   const [pane, setPane] = useState<'request' | 'response'>('request')
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const params = new URLSearchParams()
-      if (host) params.set('host', host)
-      if (method) params.set('method', method)
-      if (statusInput) params.set('status', statusInput)
-      if (identity) params.set('identity', identity)
-      if (tag) params.set('tag', tag)
-      if (selectedId) params.set('selected', selectedId)
-      setSearchParams(params, { replace: true })
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [host, method, statusInput, identity, tag, selectedId, setSearchParams])
+  useParamSync({ host, method, status: statusInput, identity, tag, selected: selectedId ?? '' })
 
   useEffect(() => {
     setPage(0)

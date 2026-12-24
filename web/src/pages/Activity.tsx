@@ -12,6 +12,7 @@ import { Button } from '../components/ui/button'
 import { Select } from '../components/ui/select'
 import { ActivitySkeleton } from '../components/skeletons/ActivitySkeleton'
 import { freshRow, useFreshIds } from '../hooks/useFreshIds'
+import { useParamSync } from '../hooks/useParamSync'
 import { getActivity } from '../lib/api'
 import { exportActivityCSV } from '../lib/export'
 import { toast } from 'sonner'
@@ -70,7 +71,7 @@ function ActivityItem({ item, fresh }: { item: ActivityType; fresh: boolean }) {
 }
 
 export default function Activity() {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const [limit, setLimit] = useState(PAGE_SIZE)
   const [kindFilter, setKindFilter] = useState(() => searchParams.get('kind') ?? '')
   const [errorsOnly, setErrorsOnly] = useState(() => searchParams.get('errors') === 'true')
@@ -109,17 +110,7 @@ export default function Activity() {
   const newestId = data?.[0]?.id ?? 0
   if (topVisible && newestId !== seenId) setSeenId(newestId)
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = new URLSearchParams()
-      if (kindFilter) next.set('kind', kindFilter)
-      if (errorsOnly) next.set('errors', 'true')
-      if (toolFilter) next.set('tool', toolFilter)
-      if (searchText) next.set('q', searchText)
-      setSearchParams(next, { replace: true })
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [kindFilter, errorsOnly, toolFilter, searchText, setSearchParams])
+  useParamSync({ kind: kindFilter, errors: errorsOnly ? 'true' : '', tool: toolFilter, q: searchText })
 
   const newCount = topVisible ? 0 : (data ?? []).filter(a => a.id > (seenId ?? 0)).length
 
@@ -128,8 +119,7 @@ export default function Activity() {
     setErrorsOnly(false)
     setToolFilter('')
     setSearchText('')
-    setSearchParams({}, { replace: true })
-  }, [setSearchParams])
+  }, [])
 
   const uniqueKinds = useMemo(() => {
     if (!data) return []

@@ -15,6 +15,7 @@ import { Skeleton } from '../components/ui/skeleton'
 import { GraphSkeleton } from '../components/skeletons/GraphSkeleton'
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { freshRow, useFreshIds } from '../hooks/useFreshIds'
+import { useParamSync } from '../hooks/useParamSync'
 import { exportAssetCSV } from '../lib/export'
 import { formatLocation } from '../lib/format'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -336,7 +337,7 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
 
 export default function Assets() {
   const embedded = useEmbeddedPage()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const [typeFilter, setTypeFilter] = useState(searchParams.get('type') ?? '')
   const [dslInput, setDslInput] = useState('')
   const [page, setPage] = useState(0)
@@ -354,15 +355,7 @@ export default function Assets() {
 
   const selectedId = selectedAsset?.id ?? null
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const params = new URLSearchParams()
-      if (typeFilter) params.set('type', typeFilter)
-      if (selectedId != null) params.set('id', String(selectedId))
-      setSearchParams(params, { replace: true })
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [typeFilter, selectedId, setSearchParams])
+  useParamSync({ type: typeFilter, id: selectedId === null ? '' : String(selectedId) })
 
   const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: ['assets', typeFilter, debouncedDsl, page],

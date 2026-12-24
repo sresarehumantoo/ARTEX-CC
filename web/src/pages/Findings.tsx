@@ -20,6 +20,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
 import { useFindingDetail, useFindings } from '../hooks/useFindings'
 import { freshRow, useFreshIds } from '../hooks/useFreshIds'
+import { useParamSync } from '../hooks/useParamSync'
 import { toast } from 'sonner'
 import { downloadFile, exportCSV, exportJSON } from '../lib/export'
 import { compareSeverity, generateReport } from '../lib/report'
@@ -90,7 +91,7 @@ type SortField = 'severity' | 'id'
 export default function Findings() {
   const { data, isLoading, error, refetch } = useFindings()
   const findings = useMemo(() => data ?? [], [data])
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const [severityFilter, setSeverityFilter] = useState<Severity | null>(
     () => SEVERITIES.find(s => s === searchParams.get('severity')) ?? null,
   )
@@ -121,19 +122,14 @@ export default function Findings() {
     setSelectedIds(new Set())
   }, [severityFilter, statusFilter, search])
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      const next = new URLSearchParams()
-      if (selectedId !== null) next.set('id', String(selectedId))
-      if (sortField !== 'severity') next.set('sort', sortField)
-      if (sortDir !== 'asc') next.set('dir', sortDir)
-      if (severityFilter) next.set('severity', severityFilter)
-      if (statusFilter) next.set('status', statusFilter)
-      if (search) next.set('q', search)
-      setSearchParams(next, { replace: true })
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [selectedId, sortField, sortDir, severityFilter, statusFilter, search, setSearchParams])
+  useParamSync({
+    id: selectedId === null ? '' : String(selectedId),
+    sort: sortField === 'severity' ? '' : sortField,
+    dir: sortDir === 'asc' ? '' : sortDir,
+    severity: severityFilter ?? '',
+    status: statusFilter,
+    q: search,
+  })
 
   // A link to a finding can arrive while this page is already open.
   const linkedId = Number(searchParams.get('id'))
