@@ -31,6 +31,22 @@ html:has(.blog-list) .right-sidebar-container {
     --sl-content-margin-inline: auto;
     width: 100%;
   }
+
+  html:has(.blog-post) .right-sidebar-container {
+    width: var(--sl-sidebar-width);
+  }
+
+  html:has(.blog-post) .main-pane {
+    --sl-content-margin-inline: auto;
+    width: calc(100% - var(--sl-sidebar-width));
+  }
+}
+
+@media (min-width: 30rem) {
+  html:has(.blog-post) mobile-starlight-toc .dropdown {
+    position: absolute;
+    width: 24rem;
+  }
 }
 
 .content-panel:has(+ .content-panel :is(.blog-list, .blog-post)) {
