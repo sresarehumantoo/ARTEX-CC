@@ -11,7 +11,7 @@ import {
   loginActive,
   startClaudeLogin,
 } from '../lib/api/accounts'
-import type { ClaudeLoginInfo, ClaudeLoginMethod, ClaudeLoginStatus } from '../lib/api/accounts'
+import type { ClaudeAccount, ClaudeAccounts, ClaudeLoginInfo, ClaudeLoginMethod, ClaudeLoginStatus } from '../lib/api/accounts'
 import { Button } from '../components/ui/button'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/ui/card'
 import { Input } from '../components/ui/input'
@@ -71,7 +71,10 @@ function Unavailable({ info }: { info: ClaudeLoginInfo }) {
         {info.mode === 'sidecar'
           ? 'The claude-login service is not reachable, so the web UI cannot sign in yet.'
           : 'ARTEX runs in a container without the claude-login service, so the web UI cannot sign in.'}{' '}
-        It runs the sign-in in its own container and publishes the callback ports {CALLBACK_PORTS} on the Docker host's{' '}
+        An API key account, at the bottom of this page, works without it.
+      </p>
+      <p className="text-muted-foreground">
+        The service runs the sign-in in its own container and publishes the callback ports {CALLBACK_PORTS} on the Docker host's{' '}
         <Code>127.0.0.1</Code>. To turn it on, add this line to <Code>.env</Code> next to <Code>docker-compose.yml</Code>{' '}
         and run <Code>docker compose up -d</Code>:
       </p>
@@ -123,7 +126,17 @@ function LoginProgress({
   )
 }
 
-export default function ClaudeLoginCard() {
+// prompt changes each time the operator is sent here to sign in: the form then
+// takes defaultLabel and the focus.
+export default function ClaudeLoginCard({
+  prompt,
+  defaultLabel,
+  onSignedIn,
+}: {
+  prompt?: string
+  defaultLabel?: string
+  onSignedIn?: (account: ClaudeAccount) => void
+}) {
   const queryClient = useQueryClient()
   const [label, setLabel] = useState('')
   const [method, setMethod] = useState<ClaudeLoginMethod>('claudeai')
@@ -131,7 +144,11 @@ export default function ClaudeLoginCard() {
   const tab = useRef<Window | null>(null)
   const tabSent = useRef(false)
   const [popupBlocked, setPopupBlocked] = useState(false)
-  const handled = useRef<string | undefined>(undefined)
+  // The sign-in seen running here. One that ended before this card was shown is old news.
+  const watched = useRef<string | undefined>(undefined)
+  const card = useRef<HTMLDivElement>(null)
+  const labelInput = useRef<HTMLInputElement>(null)
+  const prompted = useRef<string | undefined>(undefined)
 
   const { data: info } = useQuery({
     queryKey: claudeLoginKey,
@@ -149,21 +166,29 @@ export default function ClaudeLoginCard() {
       tab.current.location.href = login.url
       tabSent.current = true
     }
-    if (!login?.id || loginActive(login) || handled.current === login.id) return
-    handled.current = login.id
+    if (loginActive(login)) watched.current = login?.id
+    if (!login?.id || loginActive(login) || watched.current !== login.id) return
+    watched.current = undefined
     if (login.state === 'succeeded') {
+      const { account } = login
+      if (account) {
+        queryClient.setQueryData<ClaudeAccounts>(claudeAccountsKey, old =>
+          old && !old.accounts.some(a => a.id === account.id) ? { ...old, accounts: [...old.accounts, account] } : old,
+        )
+        onSignedIn?.(account)
+      }
       queryClient.invalidateQueries({ queryKey: claudeAccountsKey })
       toast.success(`Signed in: added ${login.account?.label ?? login.label}`)
       setLabel('')
       setEmail('')
     }
     tab.current = null
-  }, [login, queryClient])
+  }, [login, queryClient, onSignedIn])
 
   const start = useMutation({
     mutationFn: () => startClaudeLogin(label.trim(), method, email.trim()),
     onSuccess: st => {
-      handled.current = undefined
+      watched.current = st.id
       queryClient.setQueryData<ClaudeLoginInfo>(claudeLoginKey, old => (old ? { ...old, login: st } : old))
       queryClient.invalidateQueries({ queryKey: claudeLoginKey })
     },
@@ -186,8 +211,27 @@ export default function ClaudeLoginCard() {
   const available = info && info.mode !== 'unavailable' && !info.error
   const active = loginActive(login)
 
+  useEffect(() => {
+    if (!prompt || !info || defaultLabel === undefined || prompted.current === prompt) return
+    setLabel(l => l || defaultLabel)
+    // After the prefilled label is rendered, so it is selected and easy to replace.
+    const frame = requestAnimationFrame(() => {
+      prompted.current = prompt
+      // scrollIntoView would also scroll the document under the app shell.
+      const main = card.current?.closest('main')
+      if (main && card.current) main.scrollTop += card.current.getBoundingClientRect().top - main.getBoundingClientRect().top - 16
+      if (labelInput.current) {
+        labelInput.current.focus({ preventScroll: true })
+        labelInput.current.select()
+      } else {
+        card.current?.focus({ preventScroll: true })
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [prompt, info, defaultLabel])
+
   return (
-    <Card>
+    <Card ref={card} tabIndex={-1}>
       <CardHeader>
         <CardTitle>Add a login account</CardTitle>
         <CardDescription>
@@ -227,7 +271,7 @@ export default function ClaudeLoginCard() {
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="login-label">Label</Label>
-                <Input id="login-label" value={label} onChange={e => setLabel(e.target.value)} maxLength={100} required />
+                <Input ref={labelInput} id="login-label" value={label} onChange={e => setLabel(e.target.value)} maxLength={100} required />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="login-email">Email (optional)</Label>

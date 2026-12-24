@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, Settings as SettingsIcon, ShieldCheck, Lock, Info, Download } from 'lucide-react'
 import { getEngagement, getConstraints } from '../lib/api'
@@ -374,29 +374,32 @@ function AboutTab() {
   )
 }
 
-export default function Settings() {
-  return (
-    <div className="flex flex-col h-full">
-      <div className="border-b border-border bg-muted px-3 md:px-4 py-3">
-        <h1 className="text-lg font-semibold text-foreground">Settings</h1>
-      </div>
+const TABS = [
+  { id: 'appearance', label: 'Appearance', Content: AppearanceTab },
+  { id: 'llm', label: 'LLM', Content: LlmTab },
+  { id: 'accounts', label: 'Claude accounts', Content: ClaudeAccountsTab },
+  { id: 'engagement', label: 'Engagement', Content: EngagementTab },
+  { id: 'about', label: 'About', Content: AboutTab },
+]
 
-      <div className="flex-1 overflow-y-auto p-3 md:p-6">
-        <Tabs defaultValue="appearance" className="mx-auto max-w-3xl">
-          <TabsList className="max-w-full overflow-x-auto">
-            <TabsTrigger value="appearance">Appearance</TabsTrigger>
-            <TabsTrigger value="llm">LLM</TabsTrigger>
-            <TabsTrigger value="accounts">Claude accounts</TabsTrigger>
-            <TabsTrigger value="engagement">Engagement</TabsTrigger>
-            <TabsTrigger value="about">About</TabsTrigger>
-          </TabsList>
-          <TabsContent value="appearance"><AppearanceTab /></TabsContent>
-          <TabsContent value="llm"><LlmTab /></TabsContent>
-          <TabsContent value="accounts"><ClaudeAccountsTab /></TabsContent>
-          <TabsContent value="engagement"><EngagementTab /></TabsContent>
-          <TabsContent value="about"><AboutTab /></TabsContent>
-        </Tabs>
-      </div>
+export default function Settings() {
+  const [params, setParams] = useSearchParams()
+  const tab = TABS.find(t => t.id === params.get('tab'))?.id ?? TABS[0].id
+
+  return (
+    <div className="space-y-4 p-3 md:space-y-6 md:p-6">
+      <h1 className="text-lg md:text-2xl font-semibold text-foreground">Settings</h1>
+      {/* Automatic activation fires on both press and focus, which would add two history entries. */}
+      <Tabs value={tab} activationMode="manual" onValueChange={t => setParams({ tab: t })} className="max-w-3xl">
+        <TabsList className="max-w-full justify-start overflow-x-auto">
+          {TABS.map(t => (
+            <TabsTrigger key={t.id} value={t.id}>{t.label}</TabsTrigger>
+          ))}
+        </TabsList>
+        {TABS.map(({ id, Content }) => (
+          <TabsContent key={id} value={id}><Content /></TabsContent>
+        ))}
+      </Tabs>
     </div>
   )
 }

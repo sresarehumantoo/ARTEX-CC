@@ -1,16 +1,27 @@
 import { useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, LogIn, RefreshCw, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  HOST_ACCOUNT,
+  accountState,
   accountStatus,
   addAPIKeyAccount,
   claudeAccountsKey,
+  claudeHostKey,
   getClaudeAccounts,
+  getHostClaude,
+  hostStatusText,
+  newAccountLabel,
   refreshClaudeAccount,
+  refreshHostClaude,
   removeClaudeAccount,
 } from '../lib/api/accounts'
-import type { ClaudeAccount } from '../lib/api/accounts'
+import type { ClaudeAccount, SignInState } from '../lib/api/accounts'
+import { updateConversation } from '../lib/api/chat'
+import { getLLMSettings, llmSettingsKey, updateLLMSettings } from '../lib/api/llm'
+import { conversationsKey } from '../hooks/useConversations'
 import ClaudeLoginCard from './ClaudeLoginCard'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -35,11 +46,76 @@ async function getDataDir(): Promise<{ data_dir: string }> {
   return res.json()
 }
 
-function StatusDot({ ok }: { ok: boolean }) {
-  return <span className={`size-1.5 shrink-0 rounded-full ${ok ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+const DOT: Record<SignInState, string> = {
+  signed_in: 'bg-emerald-500',
+  signed_out: 'bg-rose-500',
+  unknown: 'bg-muted-foreground',
 }
 
-function AccountRow({ account, onRemove }: { account: ClaudeAccount; onRemove: () => void }) {
+function StatusLine({ state, text, checkedAt }: { state: SignInState; text: string; checkedAt?: string }) {
+  return (
+    <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+      <span className={`mt-1.5 size-1.5 shrink-0 rounded-full ${DOT[state]}`} />
+      <span className="min-w-0 break-words">
+        {text}
+        {checkedAt && ` · checked ${new Date(checkedAt).toLocaleString()}`}
+      </span>
+    </p>
+  )
+}
+
+function UseForNewButton({ id, label }: { id: string; label: string }) {
+  const queryClient = useQueryClient()
+  const setDefault = useMutation({
+    mutationFn: async () => updateLLMSettings({ ...(await getLLMSettings()), default_account: id === HOST_ACCOUNT ? '' : id }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: llmSettingsKey })
+      toast.success(`New conversations use ${label}`)
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+  return (
+    <Button variant="ghost" size="sm" disabled={setDefault.isPending} onClick={() => setDefault.mutate()}>
+      Use for new conversations
+    </Button>
+  )
+}
+
+function HostRow({ isDefault }: { isDefault: boolean }) {
+  const queryClient = useQueryClient()
+  const { data: host, error } = useQuery({ queryKey: claudeHostKey, queryFn: getHostClaude, staleTime: 30_000 })
+  const refresh = useMutation({
+    mutationFn: refreshHostClaude,
+    onSuccess: status => queryClient.setQueryData(claudeHostKey, status),
+    onError: (err: Error) => toast.error(err.message),
+  })
+  let text = 'Checking...'
+  if (host) text = hostStatusText(host)
+  else if (error) text = `Could not check: ${error.message}`
+  return (
+    <li className="flex flex-col gap-2 rounded-md border border-dashed border-border p-3 sm:flex-row sm:items-center">
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Server className="size-4 text-muted-foreground" />
+          <span className="text-sm font-medium">Host login</span>
+          <span className="font-mono text-xs text-muted-foreground">host</span>
+          <Badge variant="secondary">Built-in</Badge>
+          {isDefault && <Badge variant="outline">Default</Badge>}
+        </div>
+        <StatusLine state={host?.state ?? 'unknown'} text={text} checkedAt={host?.checked_at} />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {!isDefault && host?.state === 'signed_in' && <UseForNewButton id={HOST_ACCOUNT} label="the host login" />}
+        <Button variant="outline" size="sm" aria-label="Check Host login" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
+          <RefreshCw className={refresh.isPending ? 'animate-spin' : undefined} />
+          Check
+        </Button>
+      </div>
+    </li>
+  )
+}
+
+function AccountRow({ account, isDefault, onRemove }: { account: ClaudeAccount; isDefault: boolean; onRemove: () => void }) {
   const queryClient = useQueryClient()
   const refresh = useMutation({
     mutationFn: () => refreshClaudeAccount(account.id),
@@ -55,14 +131,12 @@ function AccountRow({ account, onRemove }: { account: ClaudeAccount; onRemove: (
           <span className="font-mono text-xs text-muted-foreground">{account.id}</span>
           <Badge variant="outline">{account.kind === 'api_key' ? 'API key' : 'Login'}</Badge>
           {account.kind === 'api_key' && !account.key_encrypted && <Badge variant="medium">Key in plaintext</Badge>}
+          {isDefault && <Badge variant="outline">Default</Badge>}
         </div>
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <StatusDot ok={account.logged_in && !account.status_error} />
-          <span className="truncate">{accountStatus(account)}</span>
-          {account.checked_at && <span>· checked {new Date(account.checked_at).toLocaleString()}</span>}
-        </p>
+        <StatusLine state={accountState(account)} text={accountStatus(account)} checkedAt={account.checked_at} />
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
+        {!isDefault && accountState(account) === 'signed_in' && <UseForNewButton id={account.id} label={account.label} />}
         <Button variant="outline" size="sm" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
           <RefreshCw className={refresh.isPending ? 'animate-spin' : undefined} />
           Check
@@ -75,7 +149,7 @@ function AccountRow({ account, onRemove }: { account: ClaudeAccount; onRemove: (
   )
 }
 
-function AddAPIKeyForm({ encrypted }: { encrypted: boolean }) {
+function AddAPIKeyForm({ encrypted, onAdded }: { encrypted: boolean; onAdded: (account: ClaudeAccount) => void }) {
   const queryClient = useQueryClient()
   const [label, setLabel] = useState('')
   const [apiKey, setAPIKey] = useState('')
@@ -86,6 +160,7 @@ function AddAPIKeyForm({ encrypted }: { encrypted: boolean }) {
       toast.success(`Added ${a.label}`)
       setLabel('')
       setAPIKey('')
+      onAdded(a)
     },
     onError: (err: Error) => toast.error(err.message),
   })
@@ -133,6 +208,12 @@ export default function ClaudeAccountsTab() {
   const queryClient = useQueryClient()
   const { data, isLoading, error, refetch, isFetching } = useQuery({ queryKey: claudeAccountsKey, queryFn: getClaudeAccounts })
   const { data: system } = useQuery({ queryKey: ['system'], queryFn: getDataDir })
+  const { data: llmSettings } = useQuery({ queryKey: llmSettingsKey, queryFn: getLLMSettings })
+  const defaultAccount = llmSettings && (llmSettings.default_account || HOST_ACCOUNT)
+  const [params] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [added, setAdded] = useState<ClaudeAccount | null>(null)
   const [pendingRemove, setPendingRemove] = useState<ClaudeAccount | null>(null)
   const remove = useMutation({
     mutationFn: (id: string) => removeClaudeAccount(id),
@@ -148,6 +229,26 @@ export default function ClaudeAccountsTab() {
   })
   const dataDir = system?.data_dir || './pentest'
 
+  // A sign-in begun from chat goes back there on the new account.
+  async function accountAdded(account: ClaudeAccount) {
+    if (params.get('from') !== 'chat') {
+      setAdded(account)
+      return
+    }
+    const conversation = params.get('c')
+    if (conversation) {
+      try {
+        await updateConversation(conversation, { account_id: account.id })
+        await queryClient.invalidateQueries({ queryKey: conversationsKey })
+        navigate(`/chat?c=${encodeURIComponent(conversation)}`, { replace: true })
+        return
+      } catch (err) {
+        toast.error(`The conversation stays on its account: ${(err as Error).message}`)
+      }
+    }
+    navigate(`/chat?account=${encodeURIComponent(account.id)}`, { replace: true })
+  }
+
   return (
     <div className="space-y-4 md:space-y-6">
       <Card>
@@ -161,19 +262,18 @@ export default function ClaudeAccountsTab() {
         <CardContent className="space-y-3">
           {error && <p className="text-sm text-destructive">Failed to load accounts: {(error as Error).message}</p>}
           <ul className="space-y-2">
-            <li className="flex items-center gap-2 rounded-md border border-dashed border-border p-3">
-              <Server className="size-4 text-muted-foreground" />
-              <span className="text-sm font-medium">Host login</span>
-              <span className="font-mono text-xs text-muted-foreground">host</span>
-              <Badge variant="secondary">Built-in</Badge>
-              <span className="text-xs text-muted-foreground">The login and environment the server runs with.</span>
-            </li>
+            <HostRow isDefault={defaultAccount === HOST_ACCOUNT} />
             {isLoading ? (
               <Skeleton className="h-16 rounded-md" />
             ) : (
-              data?.accounts.map(a => <AccountRow key={a.id} account={a} onRemove={() => setPendingRemove(a)} />)
+              data?.accounts.map(a => (
+                <AccountRow key={a.id} account={a} isDefault={defaultAccount === a.id} onRemove={() => setPendingRemove(a)} />
+              ))
             )}
           </ul>
+          <p className="text-xs text-muted-foreground">
+            The status shows the login or key claude has stored. It does not test it with Anthropic.
+          </p>
           <p className="text-xs text-muted-foreground">
             Wrap-up still follows usage across the whole engagement, whichever account a conversation uses. Without
             the executor privilege drop (serve as root on Linux), chat agents' commands can read every account's
@@ -182,7 +282,21 @@ export default function ClaudeAccountsTab() {
         </CardContent>
       </Card>
 
-      <ClaudeLoginCard />
+      {added && (
+        <div role="status" className="flex animate-in flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 text-sm duration-200 fade-in">
+          <p className="min-w-0 flex-1">{added.label} is ready to use.</p>
+          {defaultAccount !== added.id && <UseForNewButton id={added.id} label={added.label} />}
+          <Button size="sm" asChild>
+            <Link to={`/chat?account=${encodeURIComponent(added.id)}`}>Start a conversation</Link>
+          </Button>
+        </div>
+      )}
+
+      <ClaudeLoginCard
+        prompt={params.has('signin') ? location.key : undefined}
+        defaultLabel={isLoading ? undefined : newAccountLabel(data?.accounts ?? [])}
+        onSignedIn={accountAdded}
+      />
 
       <Card>
         <CardHeader>
@@ -222,7 +336,7 @@ export default function ClaudeAccountsTab() {
           <CardDescription>A Console API key, billed to its Console organization.</CardDescription>
         </CardHeader>
         <CardContent>
-          <AddAPIKeyForm encrypted={data?.encrypted ?? false} />
+          <AddAPIKeyForm encrypted={data?.encrypted ?? false} onAdded={accountAdded} />
         </CardContent>
       </Card>
 
