@@ -163,7 +163,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_AUDIT_RETENTION_TARGET`, `ARTEX_AUDIT_RETENTION_AGENT`, `ARTEX_AUDIT_RETENTION_ANTHROPIC` | | Retention for one stream, overriding `ARTEX_AUDIT_RETENTION` | `ARTEX_AUDIT_RETENTION` |
 | `ARTEX_AUDIT_RETENTION_BYTES` | | Size cap per stream, in bytes or with a `KiB`, `MiB` or `GiB` suffix: the oldest rotated files are deleted while a stream's files, the active one included, exceed it. `0` sets no cap | `0` |
 | `ARTEX_AUDIT_RETENTION_BYTES_TARGET`, `ARTEX_AUDIT_RETENTION_BYTES_AGENT`, `ARTEX_AUDIT_RETENTION_BYTES_ANTHROPIC` | | Size cap for one stream, overriding `ARTEX_AUDIT_RETENTION_BYTES` | `ARTEX_AUDIT_RETENTION_BYTES` |
-| `ARTEX_TRAFFIC_RETENTION` | | How long recorded traffic is kept before `serve --proxy` deletes it: exchanges not cited as evidence, raw TCP streams and the Anthropic store. The same durations as `ARTEX_AUDIT_RETENTION`, such as `30d`; `0` keeps it forever. An invalid value stops `serve`. See [Traffic retention](#traffic-retention) | `0` |
+| `ARTEX_TRAFFIC_RETENTION` | | How long recorded traffic is kept before `serve --proxy` deletes it: exchanges and raw TCP streams not cited as evidence, and the Anthropic store. The same durations as `ARTEX_AUDIT_RETENTION`, such as `30d`; `0` keeps it forever. An invalid value stops `serve`. See [Traffic retention](#traffic-retention) | `0` |
 | `ARTEX_TRAFFIC_RETENTION_ANTHROPIC` | | Retention for the Anthropic store, overriding `ARTEX_TRAFFIC_RETENTION` | `ARTEX_TRAFFIC_RETENTION` |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |
@@ -236,7 +236,7 @@ artex-cc traffic purge --data ./pentest --before 2026-01-31 --dry-run
 ```text
 Traffic recorded before 2026-01-31T00:00:00Z
 Exchanges:         would delete 5120, kept 9
-TCP streams:       would delete 14
+TCP streams:       would delete 14, kept 2
 Anthropic records: would delete 2210, in 12 daily files
 ```
 
@@ -473,19 +473,19 @@ Recorded traffic is kept forever unless `ARTEX_TRAFFIC_RETENTION` is set. With i
 **What is deleted.**
 
 - Exchanges older than the limit, with their bodies. A WebSocket or SSE exchange is as old as its last message.
-- Raw TCP streams that closed before the limit. Findings cannot cite a stream yet, so none is kept.
+- Raw TCP streams that closed before the limit.
 - Files of the Anthropic store, one per UTC day, once the whole day is older than the limit. A record can therefore outlive the limit by up to a day. `ARTEX_TRAFFIC_RETENTION_ANTHROPIC` sets a limit of its own, and `0` there keeps them.
 
 **What is kept,** whatever its age, in every engagement of the database:
 
-- Exchanges bound to a finding in any role, dismissed and merged findings included.
+- Exchanges and raw TCP streams bound to a finding in any role, dismissed and merged findings included.
 - Exchanges a fact was verified against with `bind_fact_traffic`, which covers the goals those facts prove.
-- Exchanges whose id appears in a coverage entry or its history, in a finding's text or the note of its binding, in a graph node (facts, intents, hints and goals), in a target change's note or backup, in a credential's note, in the reason of a scope entry, or in an engagement constraint.
+- Exchanges and raw TCP streams whose id appears in a coverage entry or its history, in a finding's text or the note of its binding, in a graph node (facts, intents, hints and goals), in a target change's note or backup, in a credential's note, in the reason of a scope entry, or in an engagement constraint.
 - WebSocket and SSE exchanges still open in this `serve`.
 
-An id that appears only in the activity log, the audit log, an asset's extra fields or a saved evidence file does not count: bind the exchange to a finding or a fact to keep it.
+An id that appears only in the activity log, the audit log, an asset's extra fields or a saved evidence file does not count: bind the exchange to a finding or a fact, or the stream to a finding, to keep it.
 
-`traffic_clear` keeps the same exchanges, open streams excepted. An exchange bound while a prune runs is kept. If the bind comes too late it fails and says that the exchange was not found, and if another process holds the store for more than five seconds it fails and says to try again; a bind that succeeds never names a deleted exchange.
+`traffic_clear` keeps the same exchanges and raw TCP streams, open WebSocket and SSE exchanges excepted. An exchange or raw TCP stream bound while a prune runs is kept. If the bind comes too late it fails and says that the id was not found, and if another process holds the store for more than five seconds it fails and says to try again; a bind that succeeds never names something deleted.
 
 Nothing is deleted when the database cannot be read or is not the one this traffic belongs to, since what is cited is then unknown: `serve` logs `traffic retention deleted nothing` and tries again an hour later, and `traffic purge` exits 1.
 
@@ -499,7 +499,11 @@ A pass that deletes anything writes an `artex.audit_pruned` record with the coun
 
 ### SOCKS5 listener
 
-`--socks5 ADDR` (or `ARTEX_SOCKS5`) starts a SOCKS5 listener beside the recording proxy for TCP that is not HTTP: `ssh`, database clients, `nc`, or anything `proxychains` wraps. It relays CONNECT only; UDP ASSOCIATE and BIND are answered with "command not supported". Each stream is recorded in the traffic index with its host, port, timing, byte counts and attribution, and up to 4 MiB of each direction, past which the bytes are still relayed and counted but not kept and the stream is marked truncated. The first 8 KiB of each direction stay in the index and the rest goes to the blob store. A stream is recorded, with its [`artex.tcp`](#audit-log) record, when it closes; one with no bytes moving either way for 10 minutes is closed, as is one where nothing has moved for 30 seconds after either side closed. While bytes move, a stream renews its host's intent claims at most once a minute, as proxied requests do (see [attribution tags](#attribution-tags)). Streams to an Anthropic host are relayed but not recorded. `traffic_clear` deletes a host's streams with its exchanges and reports them in `deleted_tcp_streams`. The `traffic_*` tools and the web UI do not show raw TCP streams yet.
+`--socks5 ADDR` (or `ARTEX_SOCKS5`) starts a SOCKS5 listener beside the recording proxy for TCP that is not HTTP: `ssh`, database clients, `nc`, or anything `proxychains` wraps. It relays CONNECT only; UDP ASSOCIATE and BIND are answered with "command not supported". Each stream is recorded in the traffic index with its host, port, timing, byte counts and attribution, and up to 4 MiB of each direction, past which the bytes are still relayed and counted but not kept and the stream is marked truncated. The first 8 KiB of each direction stay in the index and the rest goes to the blob store. A stream is recorded, with its [`artex.tcp`](#audit-log) record, when it closes; one with no bytes moving either way for 10 minutes is closed, as is one where nothing has moved for 30 seconds after either side closed. While bytes move, a stream renews its host's intent claims at most once a minute, as proxied requests do (see [attribution tags](#attribution-tags)). Streams to an Anthropic host are relayed but not recorded. `traffic_clear` deletes a host's streams with its exchanges, except the ones [cited as evidence](#traffic-retention), and reports them in `deleted_tcp_streams` and `kept_tcp_streams`.
+
+**Reading streams.** `traffic_search` with `kind: "tcp"` lists the streams of a host (or `host:port`), newest first, optionally by tag label and by start time with `since` and `until`; without it, a `tcp_streams` count in the result says there are some. `traffic_get` with a stream's `tcp-` id returns what the client sent and what the server sent, up to 8 KiB of each; page a longer stream with `direction` and `offset`. Each direction is in order, but how the two interleaved is not recorded. The content is framed as target data, and bytes that are not readable text appear in hex as `\x{00 1F}`. So do characters that are invisible or change the direction of the text, such as U+202E and zero-width spaces, which could hide or disguise it. The zero-width joiner and non-joiner stay as they are only one at a time between two characters from U+0600 up, where Persian, Hindi and emoji need them. It is not searchable. The web UI's [Traffic page](/docs/web-ui/#tcp-streams) shows streams as text and hex.
+
+**Streams as evidence.** `bind_finding_traffic` takes a stream's id like an exchange's, in any role, and a stream bound as `proof` or `verification` backs a scanner lead. Like an exchange, it shows that bytes were exchanged, not that they show the issue. A stream the target sent nothing in, such as one a port scan through `proxychains` leaves, is refused as `proof` or `verification`. A truncated stream can be bound, with a reminder to check that the recorded part shows the issue. A stream cannot verify a fact: `bind_fact_traffic` refuses it, since a service such as a shell sends back what the client typed. Run the session with `capture_command_output` and use `bind_fact_evidence` instead.
 
 The listener admits clients the way the proxy does. A bare `:1080` binds loopback only; beyond loopback `ARTEX_PROXY_AUTH` is required, and clients other than loopback must send its user and password as the SOCKS5 username and password. The SOCKS5 username and password are also read as an [attribution tag](#attribution-tags), in the same form: the label as the username, the MAC as the password, and the `ARTEX_PROXY_AUTH` password after a dot beyond loopback. `identity proxy-tag --socks5` prints the URL:
 

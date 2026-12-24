@@ -121,7 +121,13 @@ The conversation nests a subagent's steps, its text, thinking, tool calls and re
 
 The Traffic page shows each exchange's [attribution tag](/docs/configuration/#attribution-tags) label, or `invalid` when its MAC did not verify. Filter by a label substring, such as `chat/`, or by tag state (**Valid**, **Invalid**, **Untagged**); the UI calls `GET /api/traffic` with `identity` and `tag` (`valid`, `invalid` or `untagged`). Exchanges there carry `identity`, `tag_valid` and `client_addr` when recorded. Labels are claimed by the client, not verified.
 
-A finding's detail panel also lists the command output bound to it with `bind_finding_evidence`, under **Captured evidence**: the evidence id, its role, the command and its exit code. `GET /api/findings/{id}` returns these as `evidence_bindings`.
+A finding's detail panel also lists the command output bound to it with `bind_finding_evidence`, under **Captured evidence**: the evidence id, its role, the command and its exit code. `GET /api/findings/{id}` returns these as `evidence_bindings`. Bound traffic is listed under **Traffic evidence**, in `traffic_bindings`; a raw TCP stream shows its host, port, bytes each way and whether it was truncated (`tcp_stream`), and traffic that is not in this server's store is marked (`missing`): it was deleted, or recorded in another data directory that uses the same database.
+
+### TCP streams
+
+**TCP streams** at the top of the Traffic page switches from HTTP exchanges to the raw TCP streams the [SOCKS5 listener](/docs/configuration/#socks5-listener) recorded, with the start time, host, port, tag label, bytes sent and received, and a **truncated** mark when not every byte was kept. Filter by host, port and tag. Select a stream to see what the client and the server sent, side by side, as text, with the same escapes [`traffic_get`](/docs/configuration/#socks5-listener) gives agents, or as hex. A long direction is loaded 32 KiB at a time, with buttons for the first, previous, next and last part. A stream appears once its connection has closed.
+
+The page calls `GET /api/traffic/streams` (`host`, `port`, `identity`, `tag`, `page`, `size`), `GET /api/traffic/streams/{id}`, and `GET /api/traffic/streams/{id}/data` (`direction` `c2s` or `s2c`, `offset`, `limit`) for the bytes as recorded, at most 256 KiB per request.
 
 ## Claim and change alerts
 

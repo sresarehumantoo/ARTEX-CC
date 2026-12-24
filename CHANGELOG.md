@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Agents and operators can see the raw TCP streams the SOCKS5 listener records, and findings can cite them (#668). `traffic_search` with `kind: "tcp"` lists a host's streams by port, tag label and start time, `traffic_get` reads one by byte range, and `traffic_hosts` and `traffic_search` count them in `tcp_streams`. Bytes that are not readable text, and characters that are invisible or change the text direction, come back in hex as `\x{00 1F}`. `bind_finding_traffic` takes a stream's id, and a stream bound as `proof` or `verification` backs a scanner lead; one the target sent nothing in is refused in those roles. `bind_fact_traffic` does not take streams. The web UI's Traffic page has a **TCP streams** view with text and hex, and a finding's detail describes the streams bound to it. See [SOCKS5 listener](https://artex-cc.com/docs/configuration/#socks5-listener).
+
+### Changed
+- `traffic_clear`, `ARTEX_TRAFFIC_RETENTION` and `artex-cc traffic purge` keep raw TCP streams that a finding or other engagement text cites, as they keep exchanges, and a bind that lands meanwhile either keeps its stream or fails (#668). Streams nothing cites are deleted as before. The kept ones are counted in `kept_tcp_streams` in the `traffic_clear` result, on the `TCP streams` line of `traffic purge`, and in the new `artex.traffic.kept_tcp_streams` audit field; the audit schema is now `1.2`.
+- The first start on an existing data directory replaces one index of the raw TCP streams before `serve` answers anything. That takes a few seconds with 200,000 streams.
+
 ### Fixed
 - Dismissing a finding that alone proved a goal now also sets an engagement marked `achieved` back to `open` (#796). The goal reopened, but `engagement_status`, `graph_overview`, `list_engagements` and the web UI task badge kept showing the engagement as achieved. The same applies when merging a finding leaves a goal without proof. An engagement already in this state is not changed by the upgrade. Dismissing or merging findings and reopening nodes also no longer fail with a deadlock error when the engagement is updated, completed or deleted at the same moment.
 
