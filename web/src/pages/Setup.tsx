@@ -1,10 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AuthShell } from '../components/AuthShell'
+import { Check } from 'lucide-react'
+import { AuthChecking, AuthError, AuthShell } from '../components/AuthShell'
+import { PasswordInput } from '../components/PasswordInput'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
 import { Label } from '../components/ui/label'
+import { Spinner } from '../components/ui/spinner'
 import { checkAuthStatus, initAuth } from '../lib/auth'
+import { authErrorText, SERVER_UNREACHABLE } from '../lib/authError'
+import { cn } from '../lib/utils'
 
 const MIN_LENGTH = 8
 
@@ -15,12 +20,16 @@ function tokenFromHash(): string {
 
 export default function Setup() {
   const navigate = useNavigate()
-  const [setupToken, setSetupToken] = useState(tokenFromHash)
+  const [linkToken] = useState(tokenFromHash)
+  const [setupToken, setSetupToken] = useState(linkToken)
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [checking, setChecking] = useState(true)
+  const [confirmLeft, setConfirmLeft] = useState(false)
+  const longEnough = password.length >= MIN_LENGTH
+  const mismatch = confirmLeft && confirm !== '' && confirm !== password
 
   useEffect(() => {
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search)
@@ -31,18 +40,14 @@ export default function Setup() {
       .then(({ initialized }) => {
         if (initialized) navigate('/login', { replace: true })
       })
-      .catch(() => setError('Unable to reach the server'))
+      .catch(() => setError(SERVER_UNREACHABLE))
       .finally(() => setChecking(false))
   }, [navigate])
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (password.length < MIN_LENGTH) {
-      setError(`Password must be at least ${MIN_LENGTH} characters`)
-      return
-    }
     if (password !== confirm) {
-      setError('Passwords do not match')
+      setConfirmLeft(true)
       return
     }
     setLoading(true)
@@ -51,19 +56,12 @@ export default function Setup() {
       await initAuth(password, setupToken.trim())
       navigate('/', { replace: true })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Setup failed')
-    } finally {
+      setError(authErrorText(err))
       setLoading(false)
     }
   }
 
-  if (checking) {
-    return (
-      <div role="status" className="flex min-h-dvh items-center justify-center text-muted-foreground">
-        Checking setup status...
-      </div>
-    )
-  }
+  if (checking) return <AuthChecking label="Checking setup status" />
 
   return (
     <AuthShell title="Set a password" description="Choose a password to protect this ARTEX-CC instance.">
@@ -75,40 +73,52 @@ export default function Setup() {
             value={setupToken}
             onChange={e => setSetupToken(e.target.value)}
             aria-describedby="setup-token-hint"
-            autoFocus
+            className="h-10 font-mono"
+            autoFocus={!linkToken}
             autoComplete="off"
             spellCheck={false}
           />
           <p id="setup-token-hint" className="text-xs text-muted-foreground">
-            Printed in the server logs at startup. For Docker, run <code>docker compose exec artex artex-cc web-info --data /app/data</code>.
+            Printed in the server logs at startup. For Docker, run <code className="break-words text-foreground">docker compose exec artex artex-cc web-info --data /app/data</code>.
           </p>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="password">Set password</Label>
-          <Input
+          <Label htmlFor="password">Password</Label>
+          <PasswordInput
             id="password"
-            type="password"
             value={password}
             onChange={e => setPassword(e.target.value)}
-            placeholder={`At least ${MIN_LENGTH} characters`}
-            minLength={MIN_LENGTH}
+            className="h-10"
+            autoFocus={!!linkToken}
             autoComplete="new-password"
+            aria-describedby="password-hint"
           />
+          <p
+            id="password-hint"
+            className={cn('flex items-center gap-1 text-xs text-muted-foreground', longEnough && 'text-emerald-700 dark:text-emerald-400')}
+          >
+            {longEnough && <Check className="size-3" />}
+            At least {MIN_LENGTH} characters
+          </p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="confirm">Confirm password</Label>
-          <Input
+          <PasswordInput
             id="confirm"
-            type="password"
             value={confirm}
             onChange={e => setConfirm(e.target.value)}
-            placeholder="Repeat password"
+            onBlur={() => setConfirmLeft(true)}
+            className="h-10"
             autoComplete="new-password"
+            aria-invalid={mismatch || undefined}
+            aria-describedby={mismatch ? 'confirm-error' : undefined}
           />
+          {mismatch && <p id="confirm-error" className="text-xs text-red-700 dark:text-red-300">The passwords do not match.</p>}
         </div>
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="submit" className="w-full" disabled={loading || !setupToken.trim() || !password || !confirm}>
-          {loading ? 'Saving...' : 'Set password'}
+        {error && <AuthError id="setup-error">{error}</AuthError>}
+        <Button type="submit" className="h-10 w-full" disabled={loading || !setupToken.trim() || !longEnough || !confirm || mismatch}>
+          {loading && <Spinner aria-hidden="true" />}
+          {loading ? 'Saving' : 'Set password'}
         </Button>
       </form>
     </AuthShell>
