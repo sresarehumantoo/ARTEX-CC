@@ -36,7 +36,10 @@ interface MentionPopoverProps {
 
 export function MentionPopover({ results, active, onSelect, onHover }: MentionPopoverProps) {
   const activeRef = useRef<HTMLButtonElement>(null)
-  useEffect(() => activeRef.current?.scrollIntoView({ block: 'nearest' }), [active])
+  // Braces matter: Chrome returns a promise here, which React would call as a cleanup.
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [active])
   if (results.length === 0) return null
 
   return (
