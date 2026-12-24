@@ -64,7 +64,14 @@ function getSnapshot() {
 
 export function applyTheme(mode: ThemeMode) {
   const dark = mode === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : mode === 'dark'
-  document.documentElement.classList.toggle('dark', dark)
+  const root = document.documentElement
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0a0a0a' : '#ffffff')
+  if (root.classList.contains('dark') === dark) return
+  // Without this, everything with a color transition fades at its own pace while the rest snaps.
+  root.classList.add('theme-switching')
+  root.classList.toggle('dark', dark)
+  void getComputedStyle(root).color
+  requestAnimationFrame(() => root.classList.remove('theme-switching'))
 }
 
 export function applyTypography(font: UIFont, size: TextSize) {
@@ -74,21 +81,25 @@ export function applyTypography(font: UIFont, size: TextSize) {
   root.style.fontSize = size === '100' ? '' : `${size}%`
 }
 
-export function usePreferences() {
-  const prefs = useSyncExternalStore(subscribe, getSnapshot)
+export function useApplyPreferences() {
+  const { theme_mode, ui_font, text_size } = useSyncExternalStore(subscribe, getSnapshot)
 
   useEffect(() => {
-    applyTheme(prefs.theme_mode)
-    if (prefs.theme_mode !== 'system') return
+    applyTheme(theme_mode)
+    if (theme_mode !== 'system') return
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     const onChange = () => applyTheme('system')
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
-  }, [prefs.theme_mode])
+  }, [theme_mode])
 
   useEffect(() => {
-    applyTypography(prefs.ui_font, prefs.text_size)
-  }, [prefs.ui_font, prefs.text_size])
+    applyTypography(ui_font, text_size)
+  }, [ui_font, text_size])
+}
+
+export function usePreferences() {
+  const prefs = useSyncExternalStore(subscribe, getSnapshot)
 
   const setThemeMode = useCallback((v: ThemeMode) => set('theme_mode', v), [])
   const setSidebarCollapsed = useCallback((v: boolean) => set('sidebar_collapsed', v), [])

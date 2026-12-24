@@ -59,4 +59,13 @@ describe('ErrorBoundary', () => {
     expect(await screen.findByText('dashboard exploded')).toBeInTheDocument()
     expect(consoleError.mock.calls.filter(([msg]) => msg === 'ErrorBoundary caught:')).toHaveLength(1)
   })
+
+  it('offers a reload when a page chunk is gone, since retrying cannot bring it back', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const Gone = () => { throw new TypeError('Failed to fetch dynamically imported module: /assets/Usage-abc.js') }
+    render(<ErrorBoundary><Gone /></ErrorBoundary>)
+    expect(screen.getByText('This page could not be loaded')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
 })
