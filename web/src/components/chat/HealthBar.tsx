@@ -1,7 +1,16 @@
+import { Info } from 'lucide-react'
 import type { ChatHealth, ChatModelFallback, ChatRateLimit, ConversationStatus } from '../../lib/chat-types'
 import { cn } from '../../lib/utils'
 import { Badge, type BadgeVariant } from '../ui/badge'
+import { Button } from '../ui/button'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/popover'
 import { Progress } from '../ui/progress'
+
+const WINDOW_NAMES: Record<string, string> = {
+  five_hour: '5-hour limit',
+  seven_day: '7-day limit',
+  seven_day_overage_included: '7-day limit with overage',
+}
 
 const WINDOW_LABELS: Record<string, string> = {
   five_hour: '5h',
@@ -26,8 +35,18 @@ function pct(u: number) {
   return `${Math.round(u * 100)}%`
 }
 
+function knownWindows(rateLimit?: ChatRateLimit) {
+  return Object.entries(rateLimit?.windows ?? {}).filter(([name]) => WINDOW_LABELS[name])
+}
+
+function meterTone(utilization: number) {
+  if (utilization >= 0.9) return '[&>[data-slot=progress-indicator]]:bg-rose-500'
+  if (utilization >= 0.75) return '[&>[data-slot=progress-indicator]]:bg-amber-500'
+  return ''
+}
+
 function UsageMeter({ rateLimit, now }: { rateLimit: ChatRateLimit; now: Date }) {
-  const windows = Object.entries(rateLimit.windows ?? {}).filter(([name]) => WINDOW_LABELS[name])
+  const windows = knownWindows(rateLimit)
   if (windows.length === 0) return null
   return (
     <div role="group" aria-label="Usage limits" className="hidden items-center gap-2 sm:flex">
@@ -41,9 +60,9 @@ function UsageMeter({ rateLimit, now }: { rateLimit: ChatRateLimit; now: Date })
           <Progress
             value={Math.min(w.utilization, 1) * 100}
             aria-label={`${WINDOW_LABELS[name]} usage`}
-            className="w-10"
+            className={cn('w-10', meterTone(w.utilization))}
           />
-          <span>{pct(w.utilization)}</span>
+          <span className="tabular-nums">{pct(w.utilization)}</span>
         </span>
       ))}
     </div>
@@ -111,7 +130,8 @@ export function HealthBar({
 }) {
   const signals = healthSignals(status, health, now)
   const rl = liveRateLimit(health?.rate_limit, now)
-  if (signals.length === 0 && !rl) return null
+  const windows = knownWindows(rl)
+  if (signals.length === 0 && windows.length === 0) return null
   return (
     <div role="group" aria-label="Conversation health" className="flex min-w-0 flex-wrap items-center justify-end gap-1">
       {rl && <UsageMeter rateLimit={rl} now={now} />}
@@ -125,6 +145,36 @@ export function HealthBar({
           {s.label}
         </Badge>
       ))}
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button size="icon-xs" variant="ghost" className="text-muted-foreground pointer-coarse:size-9" aria-label="Health details">
+            <Info />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="max-h-(--radix-popover-content-available-height) overflow-y-auto text-xs">
+          {windows.length > 0 && (
+            <div className="space-y-2">
+              <PopoverTitle>Usage limits</PopoverTitle>
+              {windows.map(([name, w]) => (
+                <div key={name} className="space-y-1">
+                  <div className="flex justify-between gap-2">
+                    <span>{WINDOW_NAMES[name]}</span>
+                    <span className="tabular-nums">{pct(w.utilization)} used</span>
+                  </div>
+                  <Progress value={Math.min(w.utilization, 1) * 100} aria-label={WINDOW_NAMES[name]} className={meterTone(w.utilization)} />
+                  {w.resets_at && <p className="text-muted-foreground">Resets {resetTime(w.resets_at, now)}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+          {signals.map(s => (
+            <div key={s.label}>
+              <p className="font-medium">{s.label}</p>
+              {s.title && <p className="break-words whitespace-pre-wrap text-muted-foreground">{WINDOW_NAMES[s.title] ?? s.title}</p>}
+            </div>
+          ))}
+        </PopoverContent>
+      </Popover>
     </div>
   )
 }

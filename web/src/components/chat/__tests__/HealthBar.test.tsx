@@ -1,8 +1,24 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { HealthBar, healthSignals, resetTime } from '../HealthBar'
 import { Transcript } from '../Transcript'
 import type { ChatEvent, ChatHealth } from '../../../lib/chat-types'
+
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+)
+
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+)
 
 const FIVE_HOUR_RESET = 4102462800
 const SEVEN_DAY_RESET = 4102833600
@@ -45,6 +61,14 @@ describe('HealthBar', () => {
     expect(screen.getByRole('progressbar', { name: '7d usage' })).toHaveAttribute('aria-valuenow', '30')
     expect(screen.getByText('Model: claude-opus-5-5')).toHaveAttribute('title', 'Requested sonnet')
     expect(screen.queryByText(/^Stopped:/)).not.toBeInTheDocument()
+  })
+
+  it('opens the details that tooltips cannot show on touch', async () => {
+    render(<HealthBar status="limited" health={limited} now={longBefore} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Health details' }))
+    expect(screen.getByRole('progressbar', { name: '5-hour limit' })).toBeInTheDocument()
+    expect(screen.getByText(`Resets ${resetTime(SEVEN_DAY_RESET, longBefore)}`)).toBeInTheDocument()
+    expect(screen.getByText('Requested sonnet')).toBeInTheDocument()
   })
 
   it('ignores a rate limit whose reset time has passed', () => {
@@ -140,6 +164,7 @@ describe('Transcript notices', () => {
           },
         ]}
       />,
+      { wrapper },
     )
     expect(screen.getByText(/safeguards stopped the response above/)).toBeInTheDocument()
     expect(
@@ -159,6 +184,7 @@ describe('Transcript notices', () => {
           retry(5, 1),
         ]}
       />,
+      { wrapper },
     )
     expect(screen.queryByText(/API retry 1\/10/, { selector: 'div' })).toBeInTheDocument()
     expect(screen.getByText(/API retry 2\/10/)).toBeInTheDocument()
