@@ -13,6 +13,11 @@ import {
   writeWorkspaceFile,
   type WorkspaceEntry,
 } from '../lib/api/workspace'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { TimeAgo } from '../components/TimeAgo'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -53,7 +58,7 @@ function formatSize(bytes: number) {
 
 function FileSheet({ path, size, onClose, onChanged }: { path: string; size: number; onClose: () => void; onChanged: () => void }) {
   const tooLarge = size > MAX_PREVIEW_BYTES
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['workspace-file', path],
     queryFn: () => readWorkspaceFile(path),
     enabled: !tooLarge,
@@ -128,9 +133,9 @@ function FileSheet({ path, size, onClose, onChanged }: { path: string; size: num
           </div>
           <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
             {tooLarge ? (
-              <p className="text-sm text-muted-foreground italic">File is too large to preview. Use Download.</p>
+              <p className="text-sm text-muted-foreground">This file is too large to preview. Download it instead.</p>
             ) : error ? (
-              <p className="text-sm text-destructive">Failed to load file: {error.message}</p>
+              <ErrorNotice what="this file" error={error} onRetry={() => refetch()} />
             ) : isLoading ? (
               <Skeleton className="h-48 rounded-xl" />
             ) : editing ? (
@@ -141,7 +146,7 @@ function FileSheet({ path, size, onClose, onChanged }: { path: string; size: num
                 className="h-full min-h-96 font-mono text-xs"
               />
             ) : (
-              <pre className="whitespace-pre-wrap break-all rounded-xl bg-muted/40 p-3 font-mono text-xs">{data}</pre>
+              <pre className="whitespace-pre-wrap break-all rounded-lg bg-muted p-3 font-mono text-xs">{data}</pre>
             )}
           </div>
         </SheetContent>
@@ -238,41 +243,41 @@ export default function Workspace() {
   )
 
   return (
-    <div className="p-4 md:p-6 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-foreground">Workspace</h1>
-          <p className="text-sm text-muted-foreground">Browse and edit files in the <span className="font-mono">workspace</span> folder of the data directory.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setCreating('file')}>
-            <FilePlus /> New File
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => setCreating('folder')}>
-            <FolderPlus /> New Folder
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => uploadRef.current?.click()} disabled={upload.isPending}>
-            <Upload /> Upload
-          </Button>
-          <input
-            ref={uploadRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={e => {
-              const files = Array.from(e.target.files ?? [])
-              e.target.value = ''
-              if (files.length) upload.mutate(files)
-            }}
-          />
-          <Button size="icon-sm" variant="outline" aria-label="Refresh" onClick={() => refetch()}>
-            <RefreshCw className={isFetching ? 'animate-spin' : ''} />
-          </Button>
-        </div>
-      </div>
+    <Page>
+      <PageHeader
+        title="Workspace"
+        description={<>Browse and edit files in the <span className="font-mono">workspace</span> folder of the data directory.</>}
+        actions={
+          <>
+            <Button size="sm" onClick={() => setCreating('file')}>
+              <FilePlus /> New file
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setCreating('folder')}>
+              <FolderPlus /> New folder
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => uploadRef.current?.click()} disabled={upload.isPending}>
+              <Upload /> {upload.isPending ? 'Uploading...' : 'Upload'}
+            </Button>
+            <input
+              ref={uploadRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={e => {
+                const files = Array.from(e.target.files ?? [])
+                e.target.value = ''
+                if (files.length) upload.mutate(files)
+              }}
+            />
+            <Button size="icon-sm" variant="outline" aria-label="Refresh" onClick={() => refetch()}>
+              <RefreshCw className={isFetching ? 'animate-spin' : ''} />
+            </Button>
+          </>
+        }
+      />
 
-      <nav className="flex flex-wrap items-center gap-1 font-mono text-xs" aria-label="Path">
-        <button type="button" className="text-primary hover:underline" onClick={() => navigate('')}>
+      <nav className="flex flex-wrap items-center gap-1 font-mono text-sm" aria-label="Path">
+        <button type="button" className="rounded px-1 text-primary underline-offset-2 hover:underline" aria-label="Workspace root" onClick={() => navigate('')}>
           ~
         </button>
         {segments.map((seg, i) => (
@@ -293,38 +298,40 @@ export default function Workspace() {
         ))}
       </nav>
 
-      {error && <p className="text-sm text-destructive">Failed to load directory: {error.message}</p>}
+      {error && <ErrorNotice what="this folder" error={error} stale={!!data} onRetry={() => refetch()} />}
 
-      {isLoading ? (
-        <Skeleton className="h-48 rounded-xl" />
-      ) : (
-        <div className="rounded-xl bg-card ring-1 ring-foreground/10 overflow-hidden">
+      {isLoading && <TableSkeleton label="Loading folder" columns={3} rows={5} />}
+
+      {data && entries.length === 0 && (
+        <EmptyState
+          icon={FolderIcon}
+          title="This folder is empty"
+          description="Files that agents save show up here. You can also create or upload some."
+          className="border"
+        />
+      )}
+
+      {entries.length > 0 && (
+        <ScrollTable>
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead className="w-28 text-right">Size</TableHead>
-                <TableHead className="w-48">Modified</TableHead>
-                <TableHead className="w-12" />
+                <TableHead className="pl-3">Name</TableHead>
+                <TableHead className="text-right">Size</TableHead>
+                <TableHead className="hidden sm:table-cell">Modified</TableHead>
+                <TableHead><span className="sr-only">Delete</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {entries.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-xs text-muted-foreground italic">
-                    This directory is empty.
-                  </TableCell>
-                </TableRow>
-              )}
               {entries.map(entry => {
                 const path = joinPath(dir, entry.name)
                 const isDir = entry.type === 'dir'
                 return (
                   <TableRow key={entry.name}>
-                    <TableCell className="py-1">
+                    <TableCell className="w-full py-1 pl-3 max-sm:whitespace-normal">
                       <button
                         type="button"
-                        className="flex items-center gap-2 text-left text-xs hover:underline"
+                        className="flex items-center gap-2 rounded py-1 text-left text-sm underline-offset-2 [overflow-wrap:anywhere] hover:underline"
                         onClick={() => (isDir ? navigate(path) : setOpenFile({ path, size: entry.size }))}
                       >
                         {isDir ? (
@@ -335,14 +342,14 @@ export default function Workspace() {
                         <span className="font-mono">{entry.name}</span>
                       </button>
                     </TableCell>
-                    <TableCell className="py-1 text-right tabular-nums text-muted-foreground">
+                    <TableCell className="py-1 text-right text-xs tabular-nums text-muted-foreground">
                       {isDir ? '' : formatSize(entry.size)}
                     </TableCell>
-                    <TableCell className="py-1 tabular-nums text-muted-foreground">
-                      {new Date(entry.modified).toLocaleString()}
+                    <TableCell className="hidden py-1 text-xs text-muted-foreground sm:table-cell">
+                      <TimeAgo ts={entry.modified} />
                     </TableCell>
-                    <TableCell className="py-1 text-right">
-                      <Button size="icon-xs" variant="ghost" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}>
+                    <TableCell className="py-1 pr-2 text-right">
+                      <Button size="icon-sm" variant="ghost" aria-label={`Delete ${entry.name}`} onClick={() => setDeleting(entry)}>
                         <Trash2 />
                       </Button>
                     </TableCell>
@@ -351,7 +358,7 @@ export default function Workspace() {
               })}
             </TableBody>
           </Table>
-        </div>
+        </ScrollTable>
       )}
 
       {openFile && (
@@ -383,13 +390,14 @@ export default function Workspace() {
             }}
           >
             <DialogHeader>
-              <DialogTitle>{creating === 'folder' ? 'New Folder' : 'New File'}</DialogTitle>
+              <DialogTitle>{creating === 'folder' ? 'New folder' : 'New file'}</DialogTitle>
             </DialogHeader>
             <Input
               autoFocus
               value={newName}
               onChange={e => setNewName(e.target.value)}
               placeholder={creating === 'folder' ? 'folder-name' : 'notes.txt'}
+              aria-label="Name"
               className="font-mono"
             />
             <DialogFooter>
@@ -418,6 +426,6 @@ export default function Workspace() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Page>
   )
 }

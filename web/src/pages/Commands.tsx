@@ -1,14 +1,20 @@
 import { Fragment, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { ChevronRight, Search, Terminal, TriangleAlert, X } from 'lucide-react'
+import { ChevronRight, SearchX, Terminal, TriangleAlert, Wrench, X } from 'lucide-react'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { SearchField } from '../components/SearchField'
+import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { StatCard } from '../components/StatCard'
+import { TimeAgo } from '../components/TimeAgo'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
-import { Input } from '../components/ui/input'
 import { Select } from '../components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { ResultBlock, keyArg } from '../components/chat/tools'
+import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { getCommands, getCommandStats, type CommandEntry } from '../lib/api/commands'
 import { getConversations } from '../lib/api/chat'
 import { cn } from '../lib/utils'
@@ -19,45 +25,29 @@ function shortTool(name: string) {
   return name.replace(/^mcp__artex__/, '')
 }
 
-function formatTime(iso: string) {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
+const rowKey = (e: CommandEntry) => `${e.conversation_id}:${e.seq}`
 
-function StatCard({ icon: Icon, title, value, children }: { icon: typeof Terminal; title: string; value: string | number; children?: React.ReactNode }) {
-  return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center gap-2">
-          <Icon className="h-4 w-4 text-muted-foreground" />
-          <CardTitle>{title}</CardTitle>
-        </div>
-      </CardHeader>
-      <CardContent>
-        <div className="text-3xl font-bold tabular-nums text-foreground">{value}</div>
-        {children && <div className="mt-2 text-sm text-muted-foreground">{children}</div>}
-      </CardContent>
-    </Card>
-  )
-}
-
-function CommandRow({ entry }: { entry: CommandEntry }) {
+function CommandRow({ entry, fresh }: { entry: CommandEntry; fresh: boolean }) {
   const [open, setOpen] = useState(false)
   const arg = keyArg(entry.input ?? {})
   return (
     <Fragment>
       <TableRow
         onClick={() => setOpen(v => !v)}
-        className={cn('cursor-pointer', entry.is_error && 'bg-destructive/5 hover:bg-destructive/10')}
+        className={cn('cursor-pointer', entry.is_error && 'bg-destructive/5 hover:bg-destructive/10', fresh && freshRow)}
       >
-        <TableCell className="w-6">
-          <ChevronRight className={cn('size-3 text-muted-foreground transition-transform', open && 'rotate-90')} />
+        <TableCell className="py-1 pl-3">
+          <button type="button" aria-expanded={open} className="flex items-center gap-2 rounded py-1 font-mono text-xs text-sky-700 dark:text-sky-400">
+            <ChevronRight className={cn('size-3.5 text-muted-foreground transition-transform duration-150', open && 'rotate-90')} />
+            {shortTool(entry.tool_name)}
+          </button>
         </TableCell>
-        <TableCell className="font-mono text-sky-600 dark:text-sky-400 whitespace-nowrap">{shortTool(entry.tool_name)}</TableCell>
-        <TableCell className="max-w-0 w-full">
+        <TableCell className="w-full max-w-0 min-w-40 text-xs">
           <div className="truncate font-mono text-muted-foreground" title={arg}>{arg}</div>
         </TableCell>
-        <TableCell className="whitespace-nowrap">
+        <TableCell>{entry.is_error && <Badge variant="critical">error</Badge>}</TableCell>
+        <TableCell className="text-xs text-muted-foreground"><TimeAgo ts={entry.time} /></TableCell>
+        <TableCell className="hidden max-w-48 truncate text-xs md:table-cell">
           <Link
             to={`/chat?c=${encodeURIComponent(entry.conversation_id)}`}
             onClick={e => e.stopPropagation()}
@@ -66,14 +56,17 @@ function CommandRow({ entry }: { entry: CommandEntry }) {
             {entry.conversation_title || entry.conversation_id}
           </Link>
         </TableCell>
-        <TableCell>{entry.is_error && <Badge variant="critical">error</Badge>}</TableCell>
-        <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(entry.time)}</TableCell>
       </TableRow>
       {open && (
         <TableRow className="hover:bg-transparent">
-          <TableCell />
-          <TableCell colSpan={5} className="whitespace-normal">
+          <TableCell colSpan={5} className="pl-9 whitespace-normal">
             <div className="space-y-2 py-1">
+              <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+                <span>{new Date(entry.time).toLocaleString()}</span>
+                <Link to={`/chat?c=${encodeURIComponent(entry.conversation_id)}`} className="underline underline-offset-2 hover:text-foreground md:hidden">
+                  {entry.conversation_title || entry.conversation_id}
+                </Link>
+              </p>
               <pre className="max-h-64 overflow-auto rounded-md border border-border bg-background/60 p-2 font-mono text-xs whitespace-pre-wrap break-all">
                 {JSON.stringify(entry.input, null, 2)}
               </pre>
@@ -101,6 +94,7 @@ export default function Commands() {
     queryKey: ['commands', limit, tool, conv, errorsOnly],
     queryFn: () => getCommands({ limit, tool, conv, error: errorsOnly }),
     refetchInterval: 15_000,
+    placeholderData: keepPreviousData,
   })
 
   const titles = useMemo(() => new Map((conversations.data ?? []).map(c => [c.id, c.title])), [conversations.data])
@@ -124,109 +118,120 @@ export default function Commands() {
   }, [list.data, search])
 
   const hasFilters = tool || conv || errorsOnly || search
+  const clearFilters = () => {
+    setTool('')
+    setConv('')
+    setErrorsOnly(false)
+    setSearch('')
+  }
+  const fresh = useFreshIds(
+    useMemo(() => (list.isPlaceholderData ? undefined : list.data?.map(rowKey)), [list.data, list.isPlaceholderData]),
+    JSON.stringify([limit, tool, conv, errorsOnly]),
+  )
 
   return (
-    <div className="space-y-4 p-3 md:p-6">
-      <h1 className="text-lg md:text-2xl font-semibold text-foreground">Commands</h1>
+    <Page>
+      <PageHeader title="Commands" />
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <StatCard icon={Terminal} title="Total commands" value={stats.data?.total ?? 0} />
-        <StatCard icon={TriangleAlert} title="Errors" value={stats.data?.error_count ?? 0} />
-        <StatCard icon={Terminal} title="Top tools" value={topTools[0] ? topTools[0][1] : 0}>
-          {topTools.length === 0 ? (
-            'No commands yet'
-          ) : (
-            <ul className="space-y-0.5 text-xs">
-              {topTools.map(([name, count]) => (
-                <li key={name} className="flex justify-between gap-2">
-                  <span className="truncate font-mono">{shortTool(name)}</span>
-                  <span className="tabular-nums">{count}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </StatCard>
+      {stats.isError && <ErrorNotice what="command totals" error={stats.error} stale={!!stats.data} onRetry={() => stats.refetch()} />}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <StatCard icon={Terminal} title="Total commands" value={stats.data?.total} />
+        <StatCard icon={TriangleAlert} title="Errors" value={stats.data?.error_count} />
+        <div className="col-span-2 sm:col-span-1">
+          <StatCard icon={Wrench} title="Tools used" value={stats.data && toolNames.length}>
+            {topTools.length > 0 && (
+              <span className="line-clamp-2 text-xs tabular-nums">
+                {topTools.map(([name, count]) => `${shortTool(name)} ${count}`).join(', ')}
+              </span>
+            )}
+          </StatCard>
+        </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
-        <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
-          <Search className="absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search commands, output..."
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="pl-9"
-          />
-        </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchField value={search} onChange={setSearch} placeholder="Search commands, output..." />
         <Select value={tool} onChange={e => setTool(e.target.value)} aria-label="Tool">
           <option value="">All tools</option>
           {toolNames.map(t => (
             <option key={t} value={t}>{shortTool(t)}</option>
           ))}
         </Select>
-        <Select value={conv} onChange={e => setConv(e.target.value)} aria-label="Conversation">
+        <Select value={conv} onChange={e => setConv(e.target.value)} aria-label="Conversation" className="max-w-full sm:max-w-56">
           <option value="">All conversations</option>
           {convIds.map(id => (
             <option key={id} value={id}>{titles.get(id) || id}</option>
           ))}
         </Select>
-        <Button variant={errorsOnly ? 'default' : 'outline'} size="sm" onClick={() => setErrorsOnly(v => !v)}>
+        <Button
+          variant={errorsOnly ? 'secondary' : 'outline'}
+          aria-pressed={errorsOnly}
+          onClick={() => setErrorsOnly(v => !v)}
+          className={cn(errorsOnly && 'ring-1 ring-foreground/40')}
+        >
           Errors only
         </Button>
         {hasFilters && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setTool('')
-              setConv('')
-              setErrorsOnly(false)
-              setSearch('')
-            }}
-          >
-            <X className="h-4 w-4 mr-1" />
-            Clear
+          <Button variant="ghost" size="sm" onClick={clearFilters}>
+            <X /> Clear filters
           </Button>
         )}
       </div>
 
-      {list.isError && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
-          Failed to load commands: {(list.error as Error).message}
-        </div>
-      )}
+      {list.isError && <ErrorNotice what="commands" error={list.error} stale={!!list.data} onRetry={() => list.refetch()} />}
+
+      {list.isLoading && <TableSkeleton label="Loading commands" columns={4} rows={10} />}
 
       {list.data && (
-        <>
-          <div className="text-xs text-muted-foreground tabular-nums">
-            Showing {filtered.length} of {stats.data?.total ?? list.data.length} commands
-          </div>
-          <div className="rounded-lg border border-border bg-background overflow-hidden">
-            {filtered.length === 0 ? (
-              <div className="flex h-48 flex-col items-center justify-center gap-2 text-muted-foreground">
-                <Terminal className="h-10 w-10" />
-                <p className="text-sm">{hasFilters ? 'No commands match your filters' : 'No commands recorded yet'}</p>
-              </div>
+        <div className="space-y-2">
+          <p className="text-xs tabular-nums text-muted-foreground">
+            {filtered.length} of {stats.data?.total ?? list.data.length} commands
+          </p>
+          {filtered.length === 0 ? (
+            hasFilters ? (
+              <EmptyState
+                icon={SearchX}
+                title="No commands match these filters"
+                className="border"
+                action={
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                }
+              />
             ) : (
+              <EmptyState
+                icon={Terminal}
+                title="No commands yet"
+                description="Every tool call made in a chat conversation is listed here."
+                className="border"
+                action={
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to="/chat">Open Chat</Link>
+                  </Button>
+                }
+              />
+            )
+          ) : (
+            <ScrollTable className={cn('transition-opacity duration-150', list.isPlaceholderData && 'opacity-60')}>
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-6" />
-                    <TableHead>Tool</TableHead>
+                    <TableHead className="pl-9">Tool</TableHead>
                     <TableHead>Argument</TableHead>
-                    <TableHead>Conversation</TableHead>
-                    <TableHead />
+                    <TableHead><span className="sr-only">Result</span></TableHead>
                     <TableHead>Time</TableHead>
+                    <TableHead className="hidden md:table-cell">Conversation</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filtered.map(e => (
-                    <CommandRow key={`${e.conversation_id}:${e.seq}`} entry={e} />
+                    <CommandRow key={rowKey(e)} entry={e} fresh={fresh.has(rowKey(e))} />
                   ))}
                 </TableBody>
               </Table>
-            )}
-          </div>
+            </ScrollTable>
+          )}
           {list.data.length >= limit && (
             <div className="text-center">
               <Button variant="outline" size="sm" onClick={() => setLimit(l => l + PAGE_SIZE)}>
@@ -234,8 +239,8 @@ export default function Commands() {
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
-    </div>
+    </Page>
   )
 }

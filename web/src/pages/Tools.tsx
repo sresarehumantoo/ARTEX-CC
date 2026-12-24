@@ -1,16 +1,22 @@
 import { Fragment, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, Search } from 'lucide-react'
+import { ChevronRight, SearchX, Wrench } from 'lucide-react'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { SearchField } from '../components/SearchField'
+import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { Button } from '../components/ui/button'
+import { cn } from '../lib/utils'
 import { getTools } from '../lib/api/tools'
 import { Badge } from '../components/ui/badge'
-import { Input } from '../components/ui/input'
 import { Skeleton } from '../components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '../components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import Skills from './Skills'
 
 function Catalog() {
-  const { data, isLoading, error } = useQuery({ queryKey: ['tools'], queryFn: getTools })
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['tools'], queryFn: getTools })
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('all')
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -31,97 +37,111 @@ function Catalog() {
   }, [data, search, category])
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative w-full max-w-sm">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search tools by name or description"
-            className="pl-8"
-          />
-        </div>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {filtered.length} of {data?.length ?? 0} tools
-        </span>
-      </div>
+    <div className="space-y-3">
+      {error && <ErrorNotice what="tools" error={error} stale={!!data} onRetry={() => refetch()} />}
 
-      <div className="flex flex-wrap gap-1.5">
-        {[['all', data?.length ?? 0] as const, ...categories].map(([c, n]) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => setCategory(c)}
-            className={`rounded-md px-2 py-1 text-xs tabular-nums transition-colors ${
-              category === c
-                ? 'bg-foreground/10 text-foreground'
-                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-            }`}
-          >
-            {c} <span className="opacity-60">{n}</span>
-          </button>
-        ))}
-      </div>
+      {isLoading && (
+        <>
+          <Skeleton className="h-8 w-full sm:max-w-sm" />
+          <Skeleton className="h-7 w-full max-w-3xl" />
+          <TableSkeleton label="Loading tools" columns={4} rows={12} />
+        </>
+      )}
 
-      {error && <p className="text-sm text-destructive">Failed to load tools: {error.message}</p>}
+      {data && data.length === 0 && (
+        <EmptyState icon={Wrench} title="No tools registered" description="The server reported an empty tool catalog. The Logs page may say why." />
+      )}
 
-      {isLoading ? (
-        <Skeleton className="h-64 rounded-xl" />
-      ) : (
-        <div className="rounded-xl bg-card ring-1 ring-foreground/10 overflow-hidden">
-          <Table className="text-xs tabular-nums">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-6" />
-                <TableHead>Name</TableHead>
-                <TableHead>Description</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead className="w-24">Access</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.map(t => {
-                const open = expanded === t.name
-                return (
-                  <Fragment key={t.name}>
-                    <TableRow className="cursor-pointer" onClick={() => setExpanded(open ? null : t.name)}>
-                      <TableCell className="text-muted-foreground">
-                        {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                      </TableCell>
-                      <TableCell className="font-mono whitespace-nowrap">{t.name}</TableCell>
-                      <TableCell className="max-w-xl truncate text-muted-foreground">{t.description}</TableCell>
-                      <TableCell>
-                        <Badge variant="outline">{t.category}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        {t.read_only ? <Badge variant="get">read-only</Badge> : <Badge variant="medium">write</Badge>}
-                      </TableCell>
-                    </TableRow>
-                    {open && (
-                      <TableRow className="hover:bg-transparent">
-                        <TableCell />
-                        <TableCell colSpan={4} className="whitespace-normal">
-                          <p className="mb-2 text-muted-foreground">{t.description}</p>
-                          <pre className="max-h-96 overflow-auto rounded-lg bg-muted/50 p-3 font-mono text-xs leading-relaxed">
-                            {JSON.stringify(t.schema ?? {}, null, 2)}
-                          </pre>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </Fragment>
-                )
-              })}
-              {filtered.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={5} className="py-6 text-center text-muted-foreground italic">
-                    No tools match.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
+      {data && data.length > 0 && (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <SearchField value={search} onChange={setSearch} placeholder="Search tools by name or description" />
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {filtered.length} of {data.length} tools
+            </span>
+          </div>
+          <div role="group" aria-label="Category" className="flex flex-wrap gap-1">
+            {[['all', data.length] as const, ...categories].map(([c, n]) => (
+              <Button
+                key={c}
+                size="sm"
+                variant={category === c ? 'secondary' : 'ghost'}
+                aria-pressed={category === c}
+                onClick={() => setCategory(c)}
+                className={cn('text-xs', category === c ? 'ring-1 ring-foreground/40' : 'text-muted-foreground')}
+              >
+                {c} <span className="tabular-nums text-muted-foreground">{n}</span>
+              </Button>
+            ))}
+          </div>
+
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon={SearchX}
+              title="No tools match these filters"
+              className="border"
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearch('')
+                    setCategory('all')
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            />
+          ) : (
+            <ScrollTable>
+              <Table className="text-xs">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-9">Name</TableHead>
+                    <TableHead className="hidden sm:table-cell">Description</TableHead>
+                    <TableHead className="hidden md:table-cell">Category</TableHead>
+                    <TableHead className="pr-3">Access</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filtered.map(t => {
+                    const open = expanded === t.name
+                    return (
+                      <Fragment key={t.name}>
+                        <TableRow className="cursor-pointer" onClick={() => setExpanded(open ? null : t.name)}>
+                          <TableCell className="py-1 pl-3 max-sm:w-full max-sm:whitespace-normal">
+                            <button type="button" aria-expanded={open} className="flex items-center gap-2 rounded py-1 text-left font-mono [overflow-wrap:anywhere]">
+                              <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform duration-150', open && 'rotate-90')} />
+                              {t.name}
+                            </button>
+                          </TableCell>
+                          <TableCell className="hidden w-full max-w-0 truncate text-muted-foreground sm:table-cell">{t.description}</TableCell>
+                          <TableCell className="hidden md:table-cell">
+                            <Badge variant="outline">{t.category}</Badge>
+                          </TableCell>
+                          <TableCell className="pr-3">
+                            {t.read_only ? <Badge variant="get">read-only</Badge> : <Badge variant="medium">write</Badge>}
+                          </TableCell>
+                        </TableRow>
+                        {open && (
+                          <TableRow className="hover:bg-transparent">
+                            <TableCell colSpan={4} className="max-w-0 px-3 whitespace-normal sm:pl-9">
+                              <p className="mb-2 text-muted-foreground">{t.description}</p>
+                              <pre className="max-h-96 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs leading-relaxed">
+                                {JSON.stringify(t.schema ?? {}, null, 2)}
+                              </pre>
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </Fragment>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </ScrollTable>
+          )}
+        </>
       )}
     </div>
   )
@@ -129,23 +149,20 @@ function Catalog() {
 
 export default function Tools() {
   return (
-    <div className="p-4 md:p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-foreground">Tools</h1>
-        <p className="text-sm text-muted-foreground">MCP tool catalog and skill files.</p>
-      </div>
+    <Page>
+      <PageHeader title="Tools" description="MCP tool catalog and skill files." />
       <Tabs defaultValue="catalog">
         <TabsList>
           <TabsTrigger value="catalog">Catalog</TabsTrigger>
           <TabsTrigger value="skills">Skills</TabsTrigger>
         </TabsList>
-        <TabsContent value="catalog" className="pt-4">
+        <TabsContent value="catalog" className="pt-2">
           <Catalog />
         </TabsContent>
-        <TabsContent value="skills" className="pt-4">
+        <TabsContent value="skills" className="pt-2">
           <Skills />
         </TabsContent>
       </Tabs>
-    </div>
+    </Page>
   )
 }

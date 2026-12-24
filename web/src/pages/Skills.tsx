@@ -3,12 +3,24 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileText, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { deleteSkill, getSkills, saveSkill, type Skill } from '../lib/api/tools'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '../components/ui/alert-dialog'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
 import { Label } from '../components/ui/label'
 import { Skeleton } from '../components/ui/skeleton'
 import { Textarea } from '../components/ui/textarea'
 import { Badge } from '../components/ui/badge'
+import { cn } from '../lib/utils'
 
 interface Draft {
   name: string
@@ -21,8 +33,9 @@ const emptyDraft: Draft = { name: '', description: '', content: '', isNew: true 
 
 export default function Skills() {
   const queryClient = useQueryClient()
-  const { data, isLoading, error } = useQuery({ queryKey: ['skills'], queryFn: getSkills })
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['skills'], queryFn: getSkills })
   const [draft, setDraft] = useState<Draft | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   const select = (s: Skill) =>
     setDraft({ name: s.name, description: s.description, content: s.content, isNew: false })
@@ -45,29 +58,32 @@ export default function Skills() {
       setDraft(null)
     },
     onError: (err: Error) => toast.error(err.message),
+    onSettled: () => setConfirmDelete(false),
   })
 
   return (
     <div className="grid gap-4 md:grid-cols-[16rem_1fr]">
       <div className="space-y-2">
         <Button size="sm" className="w-full" onClick={() => setDraft(emptyDraft)}>
-          <Plus /> New Skill
+          <Plus /> New skill
         </Button>
-        {error && <p className="text-sm text-destructive">Failed to load skills: {error.message}</p>}
+        {error && <ErrorNotice what="skills" error={error} stale={!!data} onRetry={() => refetch()} />}
         {isLoading ? (
-          <Skeleton className="h-24 rounded-xl" />
+          <Skeleton role="status" aria-label="Loading skills" className="h-24 rounded-lg" />
         ) : data && data.length === 0 ? (
-          <p className="text-xs text-muted-foreground italic">No skills yet.</p>
-        ) : (
-          <ul className="rounded-xl bg-card ring-1 ring-foreground/10 overflow-hidden divide-y divide-foreground/10">
-            {data?.map(s => (
+          <p className="text-sm text-muted-foreground">No skills yet.</p>
+        ) : data && (
+          <ul className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
+            {data.map(s => (
               <li key={s.name}>
                 <button
                   type="button"
                   onClick={() => select(s)}
-                  className={`flex w-full items-start gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/50 ${
-                    draft?.name === s.name && !draft.isNew ? 'bg-muted/50' : ''
-                  }`}
+                  aria-current={draft?.name === s.name && !draft.isNew ? 'true' : undefined}
+                  className={cn(
+                    'flex w-full items-start gap-2 px-3 py-2 text-left text-xs transition-colors duration-150 -outline-offset-2 hover:bg-muted/50',
+                    draft?.name === s.name && !draft.isNew && 'bg-muted shadow-[inset_3px_0_0_var(--primary)] hover:bg-muted',
+                  )}
                 >
                   <FileText className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                   <span className="min-w-0">
@@ -83,7 +99,7 @@ export default function Skills() {
 
       {draft ? (
         <form
-          className="space-y-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+          className="min-w-0 space-y-4 rounded-lg border border-border bg-card p-4"
           onSubmit={e => {
             e.preventDefault()
             save.mutate(draft)
@@ -132,9 +148,7 @@ export default function Skills() {
                 type="button"
                 variant="destructive"
                 disabled={remove.isPending}
-                onClick={() => {
-                  if (window.confirm(`Delete skill "${draft.name}"?`)) remove.mutate(draft.name)
-                }}
+                onClick={() => setConfirmDelete(true)}
               >
                 <Trash2 /> Delete
               </Button>
@@ -145,8 +159,28 @@ export default function Skills() {
           </div>
         </form>
       ) : (
-        <p className="text-sm text-muted-foreground italic">Select or create a skill.</p>
+        <EmptyState
+          icon={FileText}
+          title="No skill selected"
+          description="Pick a skill to view or edit it, or create a new one."
+          className="border max-md:hidden"
+        />
       )}
+
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {draft?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>This removes the skill file permanently.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={remove.isPending} onClick={() => draft && remove.mutate(draft.name)}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

@@ -180,7 +180,7 @@ export default function AgentDetail({ open, agent, onOpenChange }: AgentDetailPr
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => remove.mutate()}>
+            <AlertDialogAction variant="destructive" disabled={remove.isPending} onClick={() => remove.mutate()}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
