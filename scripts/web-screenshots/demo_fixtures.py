@@ -341,7 +341,8 @@ def scrub(data):
 def write_approval(rule, approval_id, at):
     approval = {"id": approval_id, "conversation_id": conversation_id("Wrap-up: restore target changes"), "tool_name": "Bash",
                 "tool_input": CLEANUP, "rule_id": rule["id"], "risk": CLEANUP_RISK, "status": "pending",
-                "decided_by": "", "decided_at": "", "created_at": at.isoformat().replace("+00:00", "Z")}
+                "decided_by": "", "decided_at": "", "created_at": at.isoformat().replace("+00:00", "Z"),
+                "expires_at": (at + timedelta(hours=1)).isoformat().replace("+00:00", "Z")}
     subprocess.run(["docker", "exec", "-i", CONTAINER, "sh", "-c", "cat > /app/data/approvals.json"], input=json.dumps([approval]).encode(), check=True)
 
 
