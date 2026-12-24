@@ -98,6 +98,7 @@ const approval: Record<string, StatusMeta> = {
   denied: { label: "Denied", tone: "red" },
   block: { label: "Blocked", tone: "red" },
   expired: { label: "Expired", tone: "neutral" },
+  unknown: { label: "Outcome unknown", tone: "amber" },
 };
 
 const activity: Record<string, StatusMeta> = {

@@ -3,11 +3,13 @@
 package api
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -21,6 +23,51 @@ func execRunner(t *testing.T, dataDir string, base int) *Runner {
 	r.shell = ShellConfig{Enabled: true, Drop: true, UID: base, GID: base + 1000}
 	r.shellExe = "/app/artex-cc"
 	return r
+}
+
+func TestHookTokenIsTheServersAlone(t *testing.T) {
+	r := NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+	dir := filepath.Join(r.dataDir, hookTokenDir)
+	if err := os.Mkdir(dir, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetHooks("http://127.0.0.1:1/runner/pretooluse"); err != nil {
+		t.Fatal(err)
+	}
+	r.shell = ShellConfig{Enabled: true, Drop: true, UID: DefaultExecID, GID: DefaultExecID}
+	path := r.hookTokenPath("a")
+	if err := os.WriteFile(path, []byte("earlier"), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(path, 0, DefaultExecID+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer earlier.Close()
+	if err := r.writeHookToken("a"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := info.Sys().(*syscall.Stat_t); info.Mode().Perm() != 0o600 || int(st.Uid) != os.Geteuid() || int(st.Gid) == DefaultExecID+1 {
+		t.Errorf("token file is %v %d:%d, want 0600 and the server's", info.Mode(), st.Uid, st.Gid)
+	}
+	if b, _ := os.ReadFile(path); string(b) != r.HookToken("a") {
+		t.Errorf("token file holds %q", b)
+	}
+	if b, _ := io.ReadAll(earlier); string(b) != "earlier" {
+		t.Error("the new token went to the earlier file, which an executor may hold open")
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("token directory = %v, %v, want 0700", info.Mode(), err)
+	}
 }
 
 func TestExecOffsetsAreStableAndUnique(t *testing.T) {

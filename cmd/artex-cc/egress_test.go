@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -310,7 +311,7 @@ func TestChatCommandsWithoutDrop(t *testing.T) {
 			t.Errorf("ARTEX_CHAT_SHELL=%q: evidenceExecConfig = %+v, %v; want RefuseChat %v", mode, ec, err, !capture)
 		}
 		logs.Reset()
-		r := api.NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+		r := api.NewRunner("no-claude", "/tmp/mcp.json", t.TempDir(), 1)
 		if _, err := setupRunnerShell(r, "127.0.0.1:9400", os.Geteuid()); err != nil {
 			t.Fatal(err)
 		}
@@ -330,15 +331,62 @@ func TestSetupRunnerShellAsRoot(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("commands drop to executor users only on Linux")
 	}
+	claude := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\necho '2.1.354 (Claude Code)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for mode, bash := range map[string]bool{"": true, "on": true, "off": false} {
 		t.Setenv("ARTEX_CHAT_SHELL", mode)
-		r := api.NewRunner("claude", "/tmp/mcp.json", t.TempDir(), 1)
+		r := api.NewRunner(claude, "/tmp/mcp.json", t.TempDir(), 1)
 		got, err := setupRunnerShell(r, "127.0.0.1:9400", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if cfg := r.Shell(); got != bash || cfg.Enabled != bash || !cfg.Capture {
 			t.Errorf("ARTEX_CHAT_SHELL=%q as root: Bash %v, runner shell %+v; want Bash %v and capture_command_output", mode, got, cfg, bash)
+		}
+	}
+}
+
+func TestSetupRunnerShellChecksClaude(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("commands drop to executor users only on Linux")
+	}
+	var logs bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	for _, c := range []struct {
+		mode, script  string
+		bash, capture bool
+		log           string
+	}{
+		{"", "echo '2.1.295 (Claude Code)'", true, true, ""},
+		{"", "echo '2.2.0 (Claude Code)'", true, true, ""},
+		{"", "echo '2.1.294 (Claude Code)'", false, false, "run claude update"},
+		{"on", "echo '2.0.999 (Claude Code)'", false, false, "run claude update"},
+		{"off", "echo '2.1.294 (Claude Code)'", false, false, "run claude update"},
+		{"off", "echo '2.1.295 (Claude Code)'", false, true, ""},
+		{"", "echo wrapper; echo '2.1.200 (Claude Code)'", false, false, "could not check that claude"},
+		{"auto", "exit 1", false, false, "could not check that claude"},
+		{"on", "exit 1", true, true, "could not check the claude version"},
+	} {
+		logs.Reset()
+		t.Setenv("ARTEX_CHAT_SHELL", c.mode)
+		bin := filepath.Join(t.TempDir(), "claude")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r := api.NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 1)
+		got, err := setupRunnerShell(r, "127.0.0.1:9400", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg := r.Shell(); got != c.bash || cfg.Enabled != c.bash || cfg.Capture != c.capture {
+			t.Errorf("%s %s: Bash %v, runner shell %+v; want Bash %v, capture_command_output %v", c.mode, c.script, got, cfg, c.bash, c.capture)
+		}
+		if out := logs.String(); !strings.Contains(out, c.log) || c.log == "" && strings.Contains(out, "2.1.295") {
+			t.Errorf("%s: log = %s, want %q", c.script, out, c.log)
 		}
 	}
 }

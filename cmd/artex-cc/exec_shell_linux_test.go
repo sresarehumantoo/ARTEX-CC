@@ -3,7 +3,9 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -25,5 +27,36 @@ func TestExecShellNoNewPrivs(t *testing.T) {
 	}
 	if got := strings.Join(strings.Fields(string(out)), " "); got != "NoNewPrivs: 1 nmap=" {
 		t.Errorf("exec-shell output = %q", got)
+	}
+}
+
+func TestExecShellReadsNoStartupFile(t *testing.T) {
+	if os.Getenv("ARTEX_TEST_EXEC_SHELL") == "1" {
+		cmdExecShell([]string{"echo ran; bash -c 'echo nested'; exec bash -c 'echo execed'"})
+	}
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("exec-shell needs bash")
+	}
+	workspace := t.TempDir()
+	rc := filepath.Join(workspace, ".bashrc")
+	for _, name := range []string{".bashrc", ".bash_profile", ".profile"} {
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte("exit 0\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// claude gives its children a socket as stdin.
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, peer := os.NewFile(uintptr(fds[0]), "stdin"), os.NewFile(uintptr(fds[1]), "peer")
+	defer stdin.Close()
+	defer peer.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExecShellReadsNoStartupFile$")
+	cmd.Dir = workspace
+	cmd.Env = append(os.Environ(), "ARTEX_TEST_EXEC_SHELL=1", "BASH_ENV="+rc, "ENV="+rc, "SHLVL=0")
+	cmd.Stdin = stdin
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ran\nnested\nexeced\n" {
+		t.Errorf("exec-shell = %q, %v, want the command's output", out, err)
 	}
 }

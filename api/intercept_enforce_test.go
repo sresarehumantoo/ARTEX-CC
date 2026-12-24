@@ -127,6 +127,42 @@ func TestApprovalWaitHoldsOffTheGraceStop(t *testing.T) {
 	}
 }
 
+func TestApprovalEndsWhenTheHookGoesAway(t *testing.T) {
+	h := newHookHarness(t)
+	rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}
+	if err := h.a.files.WriteJSON(interceptRulesPath, rules); err != nil {
+		t.Fatal(err)
+	}
+	id := h.startBusy(t)
+	for _, c := range []struct {
+		stopping   bool
+		status, by string
+	}{
+		{false, "unknown", "disconnected"},
+		{true, "expired", "stopped"},
+	} {
+		h.rc(id).stopping.Store(c.stopping)
+		ctx, cancel := context.WithCancel(context.Background())
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/runner/pretooluse", strings.NewReader(`{"tool_name":"Write","tool_input":{}}`))
+		req.Header.Set(scopeTokenHdr, h.r.HookToken(id))
+		done := make(chan struct{})
+		go func() {
+			h.a.RunnerHookHandler().ServeHTTP(httptest.NewRecorder(), req)
+			close(done)
+		}()
+		waitFor(t, func() bool {
+			list, _ := h.a.loadApprovals()
+			return len(list) > 0 && list[len(list)-1].Status == "pending"
+		})
+		cancel()
+		<-done
+		list, _ := h.a.loadApprovals()
+		if got := list[len(list)-1]; got.Status != c.status || got.DecidedBy != c.by {
+			t.Errorf("stopping=%v: approval = %s by %s, want %s by %s", c.stopping, got.Status, got.DecidedBy, c.status, c.by)
+		}
+	}
+}
+
 func TestUsageGateCoversWebAndStateChangingArtexTools(t *testing.T) {
 	h := newHookHarness(t, WithToolList([]tools.Tool{{Name: "start_intent"}, {Name: "graph_overview", ReadOnly: true}}),
 		WithGateTools([]tools.Tool{{Name: "list_sessions", ReadOnly: true}, {Name: "switch_engagement"}}))

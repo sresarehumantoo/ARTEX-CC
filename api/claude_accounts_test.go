@@ -3,11 +3,16 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 )
 
 func fileMode(t *testing.T, path string) os.FileMode {
@@ -20,7 +25,7 @@ func fileMode(t *testing.T, path string) os.FileMode {
 }
 
 func TestClaudeAccountsCreateListRemove(t *testing.T) {
-	s := NewClaudeAccounts(t.TempDir(), nil)
+	s := NewClaudeAccounts(t.TempDir(), store.CredentialKeys{})
 	if list, err := s.List(); err != nil || len(list) != 0 {
 		t.Fatalf("empty list = %v, %v", list, err)
 	}
@@ -90,7 +95,7 @@ func TestClaudeAccountsAPIKey(t *testing.T) {
 	}{{"encrypted", testCredentialKey()}, {"plaintext", nil}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			s := NewClaudeAccounts(dir, tc.key)
+			s := NewClaudeAccounts(dir, store.CredentialKeys{Current: tc.key})
 			a, err := s.Create("console", ClaudeAccountAPIKey)
 			if err != nil {
 				t.Fatal(err)
@@ -122,13 +127,35 @@ func TestClaudeAccountsAPIKey(t *testing.T) {
 				t.Errorf("env = %v", env)
 			}
 			if tc.key != nil {
-				if _, err := NewClaudeAccounts(dir, nil).Environ(nil, a.ID); err == nil {
+				if _, err := NewClaudeAccounts(dir, store.CredentialKeys{}).Environ(nil, a.ID); err == nil {
 					t.Error("an encrypted key opened without ARTEX_CREDENTIAL_KEY")
+				}
+				b, err := s.Create("other", ClaudeAccountAPIKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(s.Dir(b.ID), claudeAccountKeyFile), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if env, err := s.Environ(nil, b.ID); err == nil {
+					t.Errorf("a key file copied to another account opened: %v", env)
+				}
+				const writtenBy0142 = "enc:1be7cb318aa64ac0ae0d2d496e81f04232a1600b6f19bbd27352e86534679f9c4d4ace0c523506c472790f96c898"
+				if err := os.WriteFile(filepath.Join(s.Dir(b.ID), claudeAccountKeyFile), []byte(writtenBy0142), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if env, err := s.Environ(nil, b.ID); err != nil || !slices.Contains(env, "ANTHROPIC_API_KEY=sk-ant-api03-v0142") {
+					t.Errorf("env with a key 0.14.2 encrypted = %v, %v", env, err)
+				}
+				rotated := store.CredentialKeys{Current: make([]byte, 32), Previous: tc.key}
+				env, err := NewClaudeAccounts(dir, rotated).Environ(nil, a.ID)
+				if err != nil || !slices.Contains(env, "ANTHROPIC_API_KEY=sk-ant-api03-secret") {
+					t.Errorf("env with the previous key = %v, %v", env, err)
 				}
 			}
 		})
 	}
-	s := NewClaudeAccounts(t.TempDir(), nil)
+	s := NewClaudeAccounts(t.TempDir(), store.CredentialKeys{})
 	login, _ := s.Create("login", ClaudeAccountLogin)
 	if err := s.SetAPIKey(login.ID, "sk-ant-x"); err == nil {
 		t.Error("stored a key on a login account")
@@ -145,7 +172,7 @@ func TestClaudeAccountsAPIKey(t *testing.T) {
 }
 
 func TestClaudeAccountsEnviron(t *testing.T) {
-	s := NewClaudeAccounts(t.TempDir(), nil)
+	s := NewClaudeAccounts(t.TempDir(), store.CredentialKeys{})
 	a, err := s.Create("work", ClaudeAccountLogin)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +226,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","email":"op@example.com","orgNam
 `)
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:8788")
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "host-oauth")
-	s := NewClaudeAccounts(t.TempDir(), nil)
+	s := NewClaudeAccounts(t.TempDir(), store.CredentialKeys{})
 	a, _ := s.Create("work", ClaudeAccountLogin)
 	got, err := s.CheckStatus(context.Background(), bin, a.ID)
 	if err != nil {
@@ -243,7 +270,7 @@ func TestRunnerUsesConversationAccount(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
 
-	accounts := NewClaudeAccounts(dataDir, testCredentialKey())
+	accounts := NewClaudeAccounts(dataDir, store.CredentialKeys{Current: testCredentialKey()})
 	acct, err := accounts.Create("console", ClaudeAccountAPIKey)
 	if err != nil {
 		t.Fatal(err)
@@ -299,5 +326,173 @@ func TestRunnerUsesConversationAccount(t *testing.T) {
 	}
 	if r.Running(gone.ID) {
 		t.Error("conversation runs without its account")
+	}
+}
+
+func TestRekeyAPIKeys(t *testing.T) {
+	dir := t.TempDir()
+	oldKeys := store.CredentialKeys{Current: testCredentialKey()}
+	rotated := store.CredentialKeys{Current: []byte(strings.Repeat("n", 32)), Previous: oldKeys.Current}
+	add := func(keys store.CredentialKeys, label string) string {
+		t.Helper()
+		s := NewClaudeAccounts(dir, keys)
+		a, err := s.Create(label, ClaudeAccountAPIKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetAPIKey(a.ID, "sk-ant-"+label); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(s.Dir(a.ID), claudeAccountKeyFile)
+	}
+	previous := add(oldKeys, "previous")
+	add(store.CredentialKeys{}, "plain")
+	add(rotated, "current")
+	bad := map[string]string{}
+	for _, label := range []string{"lost", "copied", "empty", "damaged-meta"} {
+		bad[label] = add(store.CredentialKeys{Current: make([]byte, 32)}, label)
+	}
+	const writtenBy0142 = "enc:1be7cb318aa64ac0ae0d2d496e81f04232a1600b6f19bbd27352e86534679f9c4d4ace0c523506c472790f96c898"
+	for path, content := range map[string]string{bad["copied"]: writtenBy0142, bad["empty"]: "\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(bad["damaged-meta"]), claudeAccountMetaFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewClaudeAccounts(dir, rotated)
+	if _, err := s.Create("login", ClaudeAccountLogin); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(previous, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(previous+tempSuffix+"1", []byte("left by an interrupted rekey"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contents := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		paths, _ := filepath.Glob(filepath.Join(dir, ClaudeAccountsDir, "*", claudeAccountKeyFile))
+		for _, p := range paths {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[p] = string(data)
+		}
+		return out
+	}
+
+	before := contents()
+	copied := map[string]bool{writtenBy0142: true}
+	want := store.RekeyResult{Current: 1, PreviousKey: 1, Plaintext: 1}
+	check := func(label string, dryRun bool, want store.RekeyResult) {
+		t.Helper()
+		got, err := s.RekeyAPIKeys(copied, dryRun)
+		if err != nil || len(got.Problems) != len(bad) {
+			t.Errorf("%s: %+v, %v, want %d problems", label, got, err, len(bad))
+		}
+		got.Problems = nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, want %+v", label, got, want)
+		}
+	}
+	check("dry run", true, want)
+	if !maps.Equal(contents(), before) {
+		t.Error("the dry run changed a file")
+	}
+	check("rekey", false, want)
+	check("again", false, store.RekeyResult{Current: 3})
+	after := contents()
+	for label, path := range bad {
+		if after[path] != before[path] {
+			t.Errorf("%s was changed", label)
+		}
+	}
+	if m := fileMode(t, previous); m != 0o640 {
+		t.Errorf("mode = %v, want the 0640 it had", m)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ClaudeAccountsDir, "*", "*"+tempSuffix+"*")); len(left) > 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+	newOnly := NewClaudeAccounts(dir, store.CredentialKeys{Current: rotated.Current})
+	for _, id := range []string{"previous", "plain", "current"} {
+		env, err := newOnly.Environ(nil, id)
+		if err != nil || !slices.Contains(env, "ANTHROPIC_API_KEY=sk-ant-"+id) {
+			t.Errorf("%s with the new key alone: %v, %v", id, env, err)
+		}
+		if a, err := newOnly.Get(id); err != nil || !a.KeyEncrypted {
+			t.Errorf("%s: %+v, %v, want the key shown as encrypted", id, a, err)
+		}
+	}
+}
+
+func TestReplaceFileKeepsAFileWrittenMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	if err := writeFileAtomic(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(path, []byte("newer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(path, []byte("rekeyed old"), old); err == nil {
+		t.Error("replaced a file written meanwhile")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "newer" {
+		t.Errorf("content = %q", data)
+	}
+}
+
+func TestRekeyRefusesASymlinkedKeyFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege on Windows")
+	}
+	dir := t.TempDir()
+	s := NewClaudeAccounts(dir, store.CredentialKeys{Current: testCredentialKey()})
+	a, err := s.Create("linked", ClaudeAccountAPIKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "someone-elses-file")
+	if err := os.WriteFile(target, []byte("not an API key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Dir(a.ID), claudeAccountKeyFile)
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.RekeyAPIKeys(nil, false)
+	if err != nil || len(res.Problems) != 1 || !strings.Contains(res.Problems[0], "not a regular file") || res.Plaintext != 0 {
+		t.Errorf("rekey = %+v, %v, want the link refused", res, err)
+	}
+	if got, err := os.Readlink(path); err != nil || got != target {
+		t.Errorf("the link was replaced: %q, %v", got, err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "not an API key" {
+		t.Errorf("its target now holds %q", data)
+	}
+}
+
+func TestRekeyReportsAnUnreadableAccount(t *testing.T) {
+	s := NewClaudeAccounts(t.TempDir(), store.CredentialKeys{Current: testCredentialKey()})
+	a, err := s.Create("ci", ClaudeAccountAPIKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := s.Dir(a.ID)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, dir); err != nil {
+		t.Skip(err)
+	}
+	if got, err := s.RekeyAPIKeys(nil, true); err != nil || len(got.Problems) != 1 {
+		t.Errorf("RekeyAPIKeys = %+v, %v, want one problem", got, err)
 	}
 }

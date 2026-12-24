@@ -69,6 +69,8 @@ type Runner struct {
 	extraTools []string
 	shellExe   string
 	proxy      RunnerProxy
+	instanceID string
+	activeTask func() int64
 	execMu     sync.Mutex
 	execIDs    *execIDTable
 	hookKey    []byte
@@ -217,6 +219,7 @@ func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
 			return "", err
 		}
 		settings["hooks"] = hooks
+		settings["disableAllHooks"] = false
 		b, err := json.Marshal(settings)
 		if err != nil {
 			return "", err
@@ -413,6 +416,15 @@ func (r *Runner) processDone(id string) <-chan struct{} {
 	return nil
 }
 
+// stopping reports whether conversation id's process is being stopped or is
+// gone.
+func (r *Runner) stopping(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rc := r.processes[id]
+	return rc == nil || rc.stopping.Load()
+}
+
 func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -516,6 +528,10 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	}
 	env := append(r.shellEnv(id), r.configEnv()...)
 	env = append(env, r.agentEnv(id)...)
+	baseEnv = withoutEnv(baseEnv, func(name string) bool { return name == "OTEL_SERVICE_NAME" })
+	if claudeTelemetryOn() {
+		env = append(env, "OTEL_RESOURCE_ATTRIBUTES="+r.resourceAttributes(id, os.Getenv("OTEL_RESOURCE_ATTRIBUTES")))
+	}
 	if settings.SubagentModel != "" {
 		env = append(env, "CLAUDE_CODE_SUBAGENT_MODEL="+settings.SubagentModel)
 	}

@@ -132,8 +132,7 @@ type closedPorts struct {
 // CloseLocalPorts has the chain reject executors' TCP connections to ports
 // on the host's own addresses, loopback included, ahead of the rule that
 // lets loopback through: all for every executor uid, base only for the base
-// uid capture_command_output runs as, since the conversations' scope hook
-// calls serve's own listener. baseOn6 is whether that listener reaches
+// uid capture_command_output runs as. baseOn6 is whether that listener reaches
 // ::1 (see ListensOnLoopback6). Call it before Install.
 func (f *ExecFirewall) CloseLocalPorts(all, base []uint16, baseOn6 bool) {
 	f.closed = closedPorts{all: all, base: base, baseUID: f.uidFrom, baseOn6: baseOn6}
