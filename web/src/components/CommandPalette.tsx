@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { GitBranch, Search, Server, ShieldAlert } from 'lucide-react'
 import { useSearch, type SearchResult } from '../hooks/useSearch'
 import { navGroups } from '../lib/nav'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 
 const TYPE_ICONS = {
   finding: ShieldAlert,
@@ -48,16 +49,6 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     }
   }, [open])
 
-  const handleDialogKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      onClose()
-    }
-  }, [onClose])
-
-  if (!open) return null
-
   function go(path: string) {
     navigate(path)
     onClose()
@@ -66,14 +57,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const q = query.toLowerCase()
 
   return (
-    <div
-      role="dialog"
-      aria-label="Command palette"
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[20vh] bg-black/50 backdrop-blur-sm"
-      onKeyDownCapture={handleDialogKeyDown}
-      onClick={e => { if (e.target === e.currentTarget) onClose() }}
-    >
-      <div className="mx-4 w-full max-w-lg overflow-hidden rounded-xl border border-border bg-popover shadow-2xl">
+    <Dialog open={open} onOpenChange={v => { if (!v) onClose() }}>
+      <DialogContent
+        showCloseButton={false}
+        onEscapeKeyDown={e => e.stopPropagation()}
+        className="top-[12vh] block translate-y-0 overflow-hidden p-0 shadow-2xl sm:max-w-lg"
+      >
+        <DialogTitle className="sr-only">Command palette</DialogTitle>
+        <DialogDescription className="sr-only">Search the engagement or jump to a page</DialogDescription>
         <Command shouldFilter={false} loop>
           <CommandInput
             value={query}
@@ -143,7 +134,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <span><kbd className="font-mono">↵</kbd> select</span>
           <span><kbd className="font-mono">esc</kbd> close</span>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
