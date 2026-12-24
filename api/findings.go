@@ -11,6 +11,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 func (a *API) registerFindingsRoutes(mux *http.ServeMux) {
@@ -86,11 +87,15 @@ func (a *API) handleFindingDetail(w http.ResponseWriter, r *http.Request) {
 	for _, f := range findings {
 		if f.ID == id {
 			bindings, _ := a.store.ListFindingTraffic(r.Context(), id)
+			bound := make([]boundTraffic, len(bindings))
+			for i, b := range bindings {
+				bound[i] = a.describeBinding(b)
+			}
 			evidence, _ := a.store.ListFindingEvidence(r.Context(), id)
 			result := map[string]any{}
 			b, _ := json.Marshal(f)
 			json.Unmarshal(b, &result)
-			result["traffic_bindings"] = bindings
+			result["traffic_bindings"] = bound
 			evidenceIDs := make([]string, 0, len(evidence))
 			for _, e := range evidence {
 				evidenceIDs = append(evidenceIDs, e.EvidenceID)
@@ -120,6 +125,33 @@ func (a *API) handleFindingDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeError(w, http.StatusNotFound, "finding not found")
+}
+
+// boundTraffic is a traffic binding with what the traffic store says about it.
+type boundTraffic struct {
+	tools.TrafficBinding
+	// Missing is set when this data directory does not hold what is bound:
+	// it was deleted, or recorded in another one.
+	Missing   bool                  `json:"missing,omitempty"`
+	TCPStream *traffic.RawTCPStream `json:"tcp_stream,omitempty"`
+}
+
+func (a *API) describeBinding(b tools.TrafficBinding) boundTraffic {
+	out := boundTraffic{TrafficBinding: b}
+	if a.traffic == nil {
+		return out
+	}
+	found, err := a.traffic.Exists(b.SnapshotID)
+	if err != nil {
+		slog.Warn("bound traffic could not be looked up", "id", b.SnapshotID, "err", err)
+		return out
+	}
+	out.Missing = !found
+	if s, err := a.traffic.GetRawTCPStream(b.SnapshotID); err == nil && s != nil {
+		s.C2SPreview, s.S2CPreview = nil, nil
+		out.TCPStream = s
+	}
+	return out
 }
 
 func (a *API) handleDismissFinding(w http.ResponseWriter, r *http.Request) {

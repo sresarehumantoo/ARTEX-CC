@@ -1,11 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
@@ -57,5 +61,119 @@ VALUES('1700001200-0001',1700001200,'api.example.com','GET','/login','http://api
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traffic/does-not-exist", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown exchange = %d %s, want 404", rec.Code, rec.Body)
+	}
+}
+
+func TestHandleTCPStreams(t *testing.T) {
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	valid := true
+	big := bytes.Repeat([]byte("<script>\x00\xff"), 40000)
+	var ids []string
+	for i, c := range []traffic.RawTCPCapture{
+		{Host: "db.test", Port: 5432, C2SData: []byte("\x00\x03"), C2SBytes: 2, S2CData: big, S2CBytes: 900000, Truncated: true, Attribution: traffic.Attribution{Identity: "chat/1", TagValid: &valid}},
+		{Host: "ssh.test", Port: 22, S2CData: []byte("SSH-2.0"), S2CBytes: 7},
+		{Host: "db.test", Port: 6379},
+	} {
+		c.StartedAt = time.Unix(1700000000+int64(i), 0)
+		id, err := tr.RecordRawTCPStream(c, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	store := &mockStore{
+		listFindings: []tools.Finding{{ID: 5}},
+		listFindingTraff: []tools.TrafficBinding{
+			{ID: 1, FindingID: 5, SnapshotID: ids[0], Role: "proof"},
+			{ID: 2, FindingID: 5, SnapshotID: "tcp-1700000009000-0009", Role: "supporting"},
+		},
+	}
+	h := New(store, tr, 1, 10).Handler()
+	get := func(path string, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != code {
+			t.Fatalf("%s = %d %s, want %d", path, rec.Code, rec.Body, code)
+		}
+		return rec
+	}
+
+	for query, want := range map[string][]string{
+		"":                        {ids[2], ids[1], ids[0]},
+		"?size=2&page=1":          {ids[0]},
+		"?host=db.test":           {ids[2], ids[0]},
+		"?host=db.test&port=22":   nil,
+		"?port=22":                {ids[1]},
+		"?identity=chat":          {ids[0]},
+		"?tag=untagged&port=6379": {ids[2]},
+	} {
+		var page struct {
+			Rows []struct {
+				ID      string
+				Preview []byte `json:"s2c_preview"`
+			}
+			Total int
+		}
+		if err := json.Unmarshal(get("/api/traffic/streams"+query, 200).Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range page.Rows {
+			got = append(got, r.ID)
+		}
+		if strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("streams%s = %v of %d, want %v", query, got, page.Total, want)
+		}
+	}
+
+	var detail map[string]any
+	if err := json.Unmarshal(get("/api/traffic/streams/"+ids[0], 200).Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]any{"host": "db.test", "port": 5432.0, "c2s_bytes": 2.0, "c2s_kept": 2.0, "s2c_bytes": 900000.0, "s2c_kept": 400000.0, "truncated": true, "identity": "chat/1", "s2c_preview": nil} {
+		if detail[k] != want {
+			t.Errorf("detail %s = %v, want %v", k, detail[k], want)
+		}
+	}
+
+	data := "/api/traffic/streams/" + ids[0] + "/data?direction="
+	rec := get(data+"s2c&offset=399999&limit=5", 200)
+	if rec.Body.String() != "\xff" {
+		t.Errorf("last byte = %q", rec.Body)
+	}
+	rec = get(data+"s2c&limit=99999999", 200)
+	if !bytes.Equal(rec.Body.Bytes(), big[:maxStreamChunk]) {
+		t.Errorf("unbounded read = %d bytes", rec.Body.Len())
+	}
+	if ct, cd := rec.Header().Get("Content-Type"), rec.Header().Get("Content-Disposition"); ct != "application/octet-stream" || cd != "attachment" {
+		t.Errorf("target bytes served as %q, %q", ct, cd)
+	}
+	get(data+"both", 400)
+	get("/api/traffic/streams/tcp-1-0001", 404)
+	get("/api/traffic/streams/tcp-1-0001/data?direction=c2s", 404)
+
+	var finding struct {
+		Bindings []struct {
+			SnapshotID string `json:"snapshot_id"`
+			Missing    bool
+			Stream     *struct {
+				Port      int
+				Truncated bool
+				Preview   []byte `json:"s2c_preview"`
+			} `json:"tcp_stream"`
+		} `json:"traffic_bindings"`
+	}
+	raw := get("/api/findings/5", 200).Body.Bytes()
+	if err := json.Unmarshal(raw, &finding); err != nil {
+		t.Fatal(err)
+	}
+	b := finding.Bindings
+	if len(b) != 2 || b[0].Missing || b[0].Stream == nil || b[0].Stream.Port != 5432 || !b[0].Stream.Truncated || b[0].Stream.Preview != nil || !b[1].Missing || b[1].Stream != nil {
+		t.Errorf("bindings = %s", raw)
 	}
 }
