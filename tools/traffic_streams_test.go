@@ -201,3 +201,33 @@ func TestPrintableBytesIsReversible(t *testing.T) {
 		}
 	}
 }
+
+func TestBindFindingTrafficStream(t *testing.T) {
+	t.Parallel()
+	tr := openClearTraffic(t)
+	answered := recordStream(t, tr, traffic.RawTCPCapture{Host: "db.test", Port: 6379, S2CData: []byte("+OK")})
+	cut := recordStream(t, tr, traffic.RawTCPCapture{Host: "db.test", Port: 6379, S2CData: []byte("+OK"), S2CBytes: 9, Truncated: true})
+	silent := recordStream(t, tr, traffic.RawTCPCapture{Host: "db.test", Port: 6379, C2SData: []byte("PING")})
+	for _, c := range []struct {
+		id, role, want string
+		ok             bool
+	}{
+		{answered, "proof", "bound to finding 7 as proof", true},
+		{answered, "verification", "as verification", true},
+		{cut, "proof", "the stream is truncated", true},
+		{silent, "proof", "holds no bytes from the target", false},
+		{silent, "verification", "holds no bytes from the target", false},
+		{silent, "baseline", "as baseline", true},
+		{silent, "", "as supporting", true},
+		{"tcp-1767225600000-0001", "proof", "not found in captured traffic", false},
+	} {
+		ms := &findingMockStore{}
+		r := streamTool(t, tr, ms)("bind_finding_traffic", fmt.Sprintf(`{"finding_id":7,"snapshot_id":%q,"role":%q}`, c.id, c.role))
+		if r.IsError == c.ok || !strings.Contains(r.Content, c.want) || strings.Contains(r.Content, "truncated") != (c.id == cut) {
+			t.Errorf("%s as %q: IsError %v, %s; want %q", c.id, c.role, r.IsError, r.Content, c.want)
+		}
+		if bound := ms.boundSnapshot == c.id; bound != c.ok {
+			t.Errorf("%s as %q: bound %q", c.id, c.role, ms.boundSnapshot)
+		}
+	}
+}

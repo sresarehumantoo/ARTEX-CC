@@ -77,6 +77,9 @@ func TestBindFactTraffic(t *testing.T) {
 		"ex-1": "GET /api/me HTTP/1.1\r\nHost: t\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{\"user\": \"admin\",\n  \"role\": \"superuser\"}",
 	}
 	text := func(id string) (string, error) {
+		if strings.HasPrefix(id, "tcp-") {
+			id = "ex-1"
+		}
 		if s, ok := exchanges[id]; ok {
 			return s, nil
 		}
@@ -91,6 +94,7 @@ func TestBindFactTraffic(t *testing.T) {
 		{"quote not in the exchange", `"role": "guest" returned`, "ex-1", "does not appear", KindFact, false},
 		{"quote too short", "200 OK", "ex-1", "at least", KindFact, false},
 		{"unknown exchange", `"role": "superuser"`, "ex-9", "not found", KindFact, false},
+		{"TCP stream", `"role": "superuser"`, "tcp-1767225600000-0001", "raw TCP stream, which cannot verify a fact", KindFact, false},
 		{"not a fact", `"role": "superuser"`, "ex-1", "must be a fact", KindFinding, false},
 	} {
 		ms := &factVerifyStore{explorationMockStore: newExplorationMockStore()}
