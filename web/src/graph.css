@@ -1,61 +1,318 @@
-@keyframes pulse-glow {
-  0%, 100% { box-shadow: 0 0 5px rgba(59, 130, 246, 0.5); }
-  50% { box-shadow: 0 0 20px rgba(59, 130, 246, 0.8); }
-}
+.tone-goal { --tone: #059669; }
+.tone-intent { --tone: #2563eb; }
+.tone-fact { --tone: oklch(0.52 0 0); }
+.tone-hint { --tone: #7c3aed; }
+.tone-severity-critical { --tone: #e11d48; }
+.tone-severity-high { --tone: #ef4444; }
+.tone-severity-medium { --tone: #d97706; }
+.tone-severity-low { --tone: #64748b; }
+.tone-severity-info { --tone: oklch(0.556 0 0); }
+.tone-root_domain { --tone: #059669; }
+.tone-subdomain { --tone: #0891b2; }
+.tone-ip { --tone: #7c3aed; }
+.tone-service { --tone: #2563eb; }
+.tone-endpoint { --tone: #d97706; }
+.tone-app { --tone: #e11d48; }
+.tone-company, .tone-other { --tone: oklch(0.52 0 0); }
 
-@keyframes dash-flow {
-  to { stroke-dashoffset: -20; }
-}
+.dark .tone-goal, .dark .tone-root_domain { --tone: #10b981; }
+.dark .tone-intent, .dark .tone-service { --tone: #3b82f6; }
+.dark .tone-fact, .dark .tone-company, .dark .tone-other { --tone: oklch(0.68 0 0); }
+.dark .tone-hint, .dark .tone-ip { --tone: #a78bfa; }
+.dark .tone-subdomain { --tone: #22d3ee; }
+.dark .tone-endpoint { --tone: #fbbf24; }
 
-@keyframes node-enter {
-  from { opacity: 0; scale: 0.85; }
-  to { opacity: 1; scale: 1; }
-}
-
-@keyframes slide-in-right {
-  from { transform: translateX(100%); }
-  to { transform: translateX(0); }
-}
-
-.react-flow__node {
-  transition: transform 400ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.react-flow__node.dragging {
-  transition: none !important;
-}
-
-.react-flow__node.entering {
-  animation: node-enter 400ms ease-out forwards;
-}
-
-.react-flow__node:hover {
-  z-index: 10 !important;
-  filter: brightness(1.05);
-}
-
-.node-running {
-  animation: pulse-glow 2s ease-in-out infinite;
-}
-
-.edge-animated path {
-  stroke-dasharray: 5 5;
-  animation: dash-flow 1s linear infinite;
-  filter: drop-shadow(0 0 4px rgba(59, 130, 246, 0.6));
-}
-
-.drawer-enter {
-  animation: slide-in-right 0.2s ease-out forwards;
-}
-
-.react-flow__minimap {
-  border-radius: 8px;
+.graph-canvas {
+  --graph-surface: oklch(0.975 0 0);
+  --graph-line: oklch(0.76 0 0);
+  --graph-line-width: 1.5px;
+  --graph-ring: 2px;
+  position: relative;
+  height: 100%;
+  width: 100%;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  background: var(--graph-surface);
 }
 
-.react-flow__controls {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
-  border-radius: 8px;
+.dark .graph-canvas {
+  --graph-surface: var(--background);
+  --graph-line: oklch(0.42 0 0);
+}
+
+.graph-canvas[data-detail="mid"] {
+  --graph-line-width: 2.5px;
+  --graph-ring: 4px;
+}
+
+.graph-canvas[data-detail="far"] {
+  --graph-line-width: 5px;
+  --graph-ring: 12px;
+}
+
+.graph-canvas .react-flow {
+  --xy-background-color: var(--graph-surface);
+  --xy-background-pattern-color: oklch(0.87 0 0);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+
+.dark .graph-canvas .react-flow {
+  --xy-background-pattern-color: oklch(0.27 0 0);
+}
+
+.graph-canvas.is-ready .react-flow {
+  opacity: 1;
+}
+
+.graph-canvas .react-flow__minimap {
+  margin: 12px;
   overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.graph-canvas .react-flow__minimap-node {
+  fill: var(--tone);
+}
+
+.graph-canvas .react-flow__node {
+  cursor: pointer;
+  transition: opacity 150ms ease-out;
+}
+
+.graph-canvas .react-flow__node.dragging {
+  cursor: grabbing;
+}
+
+.graph-canvas .react-flow__node:focus-visible {
+  outline: none;
+}
+
+.graph-canvas .react-flow__handle {
+  min-width: 0;
+  min-height: 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  opacity: 0;
+}
+
+.graph-canvas .react-flow__edge-path {
+  stroke: var(--graph-line);
+  stroke-width: var(--graph-line-width);
+}
+
+.graph-canvas .react-flow__edge {
+  pointer-events: none;
+  transition: opacity 150ms ease-out;
+}
+
+.graph-canvas .edge-live .react-flow__edge-path {
+  stroke: #3b82f6;
+}
+
+.graph-canvas .edge-proves .react-flow__edge-path {
+  stroke: #10b981;
+}
+
+.graph-canvas.has-lit .react-flow__node:not(.lit) {
+  opacity: 0.22;
+}
+
+.graph-canvas.has-lit .react-flow__edge:not(.lit) {
+  opacity: 0.15;
+}
+
+.graph-canvas.has-lit .react-flow__edge.lit:not(.edge-live, .edge-proves) .react-flow__edge-path {
+  stroke: var(--muted-foreground);
+}
+
+.graph-canvas.is-settling .react-flow__node {
+  transition: transform 300ms ease-out, opacity 150ms ease-out;
+}
+
+.graph-canvas.is-settling .react-flow__edges {
+  opacity: 0;
+}
+
+.graph-canvas .react-flow__edges {
+  transition: opacity 150ms ease-out;
+}
+
+.graph-card {
+  position: relative;
+  display: flex;
+  height: 100%;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--card-foreground);
+  text-align: left;
+}
+
+.dark .graph-card {
+  border-color: oklch(1 0 0 / 14%);
+}
+
+.graph-card-mark {
+  display: flex;
+  flex: none;
+  width: 32px;
+  justify-content: center;
+  padding-top: 9px;
+  border-radius: 9px 0 0 9px;
+  background: color-mix(in oklab, var(--tone) 16%, transparent);
+  color: var(--tone);
+}
+
+.graph-card-mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.graph-card.is-solid .graph-card-mark {
+  background: var(--tone);
+  color: white;
+}
+
+.graph-card.is-open {
+  border-style: dashed;
+  border-color: color-mix(in oklab, var(--tone) 60%, var(--border));
+}
+
+.graph-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 7px 10px;
+}
+
+.graph-card-meta {
+  display: flex;
+  height: 18px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.graph-card-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 16px;
+}
+
+.graph-card.is-settled .graph-card-text {
+  color: var(--muted-foreground);
+}
+
+.graph-canvas[data-detail="mid"] .graph-card-mark {
+  width: 38px;
+  align-items: center;
+  padding-top: 0;
+}
+
+.graph-canvas[data-detail="mid"] .graph-card-mark svg {
+  width: 24px;
+  height: 24px;
+}
+
+.graph-canvas[data-detail="mid"] .graph-card-body {
+  justify-content: center;
+  padding: 0 8px 0 10px;
+}
+
+.graph-canvas[data-detail="mid"] .graph-card-meta {
+  display: none;
+}
+
+.graph-canvas[data-detail="mid"] .graph-card-text {
+  font-size: 19px;
+  line-height: 23px;
+}
+
+.graph-canvas[data-detail="far"] .graph-card-body {
+  display: none;
+}
+
+.graph-canvas[data-detail="far"] .graph-card-mark {
+  width: 100%;
+  align-items: center;
+  padding-top: 0;
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--tone) 45%, var(--card));
+  color: var(--card-foreground);
+}
+
+.graph-canvas[data-detail="far"] .graph-card.is-solid .graph-card-mark {
+  background: var(--tone);
+}
+
+.graph-canvas[data-detail="far"] .graph-card-mark svg {
+  width: 48px;
+  height: 48px;
+}
+
+.graph-canvas .is-selected .graph-card,
+.graph-canvas .is-marked .graph-card {
+  box-shadow: 0 0 0 var(--graph-ring) var(--foreground);
+}
+
+.graph-canvas .react-flow__node:focus-visible .graph-card {
+  outline: var(--graph-ring) solid var(--ring);
+  outline-offset: calc(var(--graph-ring) * 2);
+}
+
+.graph-card.is-live::after,
+.entering .graph-card::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 var(--graph-ring) #3b82f6;
+  pointer-events: none;
+}
+
+.graph-card.is-live::after {
+  animation: graph-live 1.6s ease-in-out infinite alternate;
+}
+
+.entering .graph-card {
+  animation: graph-enter 220ms ease-out;
+}
+
+.entering .graph-card::before {
+  box-shadow: 0 0 0 var(--graph-ring) var(--foreground);
+  opacity: 0;
+  animation: graph-arrive 1.8s ease-out;
+}
+
+.graph-canvas .react-flow__edge.entering .react-flow__edge-path {
+  animation: graph-fade 220ms ease-out;
+}
+
+@keyframes graph-live {
+  from { opacity: 0.9; }
+  to { opacity: 0.25; }
+}
+
+@keyframes graph-enter {
+  from { opacity: 0; transform: scale(0.92); }
+}
+
+@keyframes graph-arrive {
+  from { opacity: 0.8; }
+}
+
+@keyframes graph-fade {
+  from { opacity: 0; }
 }
