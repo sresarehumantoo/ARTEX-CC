@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Routes, Route, useLocation, useNavigate } from 'react-router-dom'
 import { CommandPalette } from './components/CommandPalette'
-import { ConnectionBanner } from './components/ConnectionBanner'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { Sidebar } from './components/Sidebar'
@@ -131,7 +130,6 @@ function MainLayout() {
         <Header onToggleSidebar={toggleSidebar} onOpenPalette={() => setShowPalette(true)} />
         <PagePendingBar />
         <main ref={mainRef} className={cn('flex-1 overflow-y-auto', content_layout === 'centered' && 'mx-auto w-full max-w-screen-2xl')}>
-          <ConnectionBanner />
           <ErrorBoundary resetKey={pathname}>
             <Suspense fallback={<PageLoader />}>
               <div key={pathname} className="h-full animate-page-enter">
