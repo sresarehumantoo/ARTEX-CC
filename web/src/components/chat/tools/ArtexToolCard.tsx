@@ -1,7 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Crosshair } from 'lucide-react'
-import type { ChatEvent } from '../../../lib/chat-types'
-import { Expandable, ResultFor, StatusIcon, keyArg } from './GenericCard'
+import { InputBlock, ToolCard, keyArg, type ToolCardProps } from './GenericCard'
 
 const PREFIX = 'mcp__artex__'
 
@@ -22,39 +21,34 @@ function linkFor(key: string, value: unknown): string | null {
   return null
 }
 
-export function ArtexToolCard({ event, result }: { event: ChatEvent; result?: ChatEvent }) {
-  const input = event.input ?? {}
+export function ArtexToolCard(props: ToolCardProps) {
+  const input = props.event.input ?? {}
   const links = Object.entries(input).flatMap(([k, v]) => {
     const to = linkFor(k, v)
     return to ? [{ key: k, value: String(v), to }] : []
   })
 
   return (
-    <Expandable
+    <ToolCard
+      {...props}
       header={
         <>
           <Crosshair className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="shrink-0 font-medium text-sky-600 dark:text-sky-400">{prettifyToolName(event.tool_name ?? '')}</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{keyArg(input)}</span>
-          <StatusIcon result={result} />
+          <span className="shrink-0 font-medium text-sky-700 dark:text-sky-400">{prettifyToolName(props.event.tool_name ?? '')}</span>
+          <span className="min-w-0 truncate font-mono text-muted-foreground">{keyArg(input)}</span>
         </>
       }
     >
-      <div className="space-y-2">
-        {links.length > 0 && (
-          <div className="flex flex-wrap gap-2 text-xs">
-            {links.map(l => (
-              <Link key={l.key} to={l.to} className="font-mono text-primary underline underline-offset-2">
-                {l.key.replace('_id', '')} {l.value}
-              </Link>
-            ))}
-          </div>
-        )}
-        <pre className="max-h-64 overflow-auto font-mono text-xs whitespace-pre-wrap break-all">
-          {JSON.stringify(input, null, 2)}
-        </pre>
-        <ResultFor result={result} />
-      </div>
-    </Expandable>
+      {links.length > 0 && (
+        <div className="flex flex-wrap gap-2 text-xs">
+          {links.map(l => (
+            <Link key={l.key} to={l.to} className="font-mono text-primary underline underline-offset-2">
+              {l.key.replace('_id', '')} {l.value}
+            </Link>
+          ))}
+        </div>
+      )}
+      <InputBlock input={props.event.input} />
+    </ToolCard>
   )
 }
