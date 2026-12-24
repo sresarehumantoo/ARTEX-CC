@@ -137,6 +137,10 @@ export default function ClaudeLoginCard() {
     queryKey: claudeLoginKey,
     queryFn: getClaudeLogin,
     refetchInterval: q => (loginActive(q.state.data?.login) ? 1000 : false),
+    // The sign-in tab hides this one while it is open, and only these polls
+    // point that tab at the sign-in page and report the result.
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: true,
   })
   const login = info?.login
 

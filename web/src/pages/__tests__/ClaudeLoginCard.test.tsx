@@ -91,6 +91,26 @@ describe('ClaudeLoginCard', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['claude-accounts'] })
   })
 
+  it('keeps polling while the sign-in tab hides this one', async () => {
+    const { state } = stubLogin({ mode: 'local', login: {} })
+    const tab = { opener: {} as unknown, location: { href: 'about:blank' }, close: vi.fn() }
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    renderCard()
+
+    await userEvent.type(await screen.findByLabelText('Label'), 'Work Max')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+
+    state.info = { ...state.info, login: { ...state.info.login, state: 'waiting', url: authorize } }
+    await waitFor(() => expect(tab.location.href).toBe(authorize), { timeout: 3000 })
+
+    state.info = {
+      ...state.info,
+      login: { ...state.info.login, state: 'succeeded', url: undefined, account: { id: 'work-max', label: 'Work Max', kind: 'login', logged_in: true, created_at: '' } },
+    }
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Signed in: added Work Max'), { timeout: 3000 })
+  })
+
   it('shows the link when the tab is blocked, and cancels', async () => {
     const { fetchMock } = stubLogin({
       mode: 'sidecar',
