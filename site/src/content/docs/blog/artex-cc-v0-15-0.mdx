@@ -46,7 +46,7 @@ Engagements in one database share their assets, so an export could carry another
 
 [Credential masking](/docs/configuration/#credential-masking), which is off by default, now also covers an engagement that a tool call names. Before, exporting another engagement could show its passwords wherever a finding or note quoted them. The export's own credential records still contain passwords.
 
-Clients are still not fully separated. If two engagements record the same asset, each sees the details the other saved, logins included, and so does its export ([issue #784](https://github.com/sresarehumantoo/ARTEX-CC/issues/784)). Until that is fixed, use separate databases for clients whose assets might overlap.
+Clients are still not fully separated. If two engagements record the same asset, each sees the details the other saved, logins included, and so does its export ([issue #784](https://github.com/sresarehumantoo/ARTEX-CC/issues/784)). Until that is fixed, use a separate database and data directory for each client whose assets might overlap.
 
 ## Credentials and key changes
 
