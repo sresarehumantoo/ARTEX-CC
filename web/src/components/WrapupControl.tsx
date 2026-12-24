@@ -28,7 +28,7 @@ export function WrapupControl() {
 
   if (wrapup.isError) {
     return (
-      <p className="text-xs text-rose-600 dark:text-rose-400" role="alert">
+      <p className="text-xs text-rose-700 dark:text-rose-400" role="alert">
         Wrap-up state unavailable: {(wrapup.error as Error).message}
       </p>
     )

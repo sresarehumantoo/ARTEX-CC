@@ -3,7 +3,11 @@ import { useQuery } from '@tanstack/react-query'
 import { Download, Printer } from 'lucide-react'
 import { Button } from '../components/ui/button'
 import { Badge, severityVariant } from '../components/ui/badge'
-
+import { Skeleton } from '../components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
+import { ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
 import { getEngagement, getFindings, getAssets, getActivity, getHints } from '../lib/api'
 import {
   generateFullReport,
@@ -32,41 +36,40 @@ function SeverityTable({ findings }: { findings: Finding[] }) {
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border">
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Severity</th>
-            <th className="text-right py-2 px-3 font-semibold text-foreground">Count</th>
-          </tr>
-        </thead>
-        <tbody>
+    <ScrollTable framed={false}><Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Severity</TableHead>
+            <TableHead className="text-right">Count</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {SEVERITY_ORDER.map(sev => (
-            <tr key={sev} className="border-b border-border">
-              <td className="py-1.5 px-3">
+            <TableRow key={sev}>
+              <TableCell>
                 <Badge variant={severityVariant(sev)}>{sev}</Badge>
-              </td>
-              <td className="py-1.5 px-3 text-right font-medium text-foreground">
+              </TableCell>
+              <TableCell className="text-right font-medium text-foreground">
                 {counts[sev]}
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ))}
-          <tr className="font-semibold">
-            <td className="py-1.5 px-3 text-foreground">Total (active)</td>
-            <td className="py-1.5 px-3 text-right text-foreground">{active.length}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+          <TableRow className="font-semibold">
+            <TableCell className="text-foreground">Total (active)</TableCell>
+            <TableCell className="text-right text-foreground">{active.length}</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table></ScrollTable>
   )
 }
 
-function StatsTable({ engagement, assets }: { engagement: EngagementData; assets: Asset[] }) {
+function StatsTable({ engagement, assets, findings }: { engagement: EngagementData; assets: Asset[]; findings: Finding[] }) {
   const goalsMet = engagement.goals.filter(g => g.state === 'met').length
   const intentsTotal = engagement.done_intents_total + engagement.open_intents.length + engagement.running_intents.length
 
   const rows = [
     ['Assets discovered', String(assets.length)],
+    ['Findings dismissed or merged', String(findings.filter(f => f.dismissed || f.merged_into).length)],
     ['Goals met / total', `${goalsMet} / ${engagement.goals.length}`],
     ['Intents completed / total', `${engagement.done_intents_total} / ${intentsTotal}`],
     ['Open intents', String(engagement.open_intents.length)],
@@ -74,77 +77,22 @@ function StatsTable({ engagement, assets }: { engagement: EngagementData; assets
   ]
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border">
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Metric</th>
-            <th className="text-right py-2 px-3 font-semibold text-foreground">Value</th>
-          </tr>
-        </thead>
-        <tbody>
+    <ScrollTable framed={false}><Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Metric</TableHead>
+            <TableHead className="text-right">Value</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map(([label, value]) => (
-            <tr key={label} className="border-b border-border">
-              <td className="py-1.5 px-3 text-muted-foreground">{label}</td>
-              <td className="py-1.5 px-3 text-right font-medium text-foreground">{value}</td>
-            </tr>
+            <TableRow key={label}>
+              <TableCell className="text-muted-foreground">{label}</TableCell>
+              <TableCell className="text-right font-medium text-foreground">{value}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function ExecutiveSummary({ findings, assetCount }: { findings: Finding[]; assetCount: number }) {
-  const active = findings.filter(f => !f.dismissed && !f.merged_into)
-  const counts = {
-    critical: active.filter(f => f.severity === 'critical').length,
-    high: active.filter(f => f.severity === 'high').length,
-    medium: active.filter(f => f.severity === 'medium').length,
-    low: active.filter(f => f.severity === 'low').length,
-    info: active.filter(f => f.severity === 'info').length,
-  }
-  const total = active.length
-
-  const SEVERITY_COLORS: Record<string, string> = {
-    critical: 'bg-rose-500',
-    high: 'bg-orange-500',
-    medium: 'bg-amber-500',
-    low: 'bg-blue-500',
-    info: 'bg-slate-400',
-  }
-
-  return (
-    <div className="rounded-lg border border-border bg-background p-4">
-      <h3 className="text-sm font-semibold text-foreground mb-3">Executive Summary</h3>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="text-center">
-          <div className="text-2xl font-bold text-foreground">{total}</div>
-          <div className="text-xs text-muted-foreground">Active Findings</div>
-        </div>
-        <div className="text-center">
-          <div className="text-2xl font-bold text-rose-500">{counts.critical + counts.high}</div>
-          <div className="text-xs text-muted-foreground">Critical + High</div>
-        </div>
-        <div className="text-center">
-          <div className="text-2xl font-bold text-foreground">{assetCount}</div>
-          <div className="text-xs text-muted-foreground">Assets</div>
-        </div>
-        <div className="text-center">
-          <div className="text-2xl font-bold text-foreground">{findings.length - total}</div>
-          <div className="text-xs text-muted-foreground">Dismissed</div>
-        </div>
-      </div>
-      {total > 0 && (
-        <div className="mt-3 flex h-2 rounded-full overflow-hidden bg-muted">
-          {(['critical', 'high', 'medium', 'low', 'info'] as const).map(sev => {
-            const pct = (counts[sev] / total) * 100
-            if (pct === 0) return null
-            return <div key={sev} className={`${SEVERITY_COLORS[sev]}`} style={{ width: `${pct}%` }} />
-          })}
-        </div>
-      )}
-    </div>
+        </TableBody>
+      </Table></ScrollTable>
   )
 }
 
@@ -156,35 +104,33 @@ function FindingsTable({ findings }: { findings: Finding[] }) {
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border">
-            <th className="text-left py-2 px-3 font-semibold text-foreground">#</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Severity</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Vuln Class</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Summary</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Status</th>
-          </tr>
-        </thead>
-        <tbody>
+    <ScrollTable framed={false}><Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>#</TableHead>
+            <TableHead>Severity</TableHead>
+            <TableHead>Class</TableHead>
+            <TableHead>Summary</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {active.map((f, i) => (
-            <tr key={f.id} className="border-b border-border">
-              <td className="py-1.5 px-3 text-muted-foreground">{i + 1}</td>
-              <td className="py-1.5 px-3">
+            <TableRow key={f.id}>
+              <TableCell className="text-muted-foreground">{i + 1}</TableCell>
+              <TableCell>
                 <Badge variant={severityVariant(f.severity)}>{f.severity}</Badge>
-              </td>
-              <td className="py-1.5 px-3 font-medium text-foreground">{f.vulnclass}</td>
-              <td className="py-1.5 px-3 text-muted-foreground max-w-md">
+              </TableCell>
+              <TableCell className="font-medium text-foreground">{f.vulnclass}</TableCell>
+              <TableCell className="min-w-64 whitespace-normal text-muted-foreground">
                 {f.summary}
-                {f.location && <div className="font-mono text-xs">{formatLocation(f.location)}</div>}
-              </td>
-              <td className="py-1.5 px-3 text-muted-foreground">{f.status}</td>
-            </tr>
+                {f.location && <div className="font-mono text-xs [overflow-wrap:anywhere]">{formatLocation(f.location)}</div>}
+              </TableCell>
+              <TableCell className="text-muted-foreground">{f.status}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </Table></ScrollTable>
   )
 }
 
@@ -205,46 +151,42 @@ function AssetInventory({ assets }: { assets: Asset[] }) {
 
   return (
     <div className="space-y-4">
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-border">
-              <th className="text-left py-2 px-3 font-semibold text-foreground">Type</th>
-              <th className="text-right py-2 px-3 font-semibold text-foreground">Count</th>
-            </tr>
-          </thead>
-          <tbody>
+      <ScrollTable framed={false}><Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Type</TableHead>
+              <TableHead className="text-right">Count</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {Array.from(byType).map(([type, list]) => (
-              <tr key={type} className="border-b border-border">
-                <td className="py-1.5 px-3 text-foreground">{type}</td>
-                <td className="py-1.5 px-3 text-right font-medium text-foreground">{list.length}</td>
-              </tr>
+              <TableRow key={type}>
+                <TableCell className="text-foreground">{type}</TableCell>
+                <TableCell className="text-right font-medium text-foreground">{list.length}</TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </TableBody>
+        </Table></ScrollTable>
 
       {Array.from(byType).map(([type, list]) => (
         <div key={type}>
           <h4 className="text-sm font-semibold text-foreground mb-1">{type}</h4>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border">
-                  <th className="text-left py-1.5 px-3 font-semibold text-foreground">ID</th>
-                  <th className="text-left py-1.5 px-3 font-semibold text-foreground">Label</th>
-                </tr>
-              </thead>
-              <tbody>
+          <ScrollTable framed={false}><Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>ID</TableHead>
+                  <TableHead>Label</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {list.map(a => (
-                  <tr key={a.id} className="border-b border-border">
-                    <td className="py-1 px-3 text-muted-foreground">{a.id}</td>
-                    <td className="py-1 px-3 text-foreground">{a.label}</td>
-                  </tr>
+                  <TableRow key={a.id}>
+                    <TableCell className="text-muted-foreground">{a.id}</TableCell>
+                    <TableCell className="text-foreground">{a.label}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table></ScrollTable>
         </div>
       ))}
     </div>
@@ -259,32 +201,30 @@ function ActivitySummary({ activity }: { activity: Activity[] }) {
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border">
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Time</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Tool</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Kind</th>
-            <th className="text-left py-2 px-3 font-semibold text-foreground">Summary</th>
-          </tr>
-        </thead>
-        <tbody>
+    <ScrollTable framed={false}><Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Time</TableHead>
+            <TableHead>Tool</TableHead>
+            <TableHead>Kind</TableHead>
+            <TableHead>Summary</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {significant.map(a => (
-            <tr key={a.id} className="border-b border-border">
-              <td className="py-1.5 px-3 text-muted-foreground whitespace-nowrap">
+            <TableRow key={a.id}>
+              <TableCell className="text-muted-foreground">
                 {a.created_at ? a.created_at.split('T')[0] : ''}
-              </td>
-              <td className="py-1.5 px-3 text-foreground">{a.tool}</td>
-              <td className="py-1.5 px-3">
+              </TableCell>
+              <TableCell className="text-foreground">{a.tool}</TableCell>
+              <TableCell>
                 <Badge variant={a.is_error ? 'critical' : 'default'}>{a.kind}</Badge>
-              </td>
-              <td className="py-1.5 px-3 text-muted-foreground max-w-lg truncate" title={a.summary}>{a.summary}</td>
-            </tr>
+              </TableCell>
+              <TableCell className="text-muted-foreground max-w-lg truncate" title={a.summary}>{a.summary}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </Table></ScrollTable>
   )
 }
 
@@ -294,29 +234,27 @@ function GoalsTable({ engagement }: { engagement: EngagementData }) {
   return (
     <div>
       <h3 className="text-base font-semibold text-foreground mb-2">Goals</h3>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-border">
-              <th className="text-left py-2 px-3 font-semibold text-foreground">Goal</th>
-              <th className="text-left py-2 px-3 font-semibold text-foreground">Status</th>
-            </tr>
-          </thead>
-          <tbody>
+      <ScrollTable framed={false}><Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Goal</TableHead>
+              <TableHead>Status</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {engagement.goals.map(g => {
               const label = goalLabel(g)
               return (
-                <tr key={g.id} className="border-b border-border">
-                  <td className="py-1.5 px-3 text-foreground">{label}</td>
-                  <td className="py-1.5 px-3">
+                <TableRow key={g.id}>
+                  <TableCell className="whitespace-normal text-foreground">{label}</TableCell>
+                  <TableCell>
                     <Badge variant={g.state === 'met' ? 'get' : 'default'}>{g.state}</Badge>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               )
             })}
-          </tbody>
-        </table>
-      </div>
+          </TableBody>
+        </Table></ScrollTable>
     </div>
   )
 }
@@ -335,7 +273,8 @@ export default function Report() {
   const hintsQ = useQuery({ queryKey: ['hints'], queryFn: getHints })
 
   const isLoading = engagementQ.isLoading || findingsQ.isLoading || assetsQ.isLoading || activityQ.isLoading || hintsQ.isLoading
-  const isError = engagementQ.isError || findingsQ.isError || assetsQ.isError || activityQ.isError || hintsQ.isError
+  const failed = [engagementQ, findingsQ, assetsQ, activityQ, hintsQ].filter(q => q.isError)
+  const missing = failed.some(q => !q.data)
 
   const rawEngagement = engagementQ.data
   const engagement = rawEngagement ? {
@@ -369,64 +308,53 @@ export default function Report() {
     toast.success('Report downloaded as HTML')
   }
 
-  if (isLoading) {
-    return (
-      <div className="p-6 space-y-6 animate-pulse">
-        <div className="h-6 w-48 rounded bg-muted" />
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {[1, 2, 3, 4].map(i => (
-            <div key={i} className="h-16 rounded-lg bg-muted" />
-          ))}
-        </div>
-        <div className="space-y-3">
-          {[1, 2, 3].map(i => (
-            <div key={i} className="h-20 rounded-lg bg-muted" />
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (isError) {
-    return (
-      <div className="p-6">
-        <p className="text-sm text-rose-700 dark:text-rose-400">
-          Failed to load report data. Check that all API endpoints are reachable.
-        </p>
-      </div>
-    )
-  }
-
   return (
-    <div className="space-y-6 p-3 md:p-6">
-      <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between print:hidden">
-        <h1 className="text-lg md:text-2xl font-semibold text-foreground">
-          Engagement Report
-        </h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={handleDownloadMarkdown} disabled={!engagement}>
-            <Download className="h-4 w-4 mr-1.5" />
-            Download Markdown
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleDownloadHtml} disabled={!engagement}>
-            <Download className="h-4 w-4 mr-1.5" />
-            Download HTML
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => window.print()}>
-            <Printer className="h-4 w-4 mr-1.5" />
-            Print
-          </Button>
-        </div>
-      </div>
+    <Page>
+      <PageHeader
+        title="Engagement report"
+        className="no-print print:hidden"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={handleDownloadMarkdown} disabled={isLoading || missing}>
+              <Download /> Markdown
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleDownloadHtml} disabled={isLoading || missing}>
+              <Download /> HTML
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => window.print()} disabled={isLoading || missing}>
+              <Printer /> Print
+            </Button>
+          </>
+        }
+      />
 
-      {findings.length > 0 && (
-        <ExecutiveSummary findings={findings} assetCount={assets.length} />
+      {failed.length > 0 && (
+        <ErrorNotice
+          what="report data"
+          error={failed[0].error!}
+          stale={!missing}
+          onRetry={() => failed.forEach(q => q.refetch())}
+          className="no-print print:hidden"
+        />
       )}
 
+      {isLoading ? (
+        <div role="status" aria-label="Loading report" className="space-y-8 rounded-lg border border-border p-4 md:p-8">
+          <div className="space-y-3 border-b border-border pb-6">
+            <Skeleton className="h-7 w-56" />
+            <Skeleton className="h-5 w-full max-w-md" />
+          </div>
+          <div className="grid gap-6 md:grid-cols-2">
+            <Skeleton className="h-64 rounded-lg" />
+            <Skeleton className="h-64 rounded-lg" />
+          </div>
+          <Skeleton className="h-64 rounded-lg" />
+        </div>
+      ) : (
+        !missing && (
       <div className="report-preview rounded-lg border border-border bg-background p-4 md:p-8 space-y-8">
-        {/* Title Block */}
         <div className="border-b border-border pb-6">
-          <h1 className="text-2xl font-bold text-foreground">Engagement Report</h1>
+          <h2 className="text-2xl font-bold text-foreground">Engagement Report</h2>
           {engagement?.goal && (
             <p className="mt-2 text-lg text-foreground">{engagement.goal}</p>
           )}
@@ -436,47 +364,43 @@ export default function Report() {
           <p className="mt-2 text-xs text-muted-foreground">Generated: {now}</p>
         </div>
 
-        {/* Executive Summary */}
         <section>
-          <h2 className="text-xl font-semibold text-foreground mb-4">Executive Summary</h2>
+          <h2 className="text-lg font-semibold text-foreground mb-3">Executive Summary</h2>
           <div className="grid gap-6 md:grid-cols-2">
             <div className="rounded-lg border border-border overflow-hidden">
-              <div className="bg-muted dark:bg-slate-800 px-3 py-2">
+              <div className="border-b border-border bg-muted px-3 py-2">
                 <h3 className="text-sm font-semibold text-foreground">Findings by Severity</h3>
               </div>
               <SeverityTable findings={findings} />
             </div>
             {engagement && (
               <div className="rounded-lg border border-border overflow-hidden">
-                <div className="bg-muted dark:bg-slate-800 px-3 py-2">
+                <div className="border-b border-border bg-muted px-3 py-2">
                   <h3 className="text-sm font-semibold text-foreground">Key Statistics</h3>
                 </div>
-                <StatsTable engagement={engagement} assets={assets} />
+                <StatsTable engagement={engagement} assets={assets} findings={findings} />
               </div>
             )}
           </div>
         </section>
 
-        {/* Findings */}
         <section>
-          <h2 className="text-xl font-semibold text-foreground mb-4">Findings</h2>
+          <h2 className="text-lg font-semibold text-foreground mb-3">Findings</h2>
           <div className="rounded-lg border border-border overflow-hidden">
             <FindingsTable findings={findings} />
           </div>
         </section>
 
-        {/* Asset Inventory */}
         <section>
-          <h2 className="text-xl font-semibold text-foreground mb-4">Asset Inventory</h2>
+          <h2 className="text-lg font-semibold text-foreground mb-3">Asset Inventory</h2>
           <div className="rounded-lg border border-border p-3 md:p-4 overflow-hidden">
             <AssetInventory assets={assets} />
           </div>
         </section>
 
-        {/* Coverage and Methodology */}
         {engagement && (
           <section>
-            <h2 className="text-xl font-semibold text-foreground mb-4">Coverage and Methodology</h2>
+            <h2 className="text-lg font-semibold text-foreground mb-3">Coverage and Methodology</h2>
             <div className="rounded-lg border border-border p-3 md:p-4 space-y-4">
               <GoalsTable engagement={engagement} />
               {engagement.hints.length > 0 && (
@@ -495,14 +419,15 @@ export default function Report() {
           </section>
         )}
 
-        {/* Activity Summary */}
         <section>
-          <h2 className="text-xl font-semibold text-foreground mb-4">Activity Summary</h2>
+          <h2 className="text-lg font-semibold text-foreground mb-3">Activity Summary</h2>
           <div className="rounded-lg border border-border overflow-hidden">
             <ActivitySummary activity={activity} />
           </div>
         </section>
       </div>
-    </div>
+        )
+      )}
+    </Page>
   )
 }

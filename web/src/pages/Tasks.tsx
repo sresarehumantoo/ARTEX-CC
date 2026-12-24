@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Crosshair, Layers, RotateCcw, Server, Shield, Target } from 'lucide-react'
+import { Activity as ActivityIcon, Crosshair, Layers, Lightbulb, RotateCcw, Server, Shield, Target } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge, severityVariant } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -10,7 +10,14 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '../components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Textarea } from '../components/ui/textarea'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { EmbeddedPage, Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { StatCard } from '../components/StatCard'
+import { StatCardsSkeleton } from '../components/skeletons/StatCardsSkeleton'
 import { StatusBadge } from '../components/StatusBadge'
+import { TimeAgo } from '../components/TimeAgo'
+import { Skeleton } from '../components/ui/skeleton'
 import { WrapupControl } from '../components/WrapupControl'
 import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
 import { addScope, approveScope, deleteScope, getScope, SCOPE_KINDS, type ScopeEntry } from '../lib/api/scope'
@@ -52,23 +59,19 @@ function hintText(h: GraphNode): string {
   return loose.label || loose.text || (h.payload?.text as string) || `Hint #${h.id}`
 }
 
-function StatCard({ icon: Icon, title, children }: { icon: typeof Server; title: string; children: React.ReactNode }) {
+function ListSkeleton({ label }: { label: string }) {
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center gap-2">
-          <Icon className="h-4 w-4 text-muted-foreground" />
-          <CardTitle>{title}</CardTitle>
-        </div>
-      </CardHeader>
-      <CardContent>{children}</CardContent>
-    </Card>
+    <div role="status" aria-label={label} className="space-y-3 py-1">
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-4 w-1/2" />
+      <Skeleton className="h-4 w-2/3" />
+    </div>
   )
 }
 
-function OverviewTab({ task }: { task: TaskSummary | undefined }) {
+function OverviewTab({ task, loading }: { task: TaskSummary | undefined; loading: boolean }) {
   const engagement = useQuery({ queryKey: ['engagement'], queryFn: getEngagement, refetchInterval: 10_000 })
-  const activity = useQuery({ queryKey: ['activity', 5], queryFn: () => getActivity({ limit: '5' }) })
+  const activity = useQuery({ queryKey: ['activity', 5], queryFn: () => getActivity({ limit: '5' }), refetchInterval: 10_000 })
 
   const e = engagement.data
   const counts: Record<string, number> = {}
@@ -84,10 +87,14 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
       <Card>
         <CardContent>
           <div className="flex items-start gap-3">
-            <Crosshair className="mt-1 h-6 w-6 shrink-0 text-emerald-500" />
+            <Crosshair className="mt-0.5 size-5 shrink-0 text-emerald-600 dark:text-emerald-500" />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-semibold text-foreground">{task?.title || e?.goal || 'Engagement'}</h2>
+                {loading ? (
+                  <Skeleton className="h-6 w-64 max-w-full" />
+                ) : (
+                  <h2 className="text-lg font-semibold text-foreground">{task?.title || e?.goal || 'Engagement'}</h2>
+                )}
                 {task && <StatusBadge domain="task" value={task.status} dot />}
               </div>
               {e?.description && <p className="mt-1 text-sm text-muted-foreground">{e.description}</p>}
@@ -104,29 +111,35 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <StatCard icon={Shield} title="Findings">
-          <div className="text-3xl font-bold text-foreground">{task?.stats.findings ?? 0}</div>
-          {severities.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {severities.map((s) => (
-                <Badge key={s} variant={severityVariant(s)}>
-                  {counts[s]} {s}
-                </Badge>
-              ))}
-            </div>
-          )}
-        </StatCard>
-        <StatCard icon={Server} title="Assets">
-          <div className="text-3xl font-bold text-foreground">{task?.stats.assets ?? 0}</div>
-        </StatCard>
-        <StatCard icon={Layers} title="Coverage">
-          <div className="text-3xl font-bold text-foreground">{task?.stats.coverage_pct ?? 0}%</div>
-          <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
-            <div className="h-full bg-emerald-500" style={{ width: `${task?.stats.coverage_pct ?? 0}%` }} />
-          </div>
-        </StatCard>
-      </div>
+      {loading ? (
+        <StatCardsSkeleton count={3} className="grid gap-3 sm:grid-cols-3" />
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <StatCard icon={Shield} title="Findings" value={task?.stats.findings}>
+            {severities.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {severities.map((s) => (
+                  <Badge key={s} variant={severityVariant(s)}>
+                    {counts[s]} {s}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </StatCard>
+          <StatCard icon={Server} title="Assets" value={task?.stats.assets} />
+          <StatCard icon={Layers} title="Coverage" value={task && `${task.stats.coverage_pct}%`}>
+            {task && (
+              <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted">
+                <div className="h-full bg-emerald-500" style={{ width: `${task.stats.coverage_pct}%` }} />
+              </div>
+            )}
+          </StatCard>
+        </div>
+      )}
+
+      {engagement.isError && (
+        <ErrorNotice what="the engagement" error={engagement.error} stale={!!e} onRetry={() => engagement.refetch()} />
+      )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card>
@@ -137,8 +150,10 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
             </div>
           </CardHeader>
           <CardContent>
-            {goals.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No goals recorded.</p>
+            {!e ? (
+              engagement.isPending ? <ListSkeleton label="Loading goals" /> : <p className="text-sm text-muted-foreground">Goals load with the engagement.</p>
+            ) : goals.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No goals recorded yet.</p>
             ) : (
               <div className="space-y-2">
                 {goals.map((g) => (
@@ -156,22 +171,27 @@ function OverviewTab({ task }: { task: TaskSummary | undefined }) {
 
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <CardTitle>Recent Activity</CardTitle>
-              <Link to="/activity" className="text-xs text-muted-foreground hover:text-foreground">
+            <div className="flex items-center gap-2">
+              <ActivityIcon className="size-4 text-muted-foreground" />
+              <CardTitle>Recent activity</CardTitle>
+              <Link to="/activity" className="ml-auto rounded text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
                 View all
               </Link>
             </div>
           </CardHeader>
           <CardContent>
-            {(activity.data ?? []).length === 0 ? (
-              <p className="text-sm text-muted-foreground">No recent activity.</p>
-            ) : (
+            {activity.isPending && <ListSkeleton label="Loading activity" />}
+            {activity.isError && (
+              <ErrorNotice what="activity" error={activity.error} stale={!!activity.data} onRetry={() => activity.refetch()} />
+            )}
+            {activity.data?.length === 0 && <p className="text-sm text-muted-foreground">Nothing yet. Tool calls by agents appear here.</p>}
+            {activity.data && activity.data.length > 0 && (
               <ul className="space-y-1.5">
-                {activity.data!.map((a) => (
+                {activity.data.map((a) => (
                   <li key={a.id} className="flex items-baseline gap-2 text-sm">
                     <span className="shrink-0 text-xs font-medium text-foreground">{a.tool}</span>
-                    <span className="truncate text-muted-foreground">{a.summary}</span>
+                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={a.summary}>{a.summary}</span>
+                    {a.created_at && <TimeAgo ts={a.created_at} className="shrink-0 text-xs text-muted-foreground" />}
                   </li>
                 ))}
               </ul>
@@ -301,15 +321,19 @@ export function HintsTab() {
           if (t) add.mutate(t)
         }}
       >
-        <Input value={text} onChange={(ev) => setText(ev.target.value)} placeholder="Add a hint for the agent" />
+        <Input value={text} onChange={(ev) => setText(ev.target.value)} placeholder="Add a hint for the agent" aria-label="Hint" />
         <Button type="submit" disabled={add.isPending || !text.trim()}>
           Add
         </Button>
       </form>
       <Card>
         <CardContent>
-          {hints.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No hints yet.</p>
+          {hintsQuery.isPending ? (
+            <ListSkeleton label="Loading hints" />
+          ) : hintsQuery.isError && !hintsQuery.data ? (
+            <ErrorNotice what="hints" error={hintsQuery.error} onRetry={() => hintsQuery.refetch()} />
+          ) : hints.length === 0 ? (
+            <EmptyState icon={Lightbulb} title="No hints yet" description="A hint steers the agents: they see it on their next overview call." className="py-6" />
           ) : (
             <ul className="divide-y divide-border">
               {hints.map(hintRow)}
@@ -383,15 +407,15 @@ export function ScopeTab() {
           </Badge>
         )}
         {e.reason && <p className="text-xs text-muted-foreground">{e.reason}</p>}
-        {e.ignored && <p className="text-xs text-rose-500">Ignored by scope checks: {e.ignored}</p>}
+        {e.ignored && <p className="text-xs text-rose-700 dark:text-rose-400">Ignored by scope checks: {e.ignored}</p>}
       </div>
       <div className="flex shrink-0 gap-2">
         {e.pending && (
-          <Button size="xs" disabled={busy} onClick={() => approve.mutate(e)}>
+          <Button size="sm" disabled={busy} onClick={() => approve.mutate(e)}>
             Approve
           </Button>
         )}
-        <Button size="xs" variant={e.pending ? 'destructive' : 'outline'} disabled={busy} onClick={() => remove.mutate(e)}>
+        <Button size="sm" variant={e.pending ? 'destructive' : 'outline'} disabled={busy} onClick={() => remove.mutate(e)}>
           {e.pending ? 'Decline' : 'Remove'}
         </Button>
       </div>
@@ -420,8 +444,8 @@ export function ScopeTab() {
             ))}
           </SelectContent>
         </SelectRoot>
-        <Input className="min-w-40 flex-1" value={value} onChange={(ev) => setValue(ev.target.value)} placeholder="example.com, 10.0.0.0/24 or company name" />
-        <Input className="min-w-40 flex-1" value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder="Reason (optional)" />
+        <Input className="min-w-40 flex-1" value={value} onChange={(ev) => setValue(ev.target.value)} placeholder="example.com, 10.0.0.0/24 or company name" aria-label="Value" />
+        <Input className="min-w-40 flex-1" value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder="Reason (optional)" aria-label="Reason" />
         <Button type="submit" disabled={add.isPending || !value.trim()}>
           Add
         </Button>
@@ -440,13 +464,15 @@ export function ScopeTab() {
       <Card>
         <CardContent>
           {scope.isError ? (
-            <p className="text-sm text-rose-500">Failed to load scope: {scope.error.message}</p>
-          ) : scope.isPending ? null : enforced.length === 0 ? (
+            <ErrorNotice what="scope" error={scope.error} onRetry={() => scope.refetch()} />
+          ) : scope.isPending ? (
+            <ListSkeleton label="Loading scope" />
+          ) : enforced.length === 0 ? (
             <p className="text-sm text-muted-foreground">No scope entries. Every target is allowed until the first host entry is added.</p>
           ) : (
             <>
               {ignored > 0 && (
-                <p className="text-sm text-rose-500">
+                <p className="text-sm text-rose-700 dark:text-rose-400">
                   {ignored === 1 ? '1 entry is' : `${ignored} entries are`} too broad to enforce and ignored by scope checks. Remove{' '}
                   {ignored === 1 ? 'it' : 'them'} or replace {ignored === 1 ? 'it' : 'them'} with narrower entries.
                 </p>
@@ -461,7 +487,7 @@ export function ScopeTab() {
 }
 
 function TabFallback() {
-  return <div className="h-48 animate-pulse rounded-lg bg-muted" />
+  return <Skeleton role="status" aria-label="Loading" className="h-48 rounded-lg" />
 }
 
 export default function Tasks() {
@@ -469,19 +495,13 @@ export default function Tasks() {
   const task = tasks.data?.[0]
 
   return (
-    <div className="space-y-4 p-3 md:p-6">
-      <h1 className="text-lg font-semibold text-foreground md:text-2xl">Tasks</h1>
+    <Page>
+      <PageHeader title="Tasks" />
 
-      {tasks.isError && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 dark:border-rose-800/50 dark:bg-rose-900/20">
-          <p className="text-sm text-rose-600 dark:text-rose-400">
-            Failed to load task: {(tasks.error as Error).message}
-          </p>
-        </div>
-      )}
+      {tasks.isError && <ErrorNotice what="the task" error={tasks.error} stale={!!tasks.data} onRetry={() => tasks.refetch()} />}
 
       <Tabs defaultValue="overview">
-        <div className="overflow-x-auto">
+        <ScrollTable framed={false}>
           <TabsList>
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="findings">Findings</TabsTrigger>
@@ -491,29 +511,37 @@ export default function Tasks() {
             <TabsTrigger value="hints">Hints</TabsTrigger>
             <TabsTrigger value="scope">Scope</TabsTrigger>
           </TabsList>
-        </div>
+        </ScrollTable>
         <TabsContent value="overview">
-          <OverviewTab task={task} />
+          <OverviewTab task={task} loading={tasks.isPending} />
         </TabsContent>
         <TabsContent value="findings">
-          <Suspense fallback={<TabFallback />}>
-            <Findings />
-          </Suspense>
+          <EmbeddedPage>
+            <Suspense fallback={<TabFallback />}>
+              <Findings />
+            </Suspense>
+          </EmbeddedPage>
         </TabsContent>
         <TabsContent value="assets">
-          <Suspense fallback={<TabFallback />}>
-            <Assets />
-          </Suspense>
+          <EmbeddedPage>
+            <Suspense fallback={<TabFallback />}>
+              <Assets />
+            </Suspense>
+          </EmbeddedPage>
         </TabsContent>
         <TabsContent value="coverage">
-          <Suspense fallback={<TabFallback />}>
-            <Coverage />
-          </Suspense>
+          <EmbeddedPage>
+            <Suspense fallback={<TabFallback />}>
+              <Coverage />
+            </Suspense>
+          </EmbeddedPage>
         </TabsContent>
         <TabsContent value="activity">
-          <Suspense fallback={<TabFallback />}>
-            <Activity />
-          </Suspense>
+          <EmbeddedPage>
+            <Suspense fallback={<TabFallback />}>
+              <Activity />
+            </Suspense>
+          </EmbeddedPage>
         </TabsContent>
         <TabsContent value="hints">
           <HintsTab />
@@ -522,6 +550,6 @@ export default function Tasks() {
           <ScopeTab />
         </TabsContent>
       </Tabs>
-    </div>
+    </Page>
   )
 }
