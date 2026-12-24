@@ -21,7 +21,7 @@ ARTEX_TEST_PG="postgres://localhost/ccartex_test" go test -p 1 ./store/... ./api
 ## Project structure
 
 ```
-cmd/artex-cc/      CLI entrypoint: serve, init, health, tools, identity, web-info, wrapup, traffic, completion, version (plus internal hook, exec-shell)
+cmd/artex-cc/      CLI entrypoint: serve, init, health, tools, identity, web-info, wrapup, traffic, claude-account, credentials, claude-login-server, completion, version (plus internal hook, exec-shell)
 store/             PostgreSQL data layer (assets, graph, findings, credentials, coverage)
 store/migrations/  Numbered SQL migrations, embedded at build time
 mcpserver/         MCP protocol server (stdio and HTTP transports)
@@ -42,7 +42,9 @@ report/            Markdown report generation with quality analysis
 egress/            Per-host pacing (ARTEX_NOISE_PROFILE) for proxy traffic and the enrich HTTP probe
 enrich/            DNS and HTTP enrichment logic
 ingest/            Scanner output parsers (nmap, nuclei, httpx, ffuf, masscan)
+redact/            Masks secrets in text and JSON, for ARTEX_MCP_MASK_CREDENTIALS
 internal/fsperm/   Restricts files written by earlier versions to their owner
+internal/hostname/ Tells host names from file names in commands, for the scope checks
 wordlists/         ffuf wordlists, installed in /opt/wordlists in the Docker image
 eval/              Evaluation harness
 ```
