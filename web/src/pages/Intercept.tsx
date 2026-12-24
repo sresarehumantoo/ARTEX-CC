@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListChecks, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  approvalPollInterval,
   createInterceptRule,
   decideApproval,
   deleteInterceptRule,
@@ -18,6 +19,7 @@ import {
 import { toneClasses, type Tone } from '../lib/status'
 import { truncate } from '../lib/format'
 import { cn } from '../lib/utils'
+import { ApprovalTimeLeft } from '../components/chat/ApprovalTimeLeft'
 import { EmptyState, ErrorNotice } from '../components/DataStates'
 import { Page, PageHeader } from '../components/layout/PageHeader'
 import { ScrollTable } from '../components/ScrollTable'
@@ -362,7 +364,12 @@ function ApprovalRow({
       <TableCell className="hidden text-muted-foreground sm:table-cell"><TimeAgo ts={approval.created_at} /></TableCell>
       <TableCell className="pr-3">
         {pending ? (
-          <div className="flex justify-end gap-1.5 max-sm:flex-col">
+          <div className="flex items-center justify-end gap-1.5 max-sm:flex-col max-sm:items-stretch">
+            {approval.deadline !== undefined && (
+              <span className="mr-1.5 text-muted-foreground max-sm:mr-0 max-sm:text-right">
+                <ApprovalTimeLeft deadline={approval.deadline} toolName={approval.tool_name} />
+              </span>
+            )}
             <Button
               size="sm"
               disabled={busy}
@@ -391,7 +398,7 @@ function ApprovalsTab() {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['approvals'],
     queryFn: () => getApprovals(),
-    refetchInterval: 5000,
+    refetchInterval: q => approvalPollInterval(q.state.data, 5000),
   })
 
   const decide = useMutation({
@@ -469,7 +476,11 @@ function ApprovalsTab() {
 }
 
 export default function Intercept() {
-  const { data } = useQuery({ queryKey: ['approvals'], queryFn: () => getApprovals(), refetchInterval: 5000 })
+  const { data } = useQuery({
+    queryKey: ['approvals'],
+    queryFn: () => getApprovals(),
+    refetchInterval: q => approvalPollInterval(q.state.data, 5000),
+  })
   const pendingCount = (data ?? []).filter(a => a.status === 'pending').length
 
   return (

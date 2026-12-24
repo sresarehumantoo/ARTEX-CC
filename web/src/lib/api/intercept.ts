@@ -31,6 +31,10 @@ export interface Approval {
   decided_by: string
   decided_at: string
   created_at: string
+  expires_at?: string
+  expires_in_ms?: number
+  // When the wait ends by this browser's clock.
+  deadline?: number
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -71,7 +75,16 @@ export function deleteInterceptRule(id: string) {
 
 export async function getApprovals(status?: ApprovalStatus) {
   const qs = status ? `?status=${status}` : ''
-  return (await request<Approval[] | null>(`/api/approvals${qs}`)) ?? []
+  const list = (await request<Approval[] | null>(`/api/approvals${qs}`)) ?? []
+  const now = Date.now()
+  return list.map(a => (a.expires_in_ms === undefined ? a : { ...a, deadline: now + a.expires_in_ms }))
+}
+
+// Polls every `every` ms, or sooner to ask for the outcome as soon as a wait ends.
+export function approvalPollInterval(list: Approval[] | undefined, every: number) {
+  const now = Date.now()
+  const next = Math.min(...(list ?? []).filter(a => a.status === 'pending').map(a => (a.deadline ?? Infinity) - now + 200))
+  return Math.min(every, Math.max(1000, next))
 }
 
 export function decideApproval(id: string, action: 'approve' | 'deny') {
