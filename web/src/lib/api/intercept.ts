@@ -1,6 +1,6 @@
 export type RuleScope = 'tool_name' | 'input' | 'risk' | 'signal'
 export type RuleAction = 'allow' | 'ask' | 'deny'
-export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired'
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'unknown'
 
 export interface RiskReport {
   score: number

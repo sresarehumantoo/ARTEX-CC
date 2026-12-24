@@ -9,7 +9,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/api"
 )
 
 // cmdHook runs the runner's Claude Code hooks. pre-tool-use passes a
@@ -49,6 +50,9 @@ func runPreToolUseHook(stdin io.Reader, stderr io.Writer, hookURL, tokenFile str
 	return 0
 }
 
+// hookDeadline is a variable so tests need not wait it out.
+var hookDeadline = api.HookDeadline
+
 func askHook(hookURL, tokenFile, tool, cwd string, input json.RawMessage) (string, string, error) {
 	token, err := os.ReadFile(tokenFile) //nolint:gosec // the runner names its own token file
 	if err != nil {
@@ -61,7 +65,7 @@ func askHook(hookURL, tokenFile, tool, cwd string, input json.RawMessage) (strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Artex-Runner-Token", strings.TrimSpace(string(token)))
-	resp, err := (&http.Client{Timeout: time.Hour}).Do(req)
+	resp, err := (&http.Client{Timeout: hookDeadline}).Do(req)
 	if err != nil {
 		return "", "", err
 	}

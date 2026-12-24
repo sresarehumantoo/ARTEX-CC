@@ -1331,7 +1331,7 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 		return deny("Denied by the operator's intercept rule " + ruleLabel(rule) + "."), nil
 	case "ask":
 		defer runner.busy(call.Conversation)()
-		return a.awaitApproval(ctx, call, rule, risk, runner.processDone(call.Conversation))
+		return a.awaitApproval(ctx, runner, call, rule, risk)
 	}
 	return hookDecision{Decision: "allow"}, nil
 }
@@ -1492,7 +1492,10 @@ func (a *API) changesState(tool string) bool {
 // awaitApproval queues the call for the operator, shows it in the
 // conversation, and waits for the decision, the approval timeout, or the
 // end of the conversation's process, which a hold or a stop brings about.
-func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptRule, risk *RiskReport, stopped <-chan struct{}) (hookDecision, error) {
+// When the hook goes away first, nothing here says whether the call ran, and
+// the approval ends as unknown.
+func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, rule *InterceptRule, risk *RiskReport) (hookDecision, error) {
+	done := runner.processDone(call.Conversation)
 	ap := Approval{
 		ID:             newInterceptID("a"),
 		ConversationID: call.Conversation,
@@ -1532,6 +1535,10 @@ func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptR
 	}
 	t := time.NewTimer(timeout)
 	defer t.Stop()
+	stopped := func() (hookDecision, error) {
+		a.closeApproval(ap.ID, "expired", "stopped")
+		return deny("The conversation was stopped while this " + call.ToolName + " call waited for approval."), nil
+	}
 	select {
 	case status := <-wake:
 		if status == "approved" {
@@ -1539,18 +1546,20 @@ func (a *API) awaitApproval(ctx context.Context, call toolCall, rule *InterceptR
 		}
 		return deny("The operator denied this " + call.ToolName + " call."), nil
 	case <-t.C:
-		a.expireApproval(ap.ID, "timeout")
+		a.closeApproval(ap.ID, "expired", "timeout")
 		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. Ask the operator before trying it again.", timeout, call.ToolName)), nil
-	case <-stopped:
-		a.expireApproval(ap.ID, "stopped")
-		return deny("The conversation was stopped while this " + call.ToolName + " call waited for approval."), nil
+	case <-done:
+		return stopped()
 	case <-ctx.Done():
-		a.expireApproval(ap.ID, "timeout")
+		if runner.stopping(call.Conversation) {
+			return stopped()
+		}
+		a.closeApproval(ap.ID, "unknown", "disconnected")
 		return deny("The approval request was abandoned."), nil
 	}
 }
 
-func (a *API) expireApproval(id, by string) {
+func (a *API) closeApproval(id, status, by string) {
 	interceptMu.Lock()
 	defer interceptMu.Unlock()
 	list, err := a.loadApprovals()
@@ -1559,11 +1568,11 @@ func (a *API) expireApproval(id, by string) {
 	}
 	for i := range list {
 		if list[i].ID == id && list[i].Status == "pending" {
-			list[i].Status = "expired"
+			list[i].Status = status
 			list[i].DecidedBy = by
 			list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
 			if err := a.files.WriteJSON(approvalsPath, list); err != nil {
-				slog.Warn("expiring an approval", "id", id, "err", err)
+				slog.Warn("closing an approval", "id", id, "err", err)
 				return
 			}
 			if payload, err := json.Marshal(list[i]); err == nil {

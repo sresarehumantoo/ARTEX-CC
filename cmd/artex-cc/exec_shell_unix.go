@@ -84,7 +84,11 @@ func cmdExecShell(args []string) {
 			execShellFail(126, err)
 		}
 	}
-	execShellFail(126, syscall.Exec(shell, []string{"bash", "-c", args[0]}, env)) //nolint:gosec // the command is the agent's Bash call
+	// Bash reads ~/.bashrc, here a file in the workspace, even for -c when its
+	// stdin is a socket and SHLVL is unset, so --norc covers this one and SHLVL
+	// those the command starts.
+	env = append(env, "SHLVL=1")
+	execShellFail(126, syscall.Exec(shell, []string{"bash", "--norc", "-c", args[0]}, env)) //nolint:gosec // the command is the agent's Bash call
 }
 
 func execShellFail(code int, err error) {

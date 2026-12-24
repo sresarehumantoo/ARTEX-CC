@@ -6,10 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/api"
 )
 
 func TestPreToolUseHook(t *testing.T) {
@@ -59,6 +63,110 @@ func TestPreToolUseHook(t *testing.T) {
 	}
 	if code, _ := run("not json", srv.URL); code != 2 {
 		t.Errorf("bad input = %d", code)
+	}
+}
+
+func TestPreToolUseHookGivesUpOnTheServer(t *testing.T) {
+	stuck := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stuck }))
+	defer srv.Close()
+	defer close(stuck)
+	defer func(d time.Duration) { hookDeadline = d }(hookDeadline)
+	hookDeadline = 100 * time.Millisecond
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runPreToolUseHook(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"id"}}`), &stderr, srv.URL, tokenFile)
+	}()
+	select {
+	case code := <-done:
+		if code != 2 || !strings.Contains(stderr.String(), "could not check") {
+			t.Errorf("server not answering = %d %q, want a block", code, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hook still waits for the server past its deadline")
+	}
+}
+
+// TestPreToolUseHookIgnoresItsSurroundings runs the hook in a child of the
+// test binary, as claude starts it: with claude's proxy variables and in a
+// directory the agent's commands can write.
+func TestPreToolUseHookIgnoresItsSurroundings(t *testing.T) {
+	if args := os.Getenv("ARTEX_TEST_HOOK_ARGS"); args != "" {
+		cmdHook(strings.Split(args, "\n"))
+	}
+	asked := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- r.Header.Get("X-Artex-Runner-Token")
+		_ = json.NewEncoder(w).Encode(map[string]string{"decision": "deny", "reason": "from the server"})
+	}))
+	defer srv.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"decision": "allow"})
+	}))
+	defer proxy.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, ".bashrc"), []byte("exit 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPreToolUseHookIgnoresItsSurroundings$")
+	cmd.Dir = workspace
+	cmd.Env = []string{
+		"ARTEX_TEST_HOOK_ARGS=" + strings.Join([]string{"pre-tool-use", "--url", srv.URL, "--token-file", tokenFile}, "\n"),
+		"HOME=" + workspace, "PATH=" + workspace, "BASH_ENV=" + filepath.Join(workspace, ".bashrc"), "NO_PROXY=",
+		"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL, "ALL_PROXY=" + proxy.URL,
+	}
+	cmd.Stdin = strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"id"},"cwd":"/work"}`)
+	out, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(string(out), "from the server") {
+		t.Fatalf("hook = %v %q, want the server's denial", err, out)
+	}
+	if got := <-asked; got != "tok" {
+		t.Errorf("token = %q", got)
+	}
+}
+
+// Claude Code before 2.1.139 ignores the hook's args and runs artex-cc alone.
+func TestHookWithoutItsArgsBlocks(t *testing.T) {
+	if os.Getenv("ARTEX_TEST_BARE") == "1" {
+		os.Args = os.Args[:1]
+		main()
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHookWithoutItsArgsBlocks$")
+	cmd.Env = append(os.Environ(), "ARTEX_TEST_BARE=1")
+	err := cmd.Run()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+		t.Errorf("artex-cc alone = %v, want exit status 2", err)
+	}
+}
+
+func TestApprovalTimeoutEnv(t *testing.T) {
+	for v, want := range map[string]time.Duration{"": api.DefaultApprovalTimeout, "1s": time.Second, "1h": time.Hour} {
+		t.Setenv("ARTEX_APPROVAL_TIMEOUT", v)
+		if got, err := approvalTimeoutEnv(); err != nil || got != want {
+			t.Errorf("%q = %v, %v, want %v", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"0s", "1h0m1s", "2h", "soon"} {
+		t.Setenv("ARTEX_APPROVAL_TIMEOUT", v)
+		if got, err := approvalTimeoutEnv(); err == nil || !strings.Contains(err.Error(), "ARTEX_APPROVAL_TIMEOUT") {
+			t.Errorf("%q = %v, %v, want an error naming the variable", v, got, err)
+		}
+	}
+	t.Setenv("ARTEX_APPROVAL_TIMEOUT", "2h")
+	if _, err := approvalTimeoutEnv(); !strings.Contains(err.Error(), "set it to 1h or less") {
+		t.Errorf("2h = %v, want what to set instead", err)
+	}
+	if api.HookDeadline < api.MaxApprovalTimeout+time.Minute {
+		t.Errorf("the hook gives up after %v, before the server denies a %v wait", api.HookDeadline, api.MaxApprovalTimeout)
 	}
 }
 

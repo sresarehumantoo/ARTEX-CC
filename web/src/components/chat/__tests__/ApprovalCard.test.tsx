@@ -47,4 +47,9 @@ describe('ApprovalCard', () => {
     expect(await screen.findByText('Expired')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
+
+  it('says when the outcome is unknown', async () => {
+    renderCard('unknown')
+    expect(await screen.findByText('Outcome unknown')).toBeInTheDocument()
+  })
 })
