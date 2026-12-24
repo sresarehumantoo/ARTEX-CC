@@ -1,21 +1,32 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Clipboard, Download, Globe, Terminal, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Clipboard, Download, Globe, SearchX, SlidersHorizontal, Terminal, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { SearchField } from '../components/SearchField'
+import { SortHead } from '../components/SortHead'
+import { TimeAgo } from '../components/TimeAgo'
 import { Badge, type BadgeVariant } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
-import { ScrollArea } from '../components/ui/scroll-area'
 import { Select } from '../components/ui/select'
+import { Skeleton } from '../components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
 import { exportTrafficCSV } from '../lib/export'
-import type { TrafficExchange } from '../lib/types'
-import { cn, formatBytes, relativeTime } from '../lib/utils'
+import { selectedRow } from '../lib/status'
+import type { TrafficExchange, TrafficPage } from '../lib/types'
+import { cn, formatBytes } from '../lib/utils'
 
 const PAGE_SIZE = 50
+const MIN_DETAIL_HEIGHT = 200
+const MAX_DETAIL_HEIGHT = 800
+const RESIZE_STEP = 40
 
 const METHOD_VARIANT: Record<string, BadgeVariant> = {
   GET: 'get',
@@ -33,6 +44,17 @@ function statusColor(code: number): string {
   return 'text-muted-foreground'
 }
 
+function useDebounced(value: string): string {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), 300)
+    return () => clearTimeout(timer)
+  }, [value])
+  return debounced
+}
+
+const clampHeight = (h: number) => Math.max(MIN_DETAIL_HEIGHT, Math.min(MAX_DETAIL_HEIGHT, h))
+
 export default function Traffic() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [host, setHost] = useState(searchParams.get('host') ?? '')
@@ -44,62 +66,21 @@ export default function Traffic() {
   const [respMax, setRespMax] = useState('')
   const [identity, setIdentity] = useState(searchParams.get('identity') ?? '')
   const [tag, setTag] = useState(searchParams.get('tag') ?? '')
+  const [showFilters, setShowFilters] = useState(false)
   const [sortCol, setSortCol] = useState('')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | ''>('')
-  const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [debouncedHost, setDebouncedHost] = useState('')
-  const [debouncedStatus, setDebouncedStatus] = useState('')
-  const [debouncedRespMin, setDebouncedRespMin] = useState('')
-  const [debouncedRespMax, setDebouncedRespMax] = useState('')
-  const [debouncedIdentity, setDebouncedIdentity] = useState('')
+  const debouncedQuery = useDebounced(query)
+  const debouncedHost = useDebounced(host)
+  const debouncedStatus = useDebounced(statusInput)
+  const debouncedRespMin = useDebounced(respMin)
+  const debouncedRespMax = useDebounced(respMax)
+  const debouncedIdentity = useDebounced(identity)
   const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(
     searchParams.get('selected'),
   )
-  const [detailHeight, setDetailHeight] = useState(400)
-
-  const queryTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const hostTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const statusTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const respMinTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const respMaxTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const identityTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-
-  useEffect(() => {
-    clearTimeout(queryTimer.current)
-    queryTimer.current = setTimeout(() => setDebouncedQuery(query), 300)
-    return () => clearTimeout(queryTimer.current)
-  }, [query])
-
-  useEffect(() => {
-    clearTimeout(hostTimer.current)
-    hostTimer.current = setTimeout(() => setDebouncedHost(host), 300)
-    return () => clearTimeout(hostTimer.current)
-  }, [host])
-
-  useEffect(() => {
-    clearTimeout(statusTimer.current)
-    statusTimer.current = setTimeout(() => setDebouncedStatus(statusInput), 300)
-    return () => clearTimeout(statusTimer.current)
-  }, [statusInput])
-
-  useEffect(() => {
-    clearTimeout(respMinTimer.current)
-    respMinTimer.current = setTimeout(() => setDebouncedRespMin(respMin), 300)
-    return () => clearTimeout(respMinTimer.current)
-  }, [respMin])
-
-  useEffect(() => {
-    clearTimeout(respMaxTimer.current)
-    respMaxTimer.current = setTimeout(() => setDebouncedRespMax(respMax), 300)
-    return () => clearTimeout(respMaxTimer.current)
-  }, [respMax])
-
-  useEffect(() => {
-    clearTimeout(identityTimer.current)
-    identityTimer.current = setTimeout(() => setDebouncedIdentity(identity), 300)
-    return () => clearTimeout(identityTimer.current)
-  }, [identity])
+  const [detailHeight, setDetailHeight] = useState(360)
+  const [pane, setPane] = useState<'request' | 'response'>('request')
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -138,23 +119,25 @@ export default function Traffic() {
     [debouncedHost, method, debouncedStatus, debouncedQuery, bodySearch, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
   )
 
-  const { data, isLoading, error, refetch } = useTraffic(filters)
-  const { data: detail, isLoading: detailLoading } = useTrafficDetail(selectedId)
+  const { data, error, refetch } = useTraffic(filters)
+  const detail = useTrafficDetail(selectedId)
 
-  const rows = data?.rows ?? []
-  const total = data?.total ?? 0
+  // Keep the last page on screen while the next filter or page loads.
+  const [lastPage, setLastPage] = useState<TrafficPage>()
+  if (data && data !== lastPage) setLastPage(data)
+  const shown = data ?? lastPage
+  const rows = useMemo(() => shown?.rows ?? [], [shown])
+  const total = shown?.total ?? 0
   const totalPages = Math.ceil(total / PAGE_SIZE)
   const rangeStart = page * PAGE_SIZE + 1
   const rangeEnd = Math.min((page + 1) * PAGE_SIZE, total)
 
-  useEffect(() => {
-    if (rows.length > 0 && selectedId === null) {
-      setSelectedId(rows[0].id)
-    }
-  }, [rows, selectedId])
+  // Later pages shift as traffic arrives, so rows new to them are not new traffic.
+  const fresh = useFreshIds(useMemo(() => (page === 0 ? data?.rows.map(r => r.id) : undefined), [data, page]), JSON.stringify(filters))
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
+      if (e.defaultPrevented) return
       const tag = (e.target as HTMLElement).tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if (e.key === 'Escape' && selectedId !== null) {
@@ -171,14 +154,16 @@ export default function Traffic() {
         } else {
           nextIdx = currentIdx > 0 ? currentIdx - 1 : 0
         }
-        const nextId = rows[nextIdx].id
-        setSelectedId(nextId)
-        document.querySelector(`[data-row-id="${nextId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+        setSelectedId(rows[nextIdx].id)
       }
     }
     document.addEventListener('keydown', handleKey)
     return () => document.removeEventListener('keydown', handleKey)
   }, [selectedId, rows])
+
+  useEffect(() => {
+    if (selectedId) document.querySelector(`[data-row-id="${CSS.escape(selectedId)}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [selectedId])
 
   const toggleSort = useCallback((col: string) => {
     if (sortCol === col) {
@@ -189,6 +174,7 @@ export default function Traffic() {
       setSortOrder('desc')
     }
   }, [sortCol, sortOrder])
+  const sortDir = (col: string) => (sortCol === col ? sortOrder || null : null)
 
   const clearFilters = useCallback(() => {
     setHost('')
@@ -200,171 +186,170 @@ export default function Traffic() {
     setRespMax('')
     setIdentity('')
     setTag('')
-    setSortCol('')
-    setSortOrder('')
-    setSearchParams({}, { replace: true })
-  }, [setSearchParams])
+  }, [])
 
-  const hasFilters = host || method || statusInput || query || respMin || respMax || identity || tag
+  const fieldFilters = [host, method, statusInput, respMin, respMax, identity, tag].filter(Boolean).length
+  const hasFilters = fieldFilters > 0 || query !== ''
 
-  // Resizable detail panel
   const dragRef = useRef<{ startY: number; startH: number } | null>(null)
-
-  const onDragStart = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      dragRef.current = { startY: e.clientY, startH: detailHeight }
-      const onMove = (ev: MouseEvent) => {
-        if (!dragRef.current) return
-        const delta = dragRef.current.startY - ev.clientY
-        setDetailHeight(Math.max(200, Math.min(800, dragRef.current.startH + delta)))
-      }
-      const onUp = () => {
-        dragRef.current = null
-        document.removeEventListener('mousemove', onMove)
-        document.removeEventListener('mouseup', onUp)
-      }
-      document.addEventListener('mousemove', onMove)
-      document.addEventListener('mouseup', onUp)
-    },
-    [detailHeight],
-  )
-
-  if (error) {
-    return (
-      <div className="flex h-96 items-center justify-center">
-        <div className="rounded-lg border border-rose-200 dark:border-rose-800/50 bg-rose-50 dark:bg-rose-900/20 p-4">
-          <p className="text-sm text-rose-600 dark:text-rose-400">Failed to load traffic: {(error as Error).message}</p>
-          <button
-            type="button"
-            onClick={() => refetch()}
-            className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
-          >
-            Try again
-          </button>
-        </div>
-      </div>
-    )
-  }
 
   return (
     <div className="flex h-full flex-col">
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-2 md:gap-3 border-b border-border px-3 md:px-4 py-2">
-        <Input
-          placeholder="Host..."
-          value={host}
-          onChange={e => setHost(e.target.value)}
-          className="w-full sm:w-44"
+      <div className="space-y-3 border-b border-border p-3 md:px-6 md:pt-6 md:pb-3">
+        <PageHeader
+          title="Traffic"
+          status={
+            total > 0 && (
+              <span className="text-xs tabular-nums text-muted-foreground">{`${rangeStart}-${rangeEnd} of ${total}`}</span>
+            )
+          }
+          actions={
+            <>
+              {hasFilters && (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>
+                  <X /> Clear filters
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  exportTrafficCSV(rows, 'traffic.csv')
+                  toast.success('Exported traffic as CSV')
+                }}
+                disabled={rows.length === 0}
+              >
+                <Download /> Export CSV
+              </Button>
+            </>
+          }
         />
-        <Select value={method} onChange={e => setMethod(e.target.value)} className="w-28">
-          <option value="">Method</option>
-          {['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'].map(m => (
-            <option key={m} value={m}>{m}</option>
-          ))}
-        </Select>
-        <Input
-          placeholder="Status (200, 4xx...)"
-          value={statusInput}
-          onChange={e => setStatusInput(e.target.value)}
-          className="w-36"
-        />
-        <Input
-          placeholder="Min"
-          value={respMin}
-          onChange={e => setRespMin(e.target.value)}
-          className="w-20"
-          type="number"
-        />
-        <Input
-          placeholder="Max"
-          value={respMax}
-          onChange={e => setRespMax(e.target.value)}
-          className="w-20"
-          type="number"
-        />
-        <Input
-          placeholder="Tag label..."
-          value={identity}
-          onChange={e => setIdentity(e.target.value)}
-          className="w-32"
-          title="Proxy attribution tag label (claimed by the client)"
-        />
-        <Select value={tag} onChange={e => setTag(e.target.value)} className="w-28" aria-label="Tag">
-          <option value="">Tag</option>
-          <option value="valid">Valid</option>
-          <option value="invalid">Invalid</option>
-          <option value="untagged">Untagged</option>
-        </Select>
-        <div className="flex items-center gap-1 w-full sm:w-auto">
-          <Input
-            placeholder={bodySearch ? 'Search request/response bodies...' : 'Search...'}
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            className="w-full sm:w-52"
-          />
-          <button
-            type="button"
-            onClick={() => setBodySearch(b => !b)}
-            className={cn(
-              'rounded px-2 py-1 text-xs font-medium whitespace-nowrap',
-              bodySearch
-                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-400'
-                : 'bg-muted text-muted-foreground hover:text-foreground',
-            )}
-            title={bodySearch ? 'Searching request/response bodies' : 'Searching URLs'}
-          >
-            Body
-          </button>
-        </div>
-        {hasFilters && (
-          <Button variant="ghost" size="sm" onClick={clearFilters}>
-            <X className="mr-1 h-3 w-3" /> Clear
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-1 basis-48 items-center sm:basis-60 gap-1 sm:max-w-sm">
+            <SearchField
+              value={query}
+              onChange={setQuery}
+              placeholder={bodySearch ? 'Search bodies...' : 'Search...'}
+              label={bodySearch ? 'Search request and response bodies' : 'Search traffic'}
+            />
+            <Button
+              variant={bodySearch ? 'secondary' : 'ghost'}
+              aria-pressed={bodySearch}
+              onClick={() => setBodySearch(b => !b)}
+              title={bodySearch ? 'Searching request and response bodies' : 'Search request and response bodies'}
+              className={cn(bodySearch ? 'ring-1 ring-foreground/40' : 'text-muted-foreground')}
+            >
+              Body
+            </Button>
+          </div>
+          <Button variant="outline" aria-expanded={showFilters} onClick={() => setShowFilters(v => !v)} className="lg:hidden">
+            <SlidersHorizontal /> Filters
+            {fieldFilters > 0 && <span className="tabular-nums text-muted-foreground">{fieldFilters}</span>}
           </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            exportTrafficCSV(rows, 'traffic.csv')
-            toast.success('Exported traffic as CSV')
-          }}
-          disabled={rows.length === 0}
-        >
-          <Download className="mr-1 h-3 w-3" /> CSV
-        </Button>
-        <div className="ml-auto text-xs text-muted-foreground">
-          {total > 0 && `${rangeStart}-${rangeEnd} of ${total}`}
+          <div className={cn('grid w-full grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center lg:flex lg:w-auto', !showFilters && 'hidden sm:hidden')}>
+            <Input
+              placeholder="Host"
+              aria-label="Host"
+              value={host}
+              onChange={e => setHost(e.target.value)}
+              className="sm:w-40"
+            />
+            <Input
+              placeholder="Status (200, 4xx)"
+              aria-label="Status codes"
+              value={statusInput}
+              onChange={e => setStatusInput(e.target.value)}
+              className="sm:w-36"
+            />
+            <Select value={method} onChange={e => setMethod(e.target.value)} className="w-full sm:w-28" aria-label="Method">
+              <option value="">Method</option>
+              {['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'].map(m => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </Select>
+            <Select value={tag} onChange={e => setTag(e.target.value)} className="w-full sm:w-28" aria-label="Tag">
+              <option value="">Tag</option>
+              <option value="valid">Valid</option>
+              <option value="invalid">Invalid</option>
+              <option value="untagged">Untagged</option>
+            </Select>
+            <Input
+              placeholder="Agent"
+              aria-label="Attributed agent"
+              value={identity}
+              onChange={e => setIdentity(e.target.value)}
+              className="sm:w-28"
+              title="Agent named by the proxy tag (claimed by the client)"
+            />
+            <div className="flex items-center gap-1">
+              <Input
+                placeholder="Min"
+                aria-label="Minimum response size in bytes"
+                title="Minimum response size in bytes"
+                value={respMin}
+                onChange={e => setRespMin(e.target.value)}
+                className="max-sm:px-2 sm:w-18"
+                type="number"
+              />
+              <span aria-hidden="true" className="text-muted-foreground">-</span>
+              <Input
+                placeholder="Max"
+                aria-label="Maximum response size in bytes"
+                title="Maximum response size in bytes"
+                value={respMax}
+                onChange={e => setRespMax(e.target.value)}
+                className="max-sm:px-2 sm:w-18"
+                type="number"
+              />
+              <span className="text-xs text-muted-foreground max-sm:hidden">bytes</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Table */}
-      <div className="min-h-0 flex-1 overflow-auto">
-        {isLoading ? (
-          <div className="p-3 md:p-4"><TableSkeleton columns={7} rows={12} /></div>
-        ) : rows.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-2 text-muted-foreground">
-            <Globe className="h-10 w-10 text-muted-foreground dark:text-slate-600" />
-            <p className="text-lg">No traffic captured</p>
-            <p className="text-sm">
-              {hasFilters
-                ? 'Try adjusting your filters'
-                : 'Traffic will appear when the proxy is running'}
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-          <Table className="min-w-[800px]">
+      {error && (
+        <ErrorNotice what="traffic" error={error} stale={!!shown} onRetry={() => refetch()} className="m-3 md:mx-6" />
+      )}
+
+      {!shown ? (
+        !error && <div className="min-h-0 flex-1 overflow-hidden p-3 md:px-6"><TableSkeleton label="Loading traffic" columns={7} rows={12} /></div>
+      ) : rows.length === 0 ? (
+        <div className="flex min-h-0 flex-1 overflow-auto">
+          {hasFilters ? (
+            <EmptyState
+              icon={SearchX}
+              title="No traffic matches these filters"
+              action={
+                <Button variant="outline" size="sm" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon={Globe}
+              title="No traffic captured yet"
+              description="Requests appear here once agents send them through the ARTEX proxy."
+            />
+          )}
+        </div>
+      ) : (
+        <ScrollTable
+          stickyHeader
+          className={cn('min-h-0 flex-1 rounded-none border-0 transition-opacity duration-150', !data && 'opacity-60')}
+        >
+          <Table>
             <TableHeader>
               <TableRow>
-                <SortableHead col="time" label="Time" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-16" />
-                <TableHead>Host</TableHead>
-                <TableHead className="w-16">Method</TableHead>
-                <TableHead>URL</TableHead>
-                <SortableHead col="status" label="Status" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-14" />
-                <TableHead>Type</TableHead>
-                <TableHead>Tag</TableHead>
-                <SortableHead col="size" label="Size" current={sortCol} order={sortOrder} onToggle={toggleSort} className="w-16 text-right" />
+                <SortHead label="Time" dir={sortDir('time')} onToggle={() => toggleSort('time')} className="hidden w-20 md:table-cell md:pl-6" />
+                <TableHead className="w-16 max-md:pl-3">Method</TableHead>
+                <SortHead label="Status" dir={sortDir('status')} onToggle={() => toggleSort('status')} className="w-18" />
+                <TableHead className="hidden md:table-cell">Host</TableHead>
+                <TableHead className="w-full">URL</TableHead>
+                <TableHead className="hidden lg:table-cell">Type</TableHead>
+                <TableHead className="hidden md:table-cell">Tag</TableHead>
+                <SortHead label="Size" dir={sortDir('size')} onToggle={() => toggleSort('size')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -373,115 +358,139 @@ export default function Traffic() {
                   key={row.id}
                   data-row-id={row.id}
                   className={cn(
-                    'cursor-pointer leading-tight',
-                    selectedId === row.id && 'bg-accent',
+                    'cursor-pointer scroll-mt-10 leading-tight',
+                    selectedId === row.id && [selectedRow, 'max-md:[&>td:nth-child(2)]:shadow-[inset_3px_0_0_var(--primary)]'],
+                    fresh.has(row.id) && freshRow,
                   )}
                   onClick={() => setSelectedId(selectedId === row.id ? null : row.id)}
                 >
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
-                    {relativeTime(row.ts)}
+                  <TableCell className="hidden text-xs text-muted-foreground md:table-cell md:pl-6">
+                    <TimeAgo ts={row.ts} />
                   </TableCell>
-                  <TableCell className="max-w-[200px] truncate font-mono text-foreground" title={row.host}>
-                    {row.host}
-                  </TableCell>
-                  <TableCell>
+                  <TableCell className="max-md:pl-3">
                     <MethodBadge method={row.method} />
-                  </TableCell>
-                  <TableCell className="max-w-[200px] sm:max-w-xs md:max-w-md truncate font-mono text-muted-foreground" title={displayUrl(row)}>
-                    <HighlightText text={displayUrl(row)} query={!bodySearch ? debouncedQuery : ''} />
                   </TableCell>
                   <TableCell>
                     <StatusCode code={row.status} />
                   </TableCell>
-                  <TableCell className="max-w-[120px] truncate text-muted-foreground">
+                  <TableCell className="hidden max-w-48 truncate font-mono text-xs text-muted-foreground md:table-cell" title={row.host}>
+                    {row.host}
+                  </TableCell>
+                  <TableCell className="max-w-0 font-mono text-xs max-sm:pr-3" title={displayUrl(row)}>
+                    <button
+                      type="button"
+                      aria-expanded={selectedId === row.id}
+                      className="block w-full truncate rounded text-left text-foreground -outline-offset-2"
+                    >
+                      <HighlightText text={displayUrl(row)} query={!bodySearch ? debouncedQuery : ''} />
+                    </button>
+                    <span className="mt-0.5 flex gap-2 text-muted-foreground md:hidden">
+                      <span className="truncate">{row.host}</span>
+                      <TimeAgo ts={row.ts} className="ml-auto shrink-0" />
+                    </span>
+                  </TableCell>
+                  <TableCell className="hidden max-w-[120px] truncate text-xs text-muted-foreground lg:table-cell">
                     {shortContentType(row.content_type)}
                   </TableCell>
-                  <TableCell className="max-w-[140px] truncate font-mono text-muted-foreground">
+                  <TableCell className="hidden max-w-[140px] truncate font-mono text-xs text-muted-foreground md:table-cell">
                     <TagLabel row={row} />
                   </TableCell>
-                  <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
+                  <TableCell className="hidden pr-3 text-right font-mono text-xs text-muted-foreground sm:table-cell md:pr-6">
                     {formatBytes(row.resp_len)}
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-          </div>
-        )}
-      </div>
+        </ScrollTable>
+      )}
 
-      {/* Pagination */}
       {totalPages > 1 && (
-        <div className="flex items-center justify-between border-t border-border px-4 py-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={page === 0}
-            onClick={() => setPage(p => p - 1)}
-          >
-            <ChevronUp className="mr-1 h-3 w-3 -rotate-90" /> Prev
+        <div className="flex items-center justify-between border-t border-border px-3 py-1.5 md:px-6">
+          <Button variant="ghost" size="sm" disabled={page === 0} onClick={() => setPage(p => p - 1)}>
+            <ChevronLeft /> Prev
           </Button>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-xs tabular-nums text-muted-foreground">
             Page {page + 1} of {totalPages}
           </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={page >= totalPages - 1}
-            onClick={() => setPage(p => p + 1)}
-          >
-            Next <ChevronDown className="ml-1 h-3 w-3 -rotate-90" />
+          <Button variant="ghost" size="sm" disabled={page >= totalPages - 1} onClick={() => setPage(p => p + 1)}>
+            Next <ChevronRight />
           </Button>
         </div>
       )}
 
-      {/* Detail panel */}
       {selectedId !== null && (
-        <>
-          {/* Drag handle */}
+        <section
+          aria-label="Exchange details"
+          style={{ height: detailHeight }}
+          className="flex max-h-[65%] shrink-0 animate-in flex-col bg-background duration-200 ease-out fade-in slide-in-from-bottom-4"
+        >
           <div
-            className="h-1.5 cursor-row-resize border-t border-border bg-muted hover:bg-accent"
-            onMouseDown={onDragStart}
-          />
-          <div style={{ height: detailHeight, maxHeight: '60vh' }} className="flex flex-col bg-background">
-            <div className="flex items-center gap-2 border-b border-border px-4 py-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                {selectedId}
-              </span>
-              <div className="ml-auto flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSelectedId(null)}
-                >
-                  <X className="h-3 w-3" />
-                </Button>
-              </div>
-            </div>
-            <div className="flex min-h-0 flex-1">
-              {detailLoading || !detail ? (
-                <div className="flex-1 p-4 space-y-4 animate-pulse">
-                  <div className="flex items-center gap-2">
-                    <div className="h-5 w-12 rounded bg-muted" />
-                    <div className="h-5 w-48 rounded bg-muted" />
-                  </div>
-                  <div className="space-y-2">
-                    <div className="h-3 w-full rounded bg-muted" />
-                    <div className="h-3 w-3/4 rounded bg-muted" />
-                    <div className="h-3 w-5/6 rounded bg-muted" />
-                  </div>
-                  <div className="h-24 rounded bg-muted" />
-                </div>
-              ) : (
-                <>
-                  <HttpPanel label="Request" content={detail.request} showCurl />
-                  <div className="w-px bg-muted" />
-                  <HttpPanel label="Response" content={detail.response} />
-                </>
-              )}
-            </div>
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize details"
+            aria-valuenow={detailHeight}
+            aria-valuemin={MIN_DETAIL_HEIGHT}
+            aria-valuemax={MAX_DETAIL_HEIGHT}
+            tabIndex={0}
+            className="group/resize flex h-2.5 shrink-0 cursor-row-resize touch-none items-center justify-center border-t border-border bg-muted -outline-offset-2 hover:bg-accent"
+            onPointerDown={e => {
+              e.currentTarget.setPointerCapture(e.pointerId)
+              dragRef.current = { startY: e.clientY, startH: detailHeight }
+            }}
+            onPointerMove={e => {
+              if (dragRef.current) setDetailHeight(clampHeight(dragRef.current.startH + dragRef.current.startY - e.clientY))
+            }}
+            onLostPointerCapture={() => {
+              dragRef.current = null
+            }}
+            onKeyDown={e => {
+              if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+              e.preventDefault()
+              setDetailHeight(h => clampHeight(h + (e.key === 'ArrowUp' ? RESIZE_STEP : -RESIZE_STEP)))
+            }}
+          >
+            <span aria-hidden="true" className="h-0.5 w-8 rounded-full bg-muted-foreground/40 group-hover/resize:bg-muted-foreground" />
           </div>
-        </>
+          <div className="flex items-center gap-2 border-b border-border px-3 py-1 md:px-6">
+            <div role="group" aria-label="Pane" className="flex gap-1 md:hidden">
+              {(['request', 'response'] as const).map(p => (
+                <Button
+                  key={p}
+                  size="sm"
+                  variant={pane === p ? 'secondary' : 'ghost'}
+                  aria-pressed={pane === p}
+                  onClick={() => setPane(p)}
+                >
+                  {p === 'request' ? 'Request' : 'Response'}
+                </Button>
+              ))}
+            </div>
+            <span className="hidden min-w-0 truncate font-mono text-xs text-muted-foreground md:block">{selectedId}</span>
+            <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Close details" onClick={() => setSelectedId(null)}>
+              <X />
+            </Button>
+          </div>
+          {detail.data ? (
+            <div className="flex min-h-0 flex-1 divide-border md:divide-x">
+              <HttpPanel label="Request" content={detail.data.request} showCurl className={cn('md:pl-3', pane !== 'request' && 'max-md:hidden')} />
+              <HttpPanel label="Response" content={detail.data.response} className={cn('md:pr-3', pane !== 'response' && 'max-md:hidden')} />
+            </div>
+          ) : detail.error ? (
+            <ErrorNotice what="this exchange" error={detail.error} onRetry={() => detail.refetch()} className="m-3 md:mx-6" />
+          ) : (
+            <div role="status" aria-label="Loading exchange" className="grid flex-1 gap-6 px-3 py-3 md:grid-cols-2 md:px-6">
+              {[0, 1].map(i => (
+                <div key={i} className={cn('space-y-2.5', i === 1 && 'max-md:hidden')}>
+                  <Skeleton className="h-3.5 w-1/3" />
+                  <Skeleton className="h-3.5 w-3/4" />
+                  <Skeleton className="h-3.5 w-1/2" />
+                  <Skeleton className="h-3.5 w-2/3" />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
     </div>
   )
@@ -519,7 +528,7 @@ function shortContentType(ct: string): string {
   return base.replace('application/', '').replace('text/', '')
 }
 
-function HttpPanel({ label, content, showCurl }: { label: string; content: string; showCurl?: boolean }) {
+function HttpPanel({ label, content, showCurl, className }: { label: string; content: string; showCurl?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false)
   const [copiedCurl, setCopiedCurl] = useState(false)
   const formatted = useMemo(() => formatHttp(content), [content])
@@ -543,41 +552,33 @@ function HttpPanel({ label, content, showCurl }: { label: string; content: strin
   }, [content])
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col">
-      <div className="flex items-center justify-between border-b border-border px-3 py-1">
+    <div className={cn('flex min-w-0 flex-1 flex-col', className)}>
+      <div className="flex items-center justify-between px-3 py-1">
         <span className="text-xs font-medium text-muted-foreground">{label}</span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
           {showCurl && (
-            <button
-              type="button"
-              onClick={copyCurl}
-              className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground dark:text-slate-300"
-            >
-              <Terminal className="h-3 w-3" />
+            <Button variant="ghost" size="xs" onClick={copyCurl} aria-label="Copy as curl">
+              <Terminal />
               {copiedCurl ? 'Copied' : 'curl'}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            onClick={copy}
-            className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground dark:text-slate-300"
-          >
-            <Clipboard className="h-3 w-3" />
+          <Button variant="ghost" size="xs" onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}>
+            <Clipboard />
             {copied ? 'Copied' : 'Copy'}
-          </button>
+          </Button>
         </div>
       </div>
-      <ScrollArea className="flex-1 p-3">
+      <div className="min-h-0 flex-1 overflow-auto px-3 pb-3">
         <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
           {formatted}
         </pre>
-      </ScrollArea>
+      </div>
     </div>
   )
 }
 
 function formatHttp(raw: string): React.ReactNode {
-  if (!raw) return <span className="text-muted-foreground dark:text-slate-600">Empty</span>
+  if (!raw) return <span className="text-muted-foreground">Empty</span>
 
   const headerEnd = raw.indexOf('\r\n\r\n')
   const splitPos = headerEnd >= 0 ? headerEnd : raw.indexOf('\n\n')
@@ -732,27 +733,5 @@ function HighlightText({ text, query }: { text: string; query: string }) {
           : p
       )}
     </>
-  )
-}
-
-function SortableHead({
-  col, label, current, order, onToggle, className,
-}: {
-  col: string
-  label: string
-  current: string
-  order: 'asc' | 'desc' | ''
-  onToggle: (col: string) => void
-  className?: string
-}) {
-  const active = current === col
-  const Icon = active ? (order === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
-  return (
-    <TableHead className={cn('cursor-pointer select-none', className)} onClick={() => onToggle(col)}>
-      <span className="inline-flex items-center gap-0.5">
-        {label}
-        <Icon className={cn('h-3 w-3', active ? 'text-foreground' : 'text-slate-600')} />
-      </span>
-    </TableHead>
   )
 }
