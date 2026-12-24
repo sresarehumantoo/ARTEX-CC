@@ -3739,6 +3739,13 @@
   "accounts": [],
   "encrypted": false
  },
+ "/api/claude/accounts/host": {
+  "state": "signed_in",
+  "auth_method": "claude.ai",
+  "api_provider": "firstParty",
+  "subscription_type": "max",
+  "checked_at": "2026-12-05T02:08:33.002Z"
+ },
  "/api/claude/login": {
   "mode": "local",
   "login": {}
