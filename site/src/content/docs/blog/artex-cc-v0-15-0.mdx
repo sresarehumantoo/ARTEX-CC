@@ -1,0 +1,87 @@
+---
+title: 'ARTEX-CC v0.15.0: safer evidence, cleaner exports and a Scope page'
+description: What changes for you in ARTEX-CC v0.15.0, what to do before you upgrade, and which client data engagements still share.
+date: 2026-12-24
+authors: artex
+tags:
+  - release
+  - security
+excerpt: v0.15.0 fixes a security issue in web UI chat, keeps cited evidence when you clear traffic, keeps other clients' companies out of exports, and puts scope approvals on a page of their own. Read the upgrade steps first, because going back to v0.14.2 means restoring a backup.
+head:
+  - tag: link
+    attrs:
+      rel: canonical
+      href: https://artex-cc.com/blog/artex-cc-v0-15-0/
+---
+
+import { Image } from 'astro:assets';
+import scope from '../../../../../docs/screenshots/scope.png';
+
+ARTEX-CC v0.15.0 is mostly about the record you work from: evidence that is still there when you write the report, exports without other clients' companies, and assets that keep what you learn later. The [changelog](/changelog/) has everything else.
+
+It also fixes a medium-severity security issue in how web UI chat tool calls are checked against approvals and rules. If you use web UI chat, upgrade. Details are in the [advisory](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-hx97-p77x-5mc9). Thanks to recuon for the report.
+
+## Before you upgrade
+
+1. **Stop every running `serve`,** including any that a Claude Code session started over stdio.
+2. **Back up the database and the data directory.** v0.14.2 and earlier refuse to start on a database that v0.15.0 has opened, so restoring both backups is the only way back.
+3. **Check `ARTEX_APPROVAL_TIMEOUT`.** `serve` does not start if it is above `1h`.
+4. **Outside Docker, run `claude update`.** Web UI chat agents can run commands only with Claude Code 2.1.295 or later. The Docker image includes a newer version.
+
+Afterward, record any asset you had given a `company_id` again, with an id from `list_companies`. Earlier versions never checked those ids, so the assets show no company until you do.
+
+## Evidence that stays
+
+Through v0.14.2, `traffic_clear` kept only the exchanges bound to a finding. If a fact proved a goal, clearing traffic could delete the request behind it. Now it also keeps exchanges that facts were verified against, and those whose id appears in coverage entries, credential notes and [other parts of the record](/docs/configuration/#traffic-retention).
+
+A match imported from a scanner is a lead until something backs it. That used to take recorded traffic, so a match reproduced over SSH or SMB could not prove a goal. Now an agent can capture the command's output with `capture_command_output` and attach it with `bind_finding_evidence`. ARTEX doesn't judge whether the output shows the issue; you still check that.
+
+If a contract limits how long you keep data, set `ARTEX_TRAFFIC_RETENTION` for `serve --proxy`, or delete old traffic by hand with `artex-cc traffic purge`. Retention is off by default, and both keep the same exchanges `traffic_clear` does, whatever their age. Raw TCP streams and Anthropic API records can't be cited as evidence, so they go by age alone.
+
+If you turn retention on, check the log after the first start on existing traffic. That run deletes nothing by age and names the database it tied the traffic to. Make sure it is the right one, because later runs delete old traffic that this database doesn't cite.
+
+## Client data in exports
+
+Engagements in one database share their assets, so an export could carry another client's name and scope lines. `export_engagement` now includes only the companies the engagement itself names.
+
+[Credential masking](/docs/configuration/#credential-masking), which is off by default, now also covers an engagement that a tool call names. Before, exporting another engagement could show its passwords wherever a finding or note quoted them. The export's own credential records still contain passwords.
+
+Clients are still not fully separated. If two engagements record the same asset, each sees the details the other saved, logins included, and so does its export ([issue #784](https://github.com/sresarehumantoo/ARTEX-CC/issues/784)). Until that is fixed, use separate databases for clients whose assets might overlap.
+
+## Credentials and key changes
+
+With `ARTEX_CREDENTIAL_KEY` set, each encrypted password is now bound to its engagement, domain and username, and each Claude account API key to its account. Someone who can write to the database can no longer read one secret by copying it into another's place.
+
+Values saved by earlier versions stay readable, but they are not bound until you save them again or run `artex-cc credentials rekey`. The same command lets you change the key; before, a new key made stored values unreadable. Follow the steps in [Rotating the key](/docs/configuration/#rotating-the-key).
+
+## Assets that keep what you learn
+
+Recording an asset again used to drop details the first record didn't have. If you saved a service by URL and probed it later, its page title and status code were lost. Now new values replace old ones, new logins and parameters are added to the stored ones, and anything you leave out stays as it was.
+
+A subdomain can also have one asset per DNS record type. Before, recording a `CNAME` after an `A` dropped the `CNAME`.
+
+## Scope approvals you can see
+
+By default, when an agent proposes widening a restricted scope, the new entry isn't enforced until you approve it. Those requests were easy to miss in a tab on the Tasks page, so they now have a [Scope page](/docs/web-ui/#scope), with a sidebar badge that counts what is waiting.
+
+<Image src={scope} alt="The Scope page in the demo engagement: the sidebar badge shows one entry waiting, and acme-cdn.example, proposed by an agent, has Approve and Decline buttons above the enforced entries" widths={[640, 1280, 2560]} sizes="(min-width: 50rem) 42rem, 100vw" />
+
+The collapsed sidebar now shows a dot for each badge and a tooltip for each icon, and clicking a group header folds the group.
+
+## Models and chat tools
+
+The model pickers now list Claude Opus 5.6 and Sonnet 5.6, which need Claude Code 2.1.354 or later. See [our earlier post](/blog/opus-5-6-and-sonnet-5-6/) before you switch.
+
+`ARTEX_CHAT_ALLOWED_TOOLS` lets chat agents use `WebSearch` and `WebFetch`. By default, `WebFetch` is not limited to your scope, so read [Extra tools](/docs/web-ui/#extra-tools) first.
+
+## Thanks
+
+- [@omarelshamy25x](https://github.com/omarelshamy25x) built `bind_finding_evidence`.
+- [@zt90nqm](https://github.com/zt90nqm) fixed the sidebar's badge dots and groups, listed command captures in exports, and tightened merging findings into scanner leads.
+- [@spamr](https://github.com/spamr) built the Scope page, fixed a Dashboard crash, and stopped `delete_engagement` from deleting the active engagement.
+- [@Kernel-Hunter](https://github.com/Kernel-Hunter) fixed asset queries on five fields and extended that check to the engagement `serve` started with.
+- [@jyrkihuhta](https://github.com/jyrkihuhta) added the extra chat tools.
+- [@omerdeb](https://github.com/omerdeb) fixed `technology` queries and the missing `service_type` in asset results.
+- [@LovelyWei](https://github.com/LovelyWei) fixed two empty columns in the Assets table.
+
+Get v0.15.0 from the [release page](https://github.com/sresarehumantoo/ARTEX-CC/releases/tag/v0.15.0). If something breaks, [open an issue](https://github.com/sresarehumantoo/ARTEX-CC/issues).
