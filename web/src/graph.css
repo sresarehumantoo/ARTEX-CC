@@ -25,8 +25,6 @@
 .graph-canvas {
   --graph-surface: oklch(0.975 0 0);
   --graph-line: oklch(0.76 0 0);
-  --graph-line-width: 1.5px;
-  --graph-ring: 2px;
   position: relative;
   height: 100%;
   width: 100%;
@@ -37,16 +35,6 @@
 .dark .graph-canvas {
   --graph-surface: var(--background);
   --graph-line: oklch(0.42 0 0);
-}
-
-.graph-canvas[data-detail="mid"] {
-  --graph-line-width: 2.5px;
-  --graph-ring: 4px;
-}
-
-.graph-canvas[data-detail="far"] {
-  --graph-line-width: 5px;
-  --graph-ring: 12px;
 }
 
 .graph-canvas .react-flow {
@@ -101,7 +89,7 @@
 
 .graph-canvas .react-flow__edge-path {
   stroke: var(--graph-line);
-  stroke-width: var(--graph-line-width);
+  stroke-width: 1.5px;
 }
 
 .graph-canvas .react-flow__edge {
@@ -153,6 +141,15 @@
   text-align: left;
 }
 
+/* The margin leaves room for the arrival ring. Live cards are left out so that their
+   pulses all start together: out of step, each one wakes the page separately. */
+@supports (overflow-clip-margin: 16px) {
+  .graph-card:not(.is-live) {
+    content-visibility: auto;
+    overflow-clip-margin: 16px;
+  }
+}
+
 .dark .graph-card {
   border-color: oklch(1 0 0 / 14%);
 }
@@ -189,7 +186,6 @@
   flex-direction: column;
   min-width: 0;
   padding: 7px 10px;
-  content-visibility: auto;
 }
 
 .graph-card-meta {
@@ -216,51 +212,75 @@
   color: var(--muted-foreground);
 }
 
-.graph-canvas[data-detail="mid"] .graph-card-mark {
+/* is-compact and is-far restyle every card at once, so what they set must not be
+   inherited by the whole canvas: that recalculates every element in the graph. */
+.graph-canvas.is-compact .react-flow__edge-path {
+  stroke-width: 2.5px;
+}
+
+.graph-canvas.is-compact .graph-card-mark {
   width: 38px;
   align-items: center;
   padding-top: 0;
 }
 
-.graph-canvas[data-detail="mid"] .graph-card-mark svg {
+.graph-canvas.is-compact .graph-card-mark svg {
   width: 24px;
   height: 24px;
 }
 
-.graph-canvas[data-detail="mid"] .graph-card-body {
+.graph-canvas.is-compact .graph-card-body {
   justify-content: center;
   padding: 0 8px 0 10px;
 }
 
-.graph-canvas[data-detail="mid"] .graph-card-meta {
+.graph-canvas.is-compact .graph-card-meta {
   display: none;
 }
 
-.graph-canvas[data-detail="mid"] .graph-card-text {
+.graph-canvas.is-compact .graph-card-text {
   font-size: 19px;
   line-height: 23px;
 }
 
-.graph-canvas[data-detail="far"] .graph-card-body {
-  display: none;
+.graph-canvas.is-far .react-flow__edge-path {
+  stroke-width: 5px;
 }
 
-.graph-canvas[data-detail="far"] .graph-card-mark {
-  width: 100%;
-  align-items: center;
-  padding-top: 0;
+/* Hidden at the width it has at the level above, so zooming back in reuses its layout. */
+.graph-canvas.is-far .graph-card-body {
+  margin-left: 38px;
+  content-visibility: hidden;
+}
+
+.graph-canvas.is-far .graph-card-mark {
+  position: absolute;
+  inset: 0;
+  width: auto;
   border-radius: 9px;
   background: color-mix(in oklab, var(--tone) 45%, var(--card));
   color: var(--card-foreground);
 }
 
-.graph-canvas[data-detail="far"] .graph-card.is-solid .graph-card-mark {
+.graph-canvas.is-far .graph-card.is-solid .graph-card-mark {
   background: var(--tone);
 }
 
-.graph-canvas[data-detail="far"] .graph-card-mark svg {
+.graph-canvas.is-far .graph-card-mark svg {
   width: 48px;
   height: 48px;
+}
+
+.graph-canvas :is(.is-selected, .is-marked, .entering, .is-live, .is-tab-stop) {
+  --graph-ring: 2px;
+}
+
+.graph-canvas.is-compact :is(.is-selected, .is-marked, .entering, .is-live, .is-tab-stop) {
+  --graph-ring: 4px;
+}
+
+.graph-canvas.is-far :is(.is-selected, .is-marked, .entering, .is-live, .is-tab-stop) {
+  --graph-ring: 12px;
 }
 
 .graph-canvas .is-selected .graph-card,
