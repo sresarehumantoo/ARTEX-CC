@@ -2533,19 +2533,36 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	}
 	var s struct {
 		Permissions struct{ Deny []string } `json:"permissions"`
+		DisableAll  *bool                   `json:"disableAllHooks"`
 		Hooks       struct {
 			PreToolUse []struct {
 				Matcher string
-				Hooks   []struct{ Type, Command string }
+				Hooks   []struct {
+					Type, Command, OnFailure string
+					Args                     []string
+					Timeout                  int
+				}
 			}
 		}
 	}
 	if err := json.Unmarshal(settings, &s); err != nil {
 		t.Fatal(err)
 	}
+	exe, _ := os.Executable()
+	tokenPath := filepath.Join(dataDir, hookTokenDir, conv.ID)
 	if len(s.Permissions.Deny) == 0 || len(s.Hooks.PreToolUse) != 1 || s.Hooks.PreToolUse[0].Matcher != "*" ||
-		!strings.Contains(s.Hooks.PreToolUse[0].Hooks[0].Command, "hook pre-tool-use") {
+		s.Hooks.PreToolUse[0].Hooks[0].Command != exe ||
+		!slices.Equal(s.Hooks.PreToolUse[0].Hooks[0].Args, []string{"hook", "pre-tool-use", "--url", "http://127.0.0.1:9400/runner/pretooluse", "--token-file", tokenPath}) {
 		t.Errorf("settings = %s", settings)
+	}
+	if got := time.Duration(s.Hooks.PreToolUse[0].Hooks[0].Timeout) * time.Second; got < HookDeadline+time.Minute {
+		t.Errorf("hook timeout = %v, want at least a minute past the hook's own deadline %v", got, HookDeadline)
+	}
+	if s.DisableAll == nil || *s.DisableAll {
+		t.Errorf("settings = %s, want disableAllHooks false", settings)
+	}
+	if got := s.Hooks.PreToolUse[0].Hooks[0].OnFailure; got != "block" {
+		t.Errorf("onFailure = %q, want block", got)
 	}
 
 	scope := a.RunnerHookHandler()
@@ -2559,8 +2576,8 @@ func TestRunnerShellArgsAndScopeHook(t *testing.T) {
 	if rec := post("wrong", `{"tool_name":"Bash","tool_input":{"command":"nmap 10.0.0.1"}}`); rec.Code != http.StatusUnauthorized {
 		t.Errorf("wrong token = %d", rec.Code)
 	}
-	tok, _ := os.ReadFile(filepath.Join(dataDir, hookTokenDir, conv.ID))
-	if string(tok) != r.HookToken(conv.ID) || !strings.Contains(s.Hooks.PreToolUse[0].Hooks[0].Command, filepath.Join(dataDir, hookTokenDir, conv.ID)) {
+	tok, _ := os.ReadFile(tokenPath)
+	if string(tok) != r.HookToken(conv.ID) {
 		t.Errorf("the conversation's token file does not hold its token")
 	}
 	other := "00000000-0000-4000-8000-000000000000" + string(tok[strings.LastIndexByte(string(tok), '.'):])

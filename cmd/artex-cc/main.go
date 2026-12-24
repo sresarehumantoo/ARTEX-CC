@@ -69,6 +69,8 @@ func main() {
 		cmdWrapup(os.Args[2:])
 	case "claude-account":
 		cmdClaudeAccount(os.Args[2:])
+	case "credentials":
+		cmdCredentials(os.Args[2:])
 	case "claude-login-server":
 		cmdClaudeLoginServer(os.Args[2:])
 	case "completion":
@@ -98,10 +100,12 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  web-info    Show the web UI URL and how to log in")
 	fmt.Fprintln(os.Stderr, "  wrapup      Send a usage-limit wrap-up signal (for a statusline)")
 	fmt.Fprintln(os.Stderr, "  claude-account  Add, list, check or remove the Claude accounts web UI conversations run as")
+	fmt.Fprintln(os.Stderr, "  credentials  Re-encrypt stored passwords and API keys with a new ARTEX_CREDENTIAL_KEY")
 	fmt.Fprintln(os.Stderr, "  claude-login-server  Run web UI Claude sign-ins for a serve in another container (the claude-login service)")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
-	os.Exit(1)
+	// Claude Code before 2.1.139 ignores a hook's args and runs artex-cc alone; 2 blocks the tool call.
+	os.Exit(2)
 }
 
 func pgDSN(fs *flag.FlagSet) *string {
@@ -634,16 +638,13 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
-	var credentialKey []byte
-	if keyHex := os.Getenv("ARTEX_CREDENTIAL_KEY"); keyHex != "" {
-		key, err := store.ParseCredentialKey(keyHex)
-		if err != nil {
-			slog.Error("invalid credential key", "err", err)
-			os.Exit(1)
-		}
-		s.SetCredentialKey(key)
-		credentialKey = key
-	} else {
+	credentialKeys, err := store.LoadCredentialKeys(os.Getenv)
+	if err != nil {
+		slog.Error("invalid credential key", "err", err)
+		os.Exit(1)
+	}
+	s.SetCredentialKeys(credentialKeys)
+	if credentialKeys.Current == nil {
 		slog.Warn("ARTEX_CREDENTIAL_KEY is not set; credentials will be stored in plaintext")
 	}
 
@@ -703,7 +704,7 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 	if maskCredentials {
-		slog.Info("tool results mask stored passwords of the current engagement")
+		slog.Info("tool results mask stored passwords of the current engagement and of one a call names")
 	}
 	if engCfg.EndTime != nil {
 		tools.EndTime = engCfg.EndTime
@@ -945,7 +946,7 @@ func cmdServe(args []string) {
 			slog.Warn("ARTEX_CHAT_ALLOWED_TOOLS lets chat agents fetch any host with WebFetch, which the scope gate does not check; WebFetch(domain:HOST) or an Intercept ask rule limits it")
 		}
 		runner.SetAllowedTools(chatTools)
-		approvalTimeout, err := durationEnv("ARTEX_APPROVAL_TIMEOUT", api.DefaultApprovalTimeout)
+		approvalTimeout, err := approvalTimeoutEnv()
 		if err != nil {
 			slog.Error("invalid approval timeout", "err", err)
 			os.Exit(1)
@@ -966,7 +967,7 @@ func cmdServe(args []string) {
 			}
 			runner.SetProxy(api.RunnerProxy{Env: execCfg.Env, TaggedURL: t.TaggedProxyAddr, Agent: agentProxy, Listeners: execCfg.Proxies})
 		}
-		accounts := api.NewClaudeAccounts(*dataDir, credentialKey)
+		accounts := api.NewClaudeAccounts(*dataDir, credentialKeys)
 		loginOpt, stop, err := claudeLoginOption(*dataDir, *claudeBin, accounts, os.Getenv)
 		if err != nil {
 			slog.Error("setting up web UI sign-in failed", "err", err)
@@ -1678,6 +1679,17 @@ func setupRunnerShell(runner *api.Runner, listen string, euid int) (bool, error)
 		slog.Info("chat agents have no command execution: serve cannot run their commands as an unprivileged executor user here, so they get neither Bash nor capture_command_output; ARTEX_CHAT_SHELL=on gives them both, running as this server's user")
 		return false, runner.SetShell(cfg)
 	}
+	version, blocks, err := runner.HookFailureBlocks(context.Background())
+	switch {
+	case err != nil && strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_CHAT_SHELL")), api.ShellOn):
+		slog.Warn("could not check the claude version; chat agents' commands need Claude Code 2.1.295 or later", "err", err)
+	case err != nil:
+		slog.Error("chat agents get neither Bash nor capture_command_output: could not check that claude is 2.1.295 or later; ARTEX_CHAT_SHELL=on gives them both anyway", "err", err)
+		return false, runner.SetShell(api.ShellConfig{})
+	case !blocks:
+		slog.Error("chat agents get neither Bash nor capture_command_output: this claude lets a command run when the hook that checks it fails; run claude update, then restart serve", "version", version, "needs", "2.1.295")
+		return false, runner.SetShell(api.ShellConfig{})
+	}
 	if !cfg.Enabled {
 		slog.Info("chat agents have no shell (ARTEX_CHAT_SHELL); they use ARTEX tools only")
 		return false, runner.SetShell(cfg)
@@ -2104,4 +2116,12 @@ func durationEnv(name string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s=%q is not a duration of at least 1s", name, v)
 	}
 	return d, nil
+}
+
+func approvalTimeoutEnv() (time.Duration, error) {
+	d, err := durationEnv("ARTEX_APPROVAL_TIMEOUT", api.DefaultApprovalTimeout)
+	if err == nil && d > api.MaxApprovalTimeout {
+		return 0, fmt.Errorf("ARTEX_APPROVAL_TIMEOUT=%q is longer than a tool call can wait for approval: set it to 1h or less", os.Getenv("ARTEX_APPROVAL_TIMEOUT"))
+	}
+	return d, err
 }

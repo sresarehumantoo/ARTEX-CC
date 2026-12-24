@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 )
 
 func TestResourceAttributes(t *testing.T) {
@@ -57,7 +59,7 @@ func TestRunnerTelemetryEnv(t *testing.T) {
 	r := NewRunner(bin, "/tmp/mcp.json", dir, 1)
 	task := int64(7)
 	r.SetResourceAttributes("inst", func() int64 { return task })
-	accounts := NewClaudeAccounts(dir, nil)
+	accounts := NewClaudeAccounts(dir, store.CredentialKeys{})
 	acct, err := accounts.Create("client", ClaudeAccountLogin)
 	if err != nil {
 		t.Fatal(err)

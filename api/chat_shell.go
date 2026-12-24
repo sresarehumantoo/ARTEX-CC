@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -56,11 +57,10 @@ type ShellConfig struct {
 	// commands as the server's own user unless the server runs as root on
 	// Linux, where it drops to the base executor uid.
 	Capture bool
-	// Drop runs every Bash command, and the scope hook, as a uid and gid of
-	// the conversation's own, taken from the range starting at UID and GID,
-	// instead of the server's user, so a command cannot read the data
-	// directory's secrets, the claude login or another conversation's
-	// workspace.
+	// Drop runs every Bash command as a uid and gid of the conversation's
+	// own, taken from the range starting at UID and GID, instead of the
+	// server's user, so a command cannot read the data directory's secrets,
+	// the claude login or another conversation's workspace.
 	Drop     bool
 	UID, GID int
 	// NoNewPrivs runs the dropped commands with no_new_privs, so no
@@ -163,7 +163,7 @@ func (r *Runner) Shell() ShellConfig {
 }
 
 // writeShellScript writes the wrapper conversation id's claude runs every
-// Bash command and hook through: artex-cc exec-shell, which keeps only an
+// Bash command through: artex-cc exec-shell, which keeps only an
 // allowlisted environment, adds the conversation's shell env file, and
 // applies drop, its --drop option or empty.
 func (r *Runner) writeShellScript(id, drop string) error {
@@ -260,12 +260,36 @@ func (r *Runner) agentEnv(id string) []string {
 	return append(slices.Clone(env), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
 }
 
+var claudeVersion = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)`)
+
+// HookFailureBlocks reports claude's version and whether it blocks a tool
+// call whose hook fails, as 2.1.295 and later do.
+func (r *Runner) HookFailureBlocks(ctx context.Context) (string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.claudeBin, "--version") //nolint:gosec // claudeBin is the operator's --claude-bin setting
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false, err
+	}
+	m := claudeVersion.FindStringSubmatch(string(out))
+	if m == nil {
+		return "", false, fmt.Errorf("claude --version printed %.80q", out)
+	}
+	v := make([]int, 3)
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
+	}
+	return m[0], slices.Compare(v, []int{2, 1, 295}) >= 0, nil
+}
+
 // SetHooks gives every conversation a PreToolUse hook on all tools that asks
 // url, the server's /runner/pretooluse endpoint, whether a call may run.
-// Claude Code runs the hook through the shell prefix, so with Drop it runs
-// as the conversation's executor. Each conversation's hook sends a token of
-// its own, which names the conversation the server answers for, in a file
-// only that executor can read.
+// Claude Code starts the hook itself, not through the shell prefix, so it runs
+// as the server's user, out of the executors' reach. Each conversation's hook
+// sends a token of its own, which names the conversation the server answers
+// for, in a file only the server's user can read.
 func (r *Runner) SetHooks(url string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -276,10 +300,10 @@ func (r *Runner) SetHooks(url string) error {
 		return err
 	}
 	dir := filepath.Join(r.dataDir, hookTokenDir)
-	if err := os.MkdirAll(dir, 0o711); err != nil { //nolint:gosec // traverse only, to each executor's own token
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(dir, 0o711); err != nil { //nolint:gosec // traverse only, to each executor's own token
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory needs the execute bit
 		return err
 	}
 	if err := os.Remove(filepath.Join(r.dataDir, oldHookToken)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -314,20 +338,14 @@ func (r *Runner) hookTokenPath(id string) string {
 }
 
 // writeHookToken writes conversation id's hook token where its hook reads
-// it: with Drop, readable by the conversation's executor gid alone.
+// it. It replaces the file, since earlier versions made it readable by the
+// conversation's executor.
 func (r *Runner) writeHookToken(id string) error {
 	path := r.hookTokenPath(id)
-	if err := os.WriteFile(path, []byte(r.HookToken(id)), 0o600); err != nil { //nolint:gosec // id is a UUID-validated conversation id
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // id is a UUID-validated conversation id
 		return err
 	}
-	if !r.shell.Drop {
-		return nil
-	}
-	_, gid := r.execIDsOf(id)
-	if err := os.Chown(path, 0, gid); err != nil { //nolint:gosec // id is a UUID-validated conversation id
-		return err
-	}
-	return os.Chmod(path, 0o440) //nolint:gosec // id is a UUID-validated conversation id
+	return os.WriteFile(path, []byte(r.HookToken(id)), 0o600) //nolint:gosec // id is a UUID-validated conversation id
 }
 
 func (r *Runner) prepareDrop() error {
@@ -376,9 +394,14 @@ func (r *Runner) shellEnv(id string) []string {
 	return []string{"CLAUDE_CODE_SHELL_PREFIX=" + r.shellScriptPath(id)}
 }
 
-// hookTimeout bounds a hook call, which waits for an approval when a rule
-// asks for one.
-const hookTimeout = time.Hour
+// A hook call waits for an approval when a rule asks for one. The server ends
+// that wait first, then the hook gives up on the server, and Claude Code's own
+// timeout comes last, since it lets the call run.
+const (
+	MaxApprovalTimeout = time.Hour
+	HookDeadline       = MaxApprovalTimeout + time.Minute
+	hookTimeout        = HookDeadline + time.Minute
+)
 
 // shellHooks is the settings' hooks block: a PreToolUse hook on every tool
 // that the server answers; see RunnerHookHandler.
@@ -386,15 +409,17 @@ func (r *Runner) shellHooks(id string) map[string]any {
 	if r.hookURL == "" {
 		return nil
 	}
-	cmd := strings.Join([]string{
-		shellQuote(r.shellExe), "hook", "pre-tool-use",
-		"--url", shellQuote(r.hookURL),
-		"--token-file", shellQuote(r.hookTokenPath(id)),
-	}, " ")
 	return map[string]any{
 		"PreToolUse": []any{map[string]any{
 			"matcher": "*",
-			"hooks":   []any{map[string]any{"type": "command", "command": cmd, "timeout": int(hookTimeout / time.Second)}},
+			"hooks": []any{map[string]any{
+				"type": "command", "command": r.shellExe,
+				// With args, Claude Code starts the command without a shell or the shell prefix.
+				"args":    []string{"hook", "pre-tool-use", "--url", r.hookURL, "--token-file", r.hookTokenPath(id)},
+				"timeout": int(hookTimeout / time.Second),
+				// Without it, Claude Code runs the call when the hook is killed or cannot start.
+				"onFailure": "block",
+			}},
 		}},
 	}
 }

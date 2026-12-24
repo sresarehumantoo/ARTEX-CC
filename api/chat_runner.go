@@ -219,6 +219,7 @@ func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
 			return "", err
 		}
 		settings["hooks"] = hooks
+		settings["disableAllHooks"] = false
 		b, err := json.Marshal(settings)
 		if err != nil {
 			return "", err
@@ -413,6 +414,15 @@ func (r *Runner) processDone(id string) <-chan struct{} {
 		return rc.done
 	}
 	return nil
+}
+
+// stopping reports whether conversation id's process is being stopped or is
+// gone.
+func (r *Runner) stopping(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rc := r.processes[id]
+	return rc == nil || rc.stopping.Load()
 }
 
 func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt string) error {
