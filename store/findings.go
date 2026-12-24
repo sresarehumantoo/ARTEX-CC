@@ -658,6 +658,9 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	}
 	defer tx.Rollback()
 
+	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
+		return nil, err
+	}
 	chain, err := mergeChain(ctx, tx, taskID, primaryID)
 	if err != nil {
 		return nil, err
@@ -851,6 +854,9 @@ func (s *Store) DismissFinding(ctx context.Context, taskID, findingID int64, rea
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx,
 		"UPDATE findings SET dismissed = true, dismiss_reason = $1, status = $2 WHERE id = $3 AND task_id = $4",
 		reason, FindingStatusFalsePositive, findingID, taskID)
@@ -870,6 +876,18 @@ func (s *Store) DismissFinding(ctx context.Context, taskID, findingID int64, rea
 		return err
 	}
 	return tx.Commit()
+}
+
+// lockTaskExploration locks taskID's exploration row before any finding or
+// node, as ReopenNode does, since losing a goal proof can reopen the
+// engagement. A task that does not exist is left for the caller to report.
+func lockTaskExploration(ctx context.Context, tx *sql.Tx, taskID int64) error {
+	if _, err := tx.ExecContext(ctx, `
+		SELECT id FROM explorations
+		WHERE id = (SELECT exploration_id FROM tasks WHERE id = $1) FOR NO KEY UPDATE`, taskID); err != nil {
+		return fmt.Errorf("lock exploration of task %d: %w", taskID, err)
+	}
+	return nil
 }
 
 // lockMergeNodesTx locks the nodes of the merging findings, then every goal
@@ -1000,7 +1018,8 @@ func moveFindingEvidenceTx(ctx context.Context, tx *sql.Tx, findingID, toFinding
 }
 
 // revokeGoalProofsTx removes the proves edges of a finding's node and reopens
-// each met goal it proved that has no other proof from a live node.
+// each met goal it proved that has no other proof from a live node, and with
+// it an achieved engagement. The caller holds the exploration row lock.
 func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error {
 	// Locking the goals first serializes concurrent revocations of different
 	// proofs of one goal: the later one waits, then its fresh READ COMMITTED
@@ -1014,7 +1033,7 @@ func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error 
 		findingID, RelProves, KindGoal); err != nil {
 		return fmt.Errorf("lock goals proved by finding %d: %w", findingID, err)
 	}
-	_, err := tx.ExecContext(ctx, `
+	reopened, err := queryIDList(ctx, tx, `
 		WITH revoked AS (
 			DELETE FROM exploration_edges e USING findings f
 			WHERE f.id = $1 AND e.src_id = f.node_id AND e.rel = $2
@@ -1027,12 +1046,16 @@ func revokeGoalProofsTx(ctx context.Context, tx *sql.Tx, findingID int64) error 
 			SELECT 1 FROM exploration_edges pe
 			JOIN exploration_nodes src ON src.id = pe.src_id
 			WHERE pe.dst_id = g.id AND pe.rel = $2
-			  AND pe.src_id <> r.src_id AND `+liveProofSource+`)`,
+			  AND pe.src_id <> r.src_id AND `+liveProofSource+`)
+		RETURNING g.exploration_id`,
 		findingID, RelProves, KindGoal)
 	if err != nil {
 		return fmt.Errorf("revoke goal proofs of finding %d: %w", findingID, err)
 	}
-	return nil
+	if len(reopened) == 0 {
+		return nil
+	}
+	return reopenEngagementTx(ctx, tx, reopened[0])
 }
 
 // setFindingNodeLocationsTx copies the location of each of the findings that

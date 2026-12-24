@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Dismissing a finding that alone proved a goal now also sets an engagement marked `achieved` back to `open` (#796). The goal reopened, but `engagement_status`, `graph_overview`, `list_engagements` and the web UI task badge kept showing the engagement as achieved. The same applies when merging a finding leaves a goal without proof. An engagement already in this state is not changed by the upgrade. Dismissing or merging findings and reopening nodes also no longer fail with a deadlock error when the engagement is updated, completed or deleted at the same moment.
+
 ## [0.15.0] - 2026-12-24
 
 ### Upgrade notes

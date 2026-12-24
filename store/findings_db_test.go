@@ -328,6 +328,9 @@ func TestDismissFindingMock(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		s, mock := newRegexpMockStore(t)
 		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT id FROM explorations`).
+			WithArgs(int64(3)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE findings SET dismissed = true`).
 			WithArgs("false positive", FindingStatusFalsePositive, int64(1), int64(3)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -337,9 +340,9 @@ func TestDismissFindingMock(t *testing.T) {
 		mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
 			WithArgs(int64(1), RelProves, KindGoal).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`WITH revoked AS`).
+		mock.ExpectQuery(`WITH revoked AS`).
 			WithArgs(int64(1), RelProves, KindGoal).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+			WillReturnRows(sqlmock.NewRows([]string{"exploration_id"}))
 		mock.ExpectCommit()
 
 		err := s.DismissFinding(context.Background(), 3, 1, "false positive")
@@ -354,6 +357,9 @@ func TestDismissFindingMock(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		s, mock := newRegexpMockStore(t)
 		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT id FROM explorations`).
+			WithArgs(int64(3)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE findings SET dismissed = true`).
 			WithArgs("reason", FindingStatusFalsePositive, int64(999), int64(3)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
@@ -427,7 +433,9 @@ func TestMergeFindingsMock(t *testing.T) {
 	taskID := int64(1)
 
 	mock.ExpectBegin()
-
+	mock.ExpectExec(`SELECT id FROM explorations`).
+		WithArgs(taskID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT merged_into FROM findings WHERE id`).
 		WithArgs(int64(10), taskID).
 		WillReturnRows(sqlmock.NewRows([]string{"merged_into"}).AddRow(nil))
@@ -475,9 +483,9 @@ func TestMergeFindingsMock(t *testing.T) {
 	mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
 		WithArgs(int64(20), RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`WITH revoked AS`).
+	mock.ExpectQuery(`WITH revoked AS`).
 		WithArgs(int64(20), RelProves, KindGoal).
-		WillReturnResult(sqlmock.NewResult(0, 0))
+		WillReturnRows(sqlmock.NewRows([]string{"exploration_id"}))
 	mock.ExpectExec(`UPDATE finding_traffic_bindings p SET role`).
 		WithArgs(int64(20), int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -527,6 +535,9 @@ func TestMergeFindingsRefusesPreLeadCaptureMock(t *testing.T) {
 	captureTime := leadTime.Add(-time.Minute)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT id FROM explorations`).
+		WithArgs(taskID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT merged_into FROM findings WHERE id = .+ AND task_id = .+`).
 		WithArgs(int64(10), taskID).
 		WillReturnRows(sqlmock.NewRows([]string{"merged_into"}).AddRow(nil))

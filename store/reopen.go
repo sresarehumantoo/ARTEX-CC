@@ -74,16 +74,25 @@ func (s *Store) ReopenNode(ctx context.Context, explorationID, nodeID int64, by,
 	}
 
 	if kind == KindGoal || len(res.ReopenedGoals) > 0 {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE explorations SET status = 'open' WHERE id = $1 AND status = 'achieved'`, explorationID); err != nil {
-			return nil, fmt.Errorf("reopen exploration %d: %w", explorationID, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE tasks SET status = 'running' WHERE exploration_id = $1 AND status = 'done'`, explorationID); err != nil {
-			return nil, fmt.Errorf("reopen task of exploration %d: %w", explorationID, err)
+		if err := reopenEngagementTx(ctx, tx, explorationID); err != nil {
+			return nil, err
 		}
 	}
 	return res, tx.Commit()
+}
+
+// reopenEngagementTx sets an achieved engagement back to running after one of
+// its goals reopened. The caller holds the exploration row lock.
+func reopenEngagementTx(ctx context.Context, tx *sql.Tx, explorationID int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE explorations SET status = 'open' WHERE id = $1 AND status = 'achieved'`, explorationID); err != nil {
+		return fmt.Errorf("reopen exploration %d: %w", explorationID, err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE tasks SET status = 'running' WHERE exploration_id = $1 AND status = 'done'`, explorationID); err != nil {
+		return fmt.Errorf("reopen task of exploration %d: %w", explorationID, err)
+	}
+	return nil
 }
 
 func reopenIntentTx(ctx context.Context, tx *sql.Tx, res *tools.ReopenResult, by, reason, at string) error {
