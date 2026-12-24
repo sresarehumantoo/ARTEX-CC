@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plug, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { addMcpServer, deleteMcpServer, getMcpServers, type McpServer } from '../lib/api/tools'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card'
@@ -147,7 +149,7 @@ function AddServerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
 
 export default function Mcp() {
   const queryClient = useQueryClient()
-  const { data, isLoading, error } = useQuery({ queryKey: ['mcp-servers'], queryFn: getMcpServers })
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['mcp-servers'], queryFn: getMcpServers })
   const [adding, setAdding] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<McpServer | null>(null)
 
@@ -162,26 +164,32 @@ export default function Mcp() {
   })
 
   return (
-    <div className="p-4 md:p-6 space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold text-foreground">MCP Servers</h1>
-          <p className="text-sm text-muted-foreground">Servers available to chat conversations.</p>
-        </div>
-        <Button onClick={() => setAdding(true)}>
-          <Plus /> Add Server
-        </Button>
-      </div>
+    <Page>
+      <PageHeader
+        title="MCP servers"
+        description="Servers available to chat conversations."
+        actions={
+          <Button size="sm" onClick={() => setAdding(true)}>
+            <Plus /> Add server
+          </Button>
+        }
+      />
 
-      {error && <p className="text-sm text-destructive">Failed to load servers: {error.message}</p>}
+      {error && <ErrorNotice what="servers" error={error} stale={!!data} onRetry={() => refetch()} />}
 
-      {isLoading ? (
-        <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+      {isLoading && (
+        <div role="status" aria-label="Loading servers" className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
           {[0, 1].map(i => <Skeleton key={i} className="h-32 rounded-xl" />)}
         </div>
-      ) : (
-        <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
-          {data?.map(s => (
+      )}
+
+      {data && data.length === 0 && (
+        <EmptyState icon={Plug} title="No servers" description="Add a server to give chat conversations more tools." />
+      )}
+
+      {data && data.length > 0 && (
+        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          {data.map(s => (
             <Card key={s.name}>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
@@ -234,12 +242,12 @@ export default function Mcp() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => pendingDelete && remove.mutate(pendingDelete.name)}>
+            <AlertDialogAction variant="destructive" disabled={remove.isPending} onClick={() => pendingDelete && remove.mutate(pendingDelete.name)}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </Page>
   )
 }

@@ -7,8 +7,7 @@ import {
   severityColor,
   methodColor,
   statusColor,
-  formatLocation,
-} from '../format'
+  formatLocation, riskLabel } from '../format'
 
 describe('timeAgo', () => {
   afterEach(() => {
@@ -153,5 +152,13 @@ describe('formatLocation', () => {
   it('renders nothing without a location', () => {
     expect(formatLocation(undefined)).toBe('')
     expect(formatLocation({})).toBe('')
+  })
+})
+
+describe('riskLabel', () => {
+  it('spells out known acronyms and leaves other classes in sentence case', () => {
+    expect(riskLabel('auth_bypass')).toBe('Auth bypass')
+    expect(riskLabel('idor')).toBe('IDOR')
+    expect(riskLabel('sqli')).toBe('SQLi')
   })
 })

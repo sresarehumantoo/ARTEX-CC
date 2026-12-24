@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { ListChecks, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   createInterceptRule,
@@ -16,8 +16,13 @@ import {
   type RuleScope,
 } from '../lib/api/intercept'
 import { toneClasses, type Tone } from '../lib/status'
-import { timeAgo, truncate } from '../lib/format'
+import { truncate } from '../lib/format'
 import { cn } from '../lib/utils'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { TimeAgo } from '../components/TimeAgo'
 import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '../components/ui/button'
 import { Input } from '../components/ui/input'
@@ -25,7 +30,6 @@ import { Label } from '../components/ui/label'
 import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
 import { Switch } from '../components/ui/switch'
 import { Textarea } from '../components/ui/textarea'
-import { Skeleton } from '../components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import {
@@ -194,7 +198,7 @@ function RuleDialog({
 
 function RulesTab() {
   const queryClient = useQueryClient()
-  const { data, isLoading, error } = useQuery({ queryKey: ['intercept-rules'], queryFn: getInterceptRules })
+  const { data, isLoading, error, refetch } = useQuery({ queryKey: ['intercept-rules'], queryFn: getInterceptRules })
   const [editing, setEditing] = useState<InterceptRule | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [deleting, setDeleting] = useState<InterceptRule | null>(null)
@@ -229,54 +233,63 @@ function RulesTab() {
           Rules are evaluated top to bottom; the first enabled match wins.
         </p>
         <Button onClick={() => openRule(null)}>
-          <Plus /> New Rule
+          <Plus /> New rule
         </Button>
       </div>
 
-      {error && <p className="text-sm text-destructive">Failed to load rules: {error.message}</p>}
+      {error && <ErrorNotice what="rules" error={error} stale={!!data} onRetry={() => refetch()} />}
 
-      {isLoading ? (
-        <Skeleton className="h-40 rounded-xl" />
-      ) : data && data.length === 0 ? (
-        <p className="text-sm text-muted-foreground italic">No rules yet.</p>
-      ) : (
-        <div className="rounded-xl border overflow-x-auto">
+      {isLoading && <TableSkeleton label="Loading rules" columns={4} rows={4} />}
+
+      {data && data.length === 0 && (
+        <EmptyState
+          icon={ListChecks}
+          title="No rules yet"
+          description="Without rules, no tool call is held for approval or denied here."
+          className="border"
+        />
+      )}
+
+      {data && data.length > 0 && (
+        <ScrollTable>
           <Table className="text-xs">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-10">#</TableHead>
-                <TableHead>Pattern</TableHead>
-                <TableHead>Scope</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Description</TableHead>
-                <TableHead className="w-20">Enabled</TableHead>
-                <TableHead className="w-20" />
+                <TableHead className="hidden w-8 pl-3 sm:table-cell">#</TableHead>
+                <TableHead className="max-sm:pl-3">Action</TableHead>
+                <TableHead>Rule</TableHead>
+                <TableHead className="hidden sm:table-cell">Scope</TableHead>
+                <TableHead>Enabled</TableHead>
+                <TableHead><span className="sr-only">Edit or delete</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data?.map((rule, i) => (
-                <TableRow key={rule.id} className={cn(!rule.enabled && 'opacity-60')}>
-                  <TableCell className="text-muted-foreground tabular-nums">{i + 1}</TableCell>
-                  <TableCell className="font-mono">{rule.pattern}</TableCell>
-                  <TableCell className="text-muted-foreground">{rule.scope}</TableCell>
-                  <TableCell>
+              {data.map((rule, i) => (
+                <TableRow key={rule.id} className={cn(!rule.enabled && 'text-muted-foreground')}>
+                  <TableCell className="hidden pl-3 text-muted-foreground sm:table-cell">{i + 1}</TableCell>
+                  <TableCell className={cn('max-sm:pl-3', !rule.enabled && 'opacity-60')}>
                     <ActionBadge action={rule.action} />
                   </TableCell>
-                  <TableCell className="text-muted-foreground max-w-xs truncate">{rule.description}</TableCell>
+                  <TableCell className="w-full min-w-28 whitespace-normal">
+                    <span className="font-mono [overflow-wrap:anywhere]">{rule.pattern}</span>
+                    <span className="block text-muted-foreground sm:hidden">{rule.scope}</span>
+                    {rule.description && <span className="block text-muted-foreground">{rule.description}</span>}
+                  </TableCell>
+                  <TableCell className="hidden text-muted-foreground sm:table-cell">{rule.scope}</TableCell>
                   <TableCell>
                     <Switch
                       size="sm"
                       checked={rule.enabled}
-                      aria-label={`Toggle ${rule.pattern}`}
+                      aria-label={`Enable rule ${rule.pattern}`}
                       onCheckedChange={enabled => toggle.mutate({ id: rule.id, enabled })}
                     />
                   </TableCell>
-                  <TableCell>
-                    <div className="flex justify-end gap-1">
-                      <Button variant="ghost" size="icon-xs" aria-label="Edit rule" onClick={() => openRule(rule)}>
+                  <TableCell className="pr-3">
+                    <div className="flex justify-end gap-1 max-sm:flex-col">
+                      <Button variant="ghost" size="icon-sm" aria-label="Edit rule" onClick={() => openRule(rule)}>
                         <Pencil />
                       </Button>
-                      <Button variant="ghost" size="icon-xs" aria-label="Delete rule" onClick={() => setDeleting(rule)}>
+                      <Button variant="ghost" size="icon-sm" aria-label="Delete rule" onClick={() => setDeleting(rule)}>
                         <Trash2 />
                       </Button>
                     </div>
@@ -285,7 +298,7 @@ function RulesTab() {
               ))}
             </TableBody>
           </Table>
-        </div>
+        </ScrollTable>
       )}
 
       <RuleDialog open={dialogOpen} rule={editing} onOpenChange={setDialogOpen} />
@@ -322,8 +335,8 @@ function ApprovalRow({
   const pending = approval.status === 'pending'
   return (
     <TableRow className={cn(!pending && 'opacity-70')}>
-      <TableCell className="font-mono">{approval.tool_name}</TableCell>
-      <TableCell>
+      <TableCell className="pl-3 font-mono">{approval.tool_name}</TableCell>
+      <TableCell className="hidden md:table-cell">
         {approval.conversation_id ? (
           <Link
             to={`/chat?c=${encodeURIComponent(approval.conversation_id)}`}
@@ -335,10 +348,10 @@ function ApprovalRow({
           <span className="text-muted-foreground">-</span>
         )}
       </TableCell>
-      <TableCell className="max-w-sm truncate font-mono text-muted-foreground" title={inputPreview(approval.tool_input)}>
+      <TableCell className="w-full max-w-0 min-w-32 truncate font-mono text-muted-foreground" title={inputPreview(approval.tool_input)}>
         {approval.risk && approval.risk.level !== 'low' && (
           <span
-            className={cn('mr-1.5 font-sans text-xs font-medium', approval.risk.level === 'high' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400')}
+            className={cn('mr-1.5 font-sans text-xs font-medium', approval.risk.level === 'high' ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400')}
             title={approval.risk.reasons?.join('; ')}
           >
             {approval.risk.level} risk
@@ -346,19 +359,19 @@ function ApprovalRow({
         )}
         {inputPreview(approval.tool_input)}
       </TableCell>
-      <TableCell className="text-muted-foreground whitespace-nowrap">{timeAgo(approval.created_at)}</TableCell>
-      <TableCell>
+      <TableCell className="hidden text-muted-foreground sm:table-cell"><TimeAgo ts={approval.created_at} /></TableCell>
+      <TableCell className="pr-3">
         {pending ? (
-          <div className="flex justify-end gap-1.5">
+          <div className="flex justify-end gap-1.5 max-sm:flex-col">
             <Button
-              size="xs"
+              size="sm"
               disabled={busy}
-              className="bg-emerald-600 text-white hover:bg-emerald-600/90"
+              className="bg-emerald-700 text-white hover:bg-emerald-700/90"
               onClick={() => onDecide?.(approval.id, 'approve')}
             >
               Approve
             </Button>
-            <Button size="xs" variant="destructive" disabled={busy} onClick={() => onDecide?.(approval.id, 'deny')}>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={() => onDecide?.(approval.id, 'deny')}>
               Deny
             </Button>
           </div>
@@ -375,7 +388,7 @@ function ApprovalRow({
 function ApprovalsTab() {
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<ApprovalFilter>('all')
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['approvals'],
     queryFn: () => getApprovals(),
     refetchInterval: 5000,
@@ -413,22 +426,29 @@ function ApprovalsTab() {
         </SelectRoot>
       </div>
 
-      {error && <p className="text-sm text-destructive">Failed to load approvals: {error.message}</p>}
+      {error && <ErrorNotice what="approvals" error={error} stale={!!data} onRetry={() => refetch()} />}
 
-      {isLoading ? (
-        <Skeleton className="h-40 rounded-xl" />
-      ) : rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground italic">No approvals.</p>
-      ) : (
-        <div className="rounded-xl border overflow-x-auto">
+      {isLoading && <TableSkeleton label="Loading approvals" columns={4} rows={3} />}
+
+      {data && rows.length === 0 && (
+        <EmptyState
+          icon={ShieldCheck}
+          title={filter === 'all' ? 'No approvals yet' : filter === 'pending' ? 'Nothing is waiting for approval' : 'No decisions yet'}
+          description="Tool calls that match an ask rule wait here until you approve or deny them."
+          className="border"
+        />
+      )}
+
+      {rows.length > 0 && (
+        <ScrollTable>
           <Table className="text-xs">
             <TableHeader>
               <TableRow>
-                <TableHead>Tool</TableHead>
-                <TableHead>Conversation</TableHead>
+                <TableHead className="pl-3">Tool</TableHead>
+                <TableHead className="hidden md:table-cell">Conversation</TableHead>
                 <TableHead>Input</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead className="text-right">Decision</TableHead>
+                <TableHead className="hidden sm:table-cell">Created</TableHead>
+                <TableHead className="pr-3 text-right">Decision</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -442,7 +462,7 @@ function ApprovalsTab() {
               ))}
             </TableBody>
           </Table>
-        </div>
+        </ScrollTable>
       )}
     </div>
   )
@@ -453,17 +473,14 @@ export default function Intercept() {
   const pendingCount = (data ?? []).filter(a => a.status === 'pending').length
 
   return (
-    <div className="p-4 md:p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-foreground">Intercept</h1>
-        <p className="text-sm text-muted-foreground">Control which tool calls chat subprocesses may make.</p>
-      </div>
+    <Page>
+      <PageHeader title="Intercept" description="Control which tool calls chat subprocesses may make." />
 
       <Tabs defaultValue="rules">
         <TabsList>
           <TabsTrigger value="rules">Rules</TabsTrigger>
           <TabsTrigger value="approvals">
-            Approvals{pendingCount > 0 && <span className="ml-1.5 text-amber-600 dark:text-amber-400">{pendingCount}</span>}
+            Approvals{pendingCount > 0 && <span className="ml-1.5 text-amber-700 dark:text-amber-400">{pendingCount}</span>}
           </TabsTrigger>
         </TabsList>
         <TabsContent value="rules" className="pt-2">
@@ -473,6 +490,6 @@ export default function Intercept() {
           <ApprovalsTab />
         </TabsContent>
       </Tabs>
-    </div>
+    </Page>
   )
 }

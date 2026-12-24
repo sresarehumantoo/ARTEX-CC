@@ -1,7 +1,12 @@
 import { useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { Search as SearchIcon, Shield, Server, GitBranch, Globe } from 'lucide-react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Search as SearchIcon, SearchX, Shield, Server, GitBranch, Globe } from 'lucide-react'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { Input } from '../components/ui/input'
+import { Skeleton } from '../components/ui/skeleton'
+import { cn } from '../lib/utils'
 
 interface SearchResult {
   type: string
@@ -18,6 +23,13 @@ const TYPE_ICONS: Record<string, typeof SearchIcon> = {
   traffic: Globe,
 }
 
+const TYPE_LABELS: Record<string, string> = {
+  finding: 'Findings',
+  asset: 'Assets',
+  node: 'Graph nodes',
+  traffic: 'Traffic',
+}
+
 const TYPE_COLORS: Record<string, string> = {
   finding: 'text-rose-500',
   asset: 'text-amber-500',
@@ -27,7 +39,7 @@ const TYPE_COLORS: Record<string, string> = {
 
 async function searchAPI(q: string): Promise<SearchResult[]> {
   const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`)
-  if (!res.ok) throw new Error(`Search failed: ${res.status}`)
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
   const data = await res.json()
   return data.results ?? []
 }
@@ -36,10 +48,11 @@ export default function Search() {
   const [searchParams, setSearchParams] = useSearchParams()
   const query = searchParams.get('q') ?? ''
 
-  const { data: results, isLoading, error } = useQuery({
+  const { data: results, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: ['search', query],
     queryFn: () => searchAPI(query),
     enabled: query.length >= 2,
+    placeholderData: keepPreviousData,
   })
 
   const grouped = useMemo(() => {
@@ -54,91 +67,72 @@ export default function Search() {
   }, [results])
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="border-b border-border bg-muted px-3 md:px-4 py-3">
-        <div className="flex items-center gap-3">
-          <SearchIcon className="h-5 w-5 text-muted-foreground" />
-          <div className="relative flex-1 max-w-lg">
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setSearchParams({ q: e.target.value }, { replace: true })}
-              placeholder="Search findings, assets, nodes..."
-              className="w-full bg-background border border-border rounded-md py-2 px-3 text-sm text-foreground placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-slate-500"
-              autoFocus
-            />
-          </div>
-        </div>
+    <Page>
+      <PageHeader title="Search" />
+      <div className="relative max-w-lg">
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          type="search"
+          value={query}
+          onChange={(e) => setSearchParams({ q: e.target.value }, { replace: true })}
+          placeholder="Search findings, assets, nodes..."
+          aria-label="Search the engagement"
+          className="pl-8"
+          autoFocus
+        />
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 md:p-6">
-        {query.length < 2 ? (
-          <div className="flex flex-col items-center justify-center h-64 gap-3 text-muted-foreground">
-            <SearchIcon className="h-12 w-12 text-slate-300 dark:text-slate-700" />
-            <div className="text-center">
-              <p className="text-lg font-medium text-muted-foreground">Search the engagement</p>
-              <p className="mt-1 text-sm">Type at least 2 characters to search findings, assets, and nodes</p>
+      {query.length < 2 ? (
+        <EmptyState
+          icon={SearchIcon}
+          title="Search the engagement"
+          description="Type at least 2 characters to search findings, assets and graph nodes."
+        />
+      ) : (
+        <>
+          {error && <ErrorNotice what="search results" error={error} stale={!!results} onRetry={() => refetch()} />}
+          {isLoading && (
+            <div role="status" aria-label="Searching" className="space-y-2">
+              {[1, 2, 3, 4].map(i => <Skeleton key={i} className="h-12 rounded-lg" />)}
             </div>
-          </div>
-        ) : isLoading ? (
-          <div className="space-y-3">
-            {[1, 2, 3].map(i => (
-              <div key={i} className="animate-pulse flex items-center gap-3 p-3 rounded-lg bg-muted">
-                <div className="h-8 w-8 rounded bg-muted" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-4 w-48 rounded bg-muted" />
-                  <div className="h-3 w-32 rounded bg-muted" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : error ? (
-          <div className="text-sm text-rose-700 dark:text-rose-400">Search failed: {(error as Error).message}</div>
-        ) : results && results.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-64 gap-3 text-muted-foreground">
-            <SearchIcon className="h-12 w-12 text-slate-300 dark:text-slate-700" />
-            <div className="text-center">
-              <p className="text-lg font-medium text-muted-foreground">No results</p>
-              <p className="mt-1 text-sm">No matches found for &ldquo;{query}&rdquo;</p>
+          )}
+          {results && results.length === 0 && !isPlaceholderData && (
+            <EmptyState icon={SearchX} title={`Nothing matches "${query}"`} description="Try a shorter term, a hostname or a vulnerability class." />
+          )}
+          {results && results.length > 0 && (
+            <div className={cn('space-y-5 transition-opacity duration-150', isPlaceholderData && 'opacity-60')}>
+              {[...grouped.entries()].map(([type, items]) => {
+                const Icon = TYPE_ICONS[type] ?? SearchIcon
+                return (
+                  <section key={type}>
+                    <h2 className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-foreground">
+                      <Icon className={cn('size-4', TYPE_COLORS[type] ?? 'text-muted-foreground')} />
+                      {TYPE_LABELS[type] ?? type}
+                      <span className="font-normal tabular-nums text-muted-foreground">{items.length}</span>
+                    </h2>
+                    <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+                      {items.map((r) => (
+                        <li key={`${r.type}-${r.id}`}>
+                          <Link
+                            to={r.url}
+                            className="flex items-center gap-3 px-3 py-2 transition-colors duration-150 -outline-offset-2 hover:bg-muted/50"
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-medium text-foreground">{r.title}</span>
+                              {r.subtitle && <span className="block truncate text-xs text-muted-foreground">{r.subtitle}</span>}
+                            </span>
+                            <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">#{r.id}</span>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )
+              })}
             </div>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            {[...grouped.entries()].map(([type, items]) => {
-              const Icon = TYPE_ICONS[type] ?? SearchIcon
-              const color = TYPE_COLORS[type] ?? 'text-muted-foreground'
-              return (
-                <div key={type}>
-                  <h2 className="flex items-center gap-2 text-sm font-medium text-foreground mb-2">
-                    <Icon className={`h-4 w-4 ${color}`} />
-                    <span className="capitalize">{type}s</span>
-                    <span className="text-muted-foreground font-normal">({items.length})</span>
-                  </h2>
-                  <div className="space-y-1">
-                    {items.map((r) => (
-                      <Link
-                        key={`${r.type}-${r.id}`}
-                        to={r.url}
-                        className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-accent transition-colors group"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-foreground group-hover:text-emerald-600 dark:group-hover:text-emerald-400 truncate">
-                            {r.title}
-                          </p>
-                          {r.subtitle && (
-                            <p className="text-xs text-muted-foreground truncate mt-0.5">{r.subtitle}</p>
-                          )}
-                        </div>
-                        <span className="text-xs text-muted-foreground shrink-0">#{r.id}</span>
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </div>
+          )}
+        </>
+      )}
+    </Page>
   )
 }

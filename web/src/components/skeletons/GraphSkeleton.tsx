@@ -6,32 +6,32 @@ export function GraphSkeleton() {
       <svg className="absolute inset-0 w-full h-full" aria-hidden="true">
         <line
           x1="20%" y1="25%" x2="50%" y2="15%"
-          className="stroke-slate-200 dark:stroke-slate-800 animate-pulse"
+          className="stroke-border animate-pulse"
           strokeWidth="2"
         />
         <line
           x1="50%" y1="15%" x2="75%" y2="30%"
-          className="stroke-slate-200 dark:stroke-slate-800 animate-pulse"
+          className="stroke-border animate-pulse"
           strokeWidth="2"
         />
         <line
           x1="20%" y1="25%" x2="35%" y2="55%"
-          className="stroke-slate-200 dark:stroke-slate-800 animate-pulse"
+          className="stroke-border animate-pulse"
           strokeWidth="2"
         />
         <line
           x1="50%" y1="15%" x2="55%" y2="50%"
-          className="stroke-slate-200 dark:stroke-slate-800 animate-pulse"
+          className="stroke-border animate-pulse"
           strokeWidth="2"
         />
         <line
           x1="75%" y1="30%" x2="65%" y2="65%"
-          className="stroke-slate-200 dark:stroke-slate-800 animate-pulse"
+          className="stroke-border animate-pulse"
           strokeWidth="2"
         />
         <line
           x1="35%" y1="55%" x2="55%" y2="50%"
-          className="stroke-slate-200 dark:stroke-slate-800 animate-pulse"
+          className="stroke-border animate-pulse"
           strokeWidth="2"
         />
       </svg>

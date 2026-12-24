@@ -16,6 +16,7 @@ afterEach(() => {
 
 describe('Intercept rule help', () => {
   it('says an input rule also matches decoded strings', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
       Promise.resolve(new Response(JSON.stringify(String(input).includes('/rules') ? rules : []), { status: 200 })),
     ))

@@ -69,3 +69,18 @@ export function statusColor(status: number): string {
   if (status < 500) return 'amber'
   return 'rose'
 }
+
+const acronyms = new Set(['cors', 'csrf', 'dos', 'idor', 'jwt', 'lfi', 'rce', 'rfi', 'ssrf', 'ssti', 'tls', 'xss', 'xxe'])
+
+export function riskLabel(riskClass: string): string {
+  const words = riskClass
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map(w => {
+      const lower = w.toLowerCase()
+      if (lower === 'sqli') return 'SQLi'
+      return acronyms.has(lower) ? w.toUpperCase() : w
+    })
+    .join(' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
