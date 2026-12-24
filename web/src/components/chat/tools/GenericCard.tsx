@@ -102,7 +102,7 @@ export function TextBlock({ label, text, className }: { label: string; text: str
 }
 
 // The Commands page still passes preview, which is always the whole content.
-export function ResultBlock({ content, isError }: { content: string; isError: boolean; preview?: string }) {
+export function ResultBlock({ content, isError }: { content: string; isError: boolean }) {
   const text = useMemo(() => pretty(content), [content])
   return (
     <TextBlock

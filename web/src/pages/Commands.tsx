@@ -71,7 +71,7 @@ function CommandRow({ entry, fresh }: { entry: CommandEntry; fresh: boolean }) {
                 {JSON.stringify(entry.input, null, 2)}
               </pre>
               {entry.output_preview && (
-                <ResultBlock content={entry.output_preview} isError={entry.is_error} preview={entry.output_preview} />
+                <ResultBlock content={entry.output_preview} isError={entry.is_error} />
               )}
             </div>
           </TableCell>
