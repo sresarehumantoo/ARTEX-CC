@@ -1,21 +1,16 @@
-import { ChevronRight, FileText, Pencil } from 'lucide-react'
-import type { ChatEvent } from '../../../lib/chat-types'
-import { Expandable, ResultFor, StatusIcon } from './GenericCard'
+import { FileText, Pencil } from 'lucide-react'
+import { TextBlock, ToolCard, type ToolCardProps } from './GenericCard'
 
 function str(v: unknown): string {
   return typeof v === 'string' ? v : ''
 }
 
-function Breadcrumb({ path }: { path: string }) {
-  const parts = path.split('/').filter(Boolean)
+function FilePath({ path }: { path: string }) {
+  const cut = path.lastIndexOf('/') + 1
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden font-mono text-muted-foreground" title={path}>
-      {parts.map((p, i) => (
-        <span key={i} className="flex shrink-0 items-center gap-0.5 last:min-w-0 last:shrink last:truncate last:text-foreground">
-          {i > 0 && <ChevronRight className="size-2.5" />}
-          {p}
-        </span>
-      ))}
+    <span className="flex min-w-0 font-mono text-muted-foreground" title={path}>
+      <span className="min-w-0 truncate">{path.slice(0, cut)}</span>
+      <span className="max-w-full shrink-0 truncate text-foreground">{path.slice(cut)}</span>
     </span>
   )
 }
@@ -39,7 +34,8 @@ function Diff({ oldText, newText }: { oldText: string; newText: string }) {
   )
 }
 
-export function FileCard({ event, result }: { event: ChatEvent; result?: ChatEvent }) {
+export function FileCard(props: ToolCardProps) {
+  const { event } = props
   const input = event.input ?? {}
   const path = str(input.file_path) || str(input.path)
   const isEdit = event.tool_name === 'Edit' || event.tool_name === 'MultiEdit'
@@ -49,23 +45,19 @@ export function FileCard({ event, result }: { event: ChatEvent; result?: ChatEve
     : [{ o: str(input.old_string), n: str(input.new_string) }]
 
   return (
-    <Expandable
+    <ToolCard
+      {...props}
       header={
         <>
           <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="shrink-0 font-mono text-sky-600 dark:text-sky-400">{event.tool_name}</span>
-          <Breadcrumb path={path} />
-          <StatusIcon result={result} />
+          <span className="shrink-0 font-mono text-sky-700 dark:text-sky-400">{event.tool_name}</span>
+          <FilePath path={path} />
         </>
       }
     >
-      <div className="space-y-2">
-        {isEdit && edits.map((e, i) => <Diff key={i} oldText={e.o} newText={e.n} />)}
-        {event.tool_name === 'Write' && (
-          <pre className="max-h-64 overflow-auto font-mono text-xs whitespace-pre-wrap break-all">{str(input.content)}</pre>
-        )}
-        <ResultFor result={result} />
-      </div>
-    </Expandable>
+      <p className="font-mono text-xs break-all text-muted-foreground">{path}</p>
+      {isEdit && edits.map((e, i) => <Diff key={i} oldText={e.o} newText={e.n} />)}
+      {event.tool_name === 'Write' && <TextBlock label="Content" text={str(input.content)} />}
+    </ToolCard>
   )
 }

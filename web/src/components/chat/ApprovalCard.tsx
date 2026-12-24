@@ -1,52 +1,173 @@
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ShieldQuestion } from 'lucide-react'
+import { ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ChatApproval } from '../../lib/chat-types'
-import { decideApproval, getApprovals } from '../../lib/api/intercept'
+import { decideApproval, getApprovals, type Approval, type ApprovalStatus } from '../../lib/api/intercept'
+import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { StatusBadge } from '../StatusBadge'
+import { CopyButton } from './CopyButton'
+import { formatDuration, useElapsed } from './duration'
 
-function summary(a: ChatApproval) {
-  const cmd = a.input?.command
-  if (typeof cmd === 'string') return cmd
-  return JSON.stringify(a.input ?? {})
+const approvalsKey = ['approvals']
+const TOUCH = 'pointer-coarse:h-10 pointer-coarse:px-4'
+
+const OUTCOMES: Partial<Record<ApprovalStatus, string>> = {
+  approved: 'This call was allowed to run.',
+  denied: 'This call did not run.',
+  expired: 'Nobody decided in time, so this call did not run.',
+  unknown: 'ARTEX lost track of this request, so check whether the call ran.',
 }
 
-export function ApprovalCard({ approval }: { approval: ChatApproval }) {
+export function useApprovals(enabled: boolean) {
+  return useQuery({
+    queryKey: approvalsKey,
+    queryFn: () => getApprovals(),
+    enabled,
+    refetchInterval: q => (!q.state.data || q.state.data.some(a => a.status === 'pending') ? 3000 : false),
+  })
+}
+
+function Waiting({ since }: { since: string }) {
+  return <span className="tabular-nums">Waiting {formatDuration(Math.max(1000, useElapsed(since)))}</span>
+}
+
+function Request({ approval }: { approval: ChatApproval }) {
+  const input = approval.input ?? {}
+  const command = typeof input.command === 'string' ? input.command : undefined
+  const description = typeof input.description === 'string' ? input.description : undefined
+  const text = command ?? JSON.stringify(input, null, 2)
+  const lines = text.split('\n').length
+  return (
+    <div className="space-y-1.5">
+      {command && description && <p>{description}</p>}
+      <div className="flex items-start gap-1 rounded-md border border-border bg-background">
+        <pre className="max-h-72 min-w-0 flex-1 overflow-auto p-2 font-mono text-xs whitespace-pre-wrap break-all">{text}</pre>
+        <CopyButton text={text} label="Copy the call" className="m-0.5" />
+      </div>
+      {(lines > 16 || text.length > 1500) && (
+        <p className="text-xs font-medium">
+          {lines > 1 ? `${lines} lines` : `${text.length.toLocaleString()} characters`}: scroll to read all of it before you decide.
+        </p>
+      )}
+    </div>
+  )
+}
+
+export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?: string }) {
   const qc = useQueryClient()
-  const { data } = useQuery({ queryKey: ['approvals'], queryFn: () => getApprovals(), refetchInterval: 3000 })
-  const status = data?.find(a => a.id === approval.id)?.status ?? 'pending'
+  const { data, isFetchedAfterMount } = useApprovals(true)
+  const found = data?.find(a => a.id === approval.id)
+  // A cached list can predate this request, so only a fresh one can say it is gone.
+  const status = found?.status ?? (isFetchedAfterMount && data ? 'unknown' : 'pending')
+  const pending = status === 'pending'
+
+  // The card can land under a pointer that was about to click something else.
+  const [settled, setSettled] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(true), 500)
+    return () => clearTimeout(t)
+  }, [])
+  const [confirming, setConfirming] = useState(false)
+
   const decide = useMutation({
     mutationFn: (action: 'approve' | 'deny') => decideApproval(approval.id, action),
-    onSettled: () => qc.invalidateQueries({ queryKey: ['approvals'] }),
-    onError: (err: Error) => toast.error(`Approval failed: ${err.message}`),
+    onSuccess: decided =>
+      qc.setQueryData<Approval[]>(approvalsKey, list => list?.map(a => (a.id === approval.id ? { ...a, status: decided.status } : a))),
+    onError: (err: Error) => toast.error('Your decision was not recorded', { description: err.message }),
+    onSettled: () => {
+      setConfirming(false)
+      return qc.invalidateQueries({ queryKey: approvalsKey })
+    },
   })
+
   const risk = approval.risk
+  const high = risk?.level === 'high'
+  const Icon = !pending ? ShieldCheck : high ? ShieldAlert : ShieldQuestion
+  const busy = !settled || decide.isPending
+
   return (
-    <div role={status === 'pending' ? 'alert' : undefined} className="space-y-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sm">
-      <div className="flex flex-wrap items-center gap-2 font-medium text-sky-700 dark:text-sky-400">
-        <ShieldQuestion className="size-4 shrink-0" />
-        <span>Approve this {approval.tool_name} call?</span>
+    <div
+      role={pending ? 'alert' : undefined}
+      className={cn(
+        'space-y-2 rounded-lg border px-3 py-2.5 text-sm',
+        !pending && 'border-border bg-muted/40',
+        pending && !high && 'border-amber-500/60 bg-amber-500/10 ring-2 ring-amber-500/20',
+        pending && high && 'border-rose-500/60 bg-rose-500/10 ring-2 ring-rose-500/20',
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Icon
+          className={cn(
+            'size-4 shrink-0',
+            !pending ? 'text-muted-foreground' : high ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400',
+          )}
+        />
+        <span className={cn('font-medium', !pending && 'text-muted-foreground')}>
+          {pending ? `Approve this ${approval.tool_name} call?` : `${approval.tool_name} call needed approval`}
+        </span>
         {risk && risk.level !== 'low' && (
-          <span className={risk.level === 'high' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}>
+          <span className={cn('font-medium', high ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400')}>
             {risk.level} risk
           </span>
         )}
+        <span className="ml-auto text-xs text-muted-foreground">
+          {pending ? time && <Waiting since={time} /> : <StatusBadge domain="approval" value={status} />}
+        </span>
       </div>
-      <pre className="overflow-x-auto rounded bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-all">{summary(approval)}</pre>
-      {risk?.reasons && risk.reasons.length > 0 && <p className="text-xs text-muted-foreground">{risk.reasons.join('; ')}</p>}
-      <p className="text-xs text-muted-foreground">Asked by rule {approval.rule}.</p>
-      {status === 'pending' ? (
-        <div className="flex gap-2">
-          <Button size="xs" disabled={decide.isPending} onClick={() => decide.mutate('approve')}>
-            Approve
-          </Button>
-          <Button size="xs" variant="destructive" disabled={decide.isPending} onClick={() => decide.mutate('deny')}>
-            Deny
-          </Button>
-        </div>
+
+      <Request approval={approval} />
+
+      {pending ? (
+        <>
+          <div className="space-y-1 text-xs">
+            {risk?.reasons && risk.reasons.length > 0 && (
+              <ul className="list-disc space-y-0.5 pl-4">
+                {risk.reasons.map(r => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            )}
+            <p>Asked by rule {approval.rule}. Claude waits for you, and the call is refused if nobody decides in time.</p>
+          </div>
+          <div className="flex flex-wrap gap-2" data-approval-actions>
+            {confirming ? (
+              <>
+                {/* The way back comes first, so a double click on Approve cannot run the call. */}
+                <Button key="back" size="sm" variant="outline" className={cn(TOUCH, 'min-w-24')} disabled={busy} onClick={() => setConfirming(false)}>
+                  Go back
+                </Button>
+                <Button
+                  key="run"
+                  size="sm"
+                  className={cn(TOUCH, 'bg-rose-700 text-white hover:bg-rose-800')}
+                  disabled={busy}
+                  onClick={() => decide.mutate('approve')}
+                >
+                  Run this high-risk call
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  key="approve"
+                  size="sm"
+                  className={TOUCH}
+                  disabled={busy}
+                  onClick={() => (high ? setConfirming(true) : decide.mutate('approve'))}
+                >
+                  {high ? 'Approve...' : 'Approve'}
+                </Button>
+                <Button key="deny" size="sm" variant="outline" className={TOUCH} disabled={busy} onClick={() => decide.mutate('deny')}>
+                  Deny
+                </Button>
+              </>
+            )}
+          </div>
+        </>
       ) : (
-        <StatusBadge domain="approval" value={status} />
+        <p className="text-xs text-muted-foreground">{OUTCOMES[status]}</p>
       )}
     </div>
   )

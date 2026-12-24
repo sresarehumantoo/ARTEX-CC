@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Square } from 'lucide-react'
+import { ArrowUp, Loader2, Square } from 'lucide-react'
 import type { ConversationStatus } from '../../lib/chat-types'
 import { Button } from '../ui/button'
 import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../ui/select'
 import { Textarea } from '../ui/textarea'
 import type { ModelOption } from '../../lib/api/llm'
 import { ModelOptions } from './ModelOptions'
-import { MentionPopover, useMentionResults, type Mention } from './MentionPopover'
+import { MENTION_LIST_ID, MentionPopover, mentionOptionId, useMentionResults, type Mention } from './MentionPopover'
 
 const PILL_TRIGGER =
-  "h-6 gap-1 rounded-full border-transparent bg-transparent py-0 pr-1.5 pl-2.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-6 data-[size=sm]:rounded-full dark:bg-transparent dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3 [&_svg]:opacity-60"
+  "h-6 pointer-coarse:h-9! gap-1 rounded-full border-transparent bg-transparent py-0 pr-1.5 pl-2.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[size=sm]:h-6 data-[size=sm]:rounded-full dark:bg-transparent dark:hover:bg-muted/60 [&_svg:not([class*='size-'])]:size-3 [&_svg]:opacity-60"
+
+const SEND_BUTTON = 'pointer-coarse:size-11'
+
+// Phone keyboards have no Shift+Enter, so Enter there is always a newline.
+const hasTouchKeyboard = () => window.matchMedia?.('(pointer: coarse)').matches ?? false
 
 const MENTION_RE = /(^|\s)@([\w.-]*)$/
 
@@ -46,6 +51,8 @@ export function Composer({
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null)
   const running = status === 'running'
+  const [touch] = useState(hasTouchKeyboard)
+  const canSend = !disabled && !sending && text.trim() !== ''
   const [caret, setCaret] = useState(0)
   const [active, setActive] = useState(0)
   const [dismissed, setDismissed] = useState(false)
@@ -72,6 +79,10 @@ export function Composer({
     })
   }
 
+  let placeholder = running ? 'Add a message' : 'Message Claude'
+  if (!touch) placeholder += `${running ? ' while Claude works' : ''} (Enter to send, Shift+Enter for newline)`
+  if (disabled) placeholder = 'Select a conversation'
+
   useEffect(() => {
     const el = ref.current
     if (!el) return
@@ -89,12 +100,18 @@ export function Composer({
           rows={1}
           value={text}
           disabled={disabled}
-          placeholder={disabled ? 'Select a conversation' : 'Message Claude (Enter to send, Shift+Enter for newline)'}
-          className="max-h-[200px] min-h-9 flex-1 resize-none text-sm"
+          placeholder={placeholder}
+          aria-label="Message"
+          aria-autocomplete="list"
+          aria-controls={open ? MENTION_LIST_ID : undefined}
+          aria-activedescendant={open ? mentionOptionId(active) : undefined}
+          className="max-h-[200px] min-h-9 flex-1 resize-none pointer-coarse:min-h-11"
           onChange={e => {
             onTextChange(e.target.value)
             setCaret(e.target.selectionStart)
           }}
+          onBlur={() => setDismissed(true)}
+          onFocus={() => setDismissed(false)}
           onSelect={e => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={e => {
             if (open) {
@@ -114,19 +131,26 @@ export function Composer({
                 return
               }
             }
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
               e.preventDefault()
-              if (!running) onSubmit()
+              if (canSend) onSubmit()
             }
           }}
         />
-        {running ? (
-          <Button size="icon" variant="destructive" onClick={onStop} aria-label="Stop">
+        {running && (
+          <Button size="icon" variant="destructive" className={SEND_BUTTON} onClick={onStop} aria-label="Stop" title="Stop Claude">
             <Square className="fill-current" />
           </Button>
-        ) : (
-          <Button size="icon" onClick={onSubmit} disabled={disabled || sending || !text.trim()} aria-label="Send">
-            <ArrowUp />
+        )}
+        {(!running || text.trim() !== '' || sending) && (
+          <Button
+            size="icon"
+            className={SEND_BUTTON}
+            onClick={onSubmit}
+            disabled={!canSend}
+            aria-label={sending ? 'Sending' : 'Send'}
+          >
+            {sending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
           </Button>
         )}
       </div>
@@ -163,7 +187,7 @@ export function Composer({
             </SelectRoot>
           )}
         </div>
-        <span>{text.length > 0 ? `~${Math.ceil(text.length / 4)} tokens` : ''}</span>
+        <span className="tabular-nums">{text.length > 0 ? `~${Math.ceil(text.length / 4)} tokens` : ''}</span>
       </div>
     </div>
   )

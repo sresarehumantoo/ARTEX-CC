@@ -1,13 +1,11 @@
+import { Coins } from 'lucide-react'
 import type { ChatUsage } from '../../lib/chat-types'
+import { Button } from '../ui/button'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/popover'
+import { formatDuration } from './duration'
 
 function tokens(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
-}
-
-function duration(ms: number) {
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  const s = Math.round(ms / 1000)
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
 export function UsageBar({ usage }: { usage: ChatUsage | null }) {
@@ -22,9 +20,40 @@ export function UsageBar({ usage }: { usage: ChatUsage | null }) {
     io.join(' / '),
     cached > 0 && `${tokens(cached)} cached`,
     usage.cost_usd ? `$${usage.cost_usd.toFixed(2)}` : '',
-    usage.duration_ms ? duration(usage.duration_ms) : '',
+    usage.duration_ms ? formatDuration(usage.duration_ms) : '',
     turns > 0 && `${turns} ${turns === 1 ? 'turn' : 'turns'}`,
   ].filter(Boolean)
   if (parts.length === 0) return null
-  return <span className="hidden truncate text-xs text-muted-foreground sm:inline">{parts.join(' · ')}</span>
+  const details: [string, string][] = [
+    ['Tokens in', usage.input_tokens.toLocaleString()],
+    ['Tokens out', usage.output_tokens.toLocaleString()],
+    ['Cache read', (usage.cache_read_tokens ?? 0).toLocaleString()],
+    ['Cache written', (usage.cache_creation_tokens ?? 0).toLocaleString()],
+    ['Time', usage.duration_ms ? formatDuration(usage.duration_ms) : ''],
+    ['Model turns', turns > 0 ? String(turns) : ''],
+    ['Session cost', usage.cost_usd ? `$${usage.cost_usd.toFixed(2)}` : ''],
+  ]
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button size="xs" variant="ghost" className="min-w-0 shrink font-normal text-muted-foreground pointer-coarse:h-9" aria-label="Usage of the last turn">
+          <Coins className="sm:hidden" />
+          <span className="hidden truncate tabular-nums sm:inline">{parts.join(' · ')}</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-56">
+        <PopoverTitle>Last turn</PopoverTitle>
+        <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">
+          {details
+            .filter(([, value]) => value && value !== '0')
+            .map(([name, value]) => (
+              <div key={name} className="contents">
+                <dt className="text-muted-foreground">{name}</dt>
+                <dd className="text-right tabular-nums">{value}</dd>
+              </div>
+            ))}
+        </dl>
+      </PopoverContent>
+    </Popover>
+  )
 }

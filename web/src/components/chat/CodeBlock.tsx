@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { CopyButton } from './CopyButton'
 
 const KEYWORDS = new Set(
   (
@@ -34,9 +35,12 @@ function highlight(code: string): React.ReactNode[] {
 export function CodeBlock({ code, language }: { code: string; language?: string }) {
   const nodes = useMemo(() => highlight(code), [code])
   return (
-    <div className="overflow-hidden rounded-lg bg-muted">
-      {language && <div className="border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground uppercase">{language}</div>}
-      <pre className="overflow-x-auto p-3 font-mono text-xs">
+    <div className="overflow-hidden rounded-lg border border-border bg-muted/60">
+      <div className="flex min-h-7 items-center justify-between border-b border-border pr-0.5 pl-3 text-xs text-muted-foreground">
+        <span className="font-mono">{language ?? 'text'}</span>
+        <CopyButton text={code} label="Copy code" />
+      </div>
+      <pre className="max-h-[32rem] overflow-auto p-3 font-mono text-xs leading-relaxed">
         <code>{nodes}</code>
       </pre>
     </div>
