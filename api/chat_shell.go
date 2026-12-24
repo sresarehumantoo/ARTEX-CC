@@ -3000,10 +3000,18 @@ func (r *Runner) SetUserConfig(on bool) {
 // prefix that undoes the privilege drop. Without user config, skills and
 // commands are off too, since they come from the user's plugins.
 func (r *Runner) configArgs() []string {
-	if r.userConfig {
-		return []string{"--setting-sources", "user"}
+	args := []string{"--setting-sources", r.settingSources()}
+	if !r.userConfig {
+		args = append(args, "--disable-slash-commands")
 	}
-	return []string{"--setting-sources", "", "--disable-slash-commands"}
+	return args
+}
+
+func (r *Runner) settingSources() string {
+	if r.userConfig {
+		return "user"
+	}
+	return ""
 }
 
 func (r *Runner) configEnv() []string {

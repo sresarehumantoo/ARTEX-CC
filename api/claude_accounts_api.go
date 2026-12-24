@@ -13,6 +13,8 @@ var ErrClaudeAccountInUse = errors.New("claude account in use")
 func (a *API) registerClaudeAccountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/claude/accounts", a.handleListClaudeAccounts)
 	mux.HandleFunc("POST /api/claude/accounts", a.handleCreateClaudeAccount)
+	mux.HandleFunc("GET /api/claude/accounts/host", a.handleHostClaudeStatus)
+	mux.HandleFunc("POST /api/claude/accounts/host/refresh", a.handleRefreshHostClaude)
 	mux.HandleFunc("DELETE /api/claude/accounts/{id}", a.handleDeleteClaudeAccount)
 	mux.HandleFunc("POST /api/claude/accounts/{id}/refresh", a.handleRefreshClaudeAccount)
 	mux.HandleFunc("GET /api/claude/login", a.handleClaudeLoginStatus)

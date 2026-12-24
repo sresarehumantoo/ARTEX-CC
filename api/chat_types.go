@@ -63,7 +63,10 @@ type ChatHealth struct {
 	TerminalReason string         `json:"terminal_reason,omitempty"`
 	APIError       string         `json:"api_error,omitempty"`
 	ErrorResults   int            `json:"error_results,omitempty"`
-	Refusal        string         `json:"refusal,omitempty"`
+	// AuthFailed says the last turn failed because claude had no credential
+	// or Anthropic rejected it.
+	AuthFailed bool   `json:"auth_failed,omitempty"`
+	Refusal    string `json:"refusal,omitempty"`
 	// Fallback stays until a top-level message comes from a model other than
 	// the fallback one: a clean result does not end it, since the session
 	// keeps answering on the fallback model.

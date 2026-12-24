@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -868,9 +869,11 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		if res.IsError {
 			h.ErrorResults++
 			h.TerminalReason, h.APIError = res.TerminalReason, res.APIError
+			h.AuthFailed = authFailure(res)
 		} else {
 			h.ErrorResults = 0
 			h.TerminalReason, h.APIError, h.Refusal = "", "", ""
+			h.AuthFailed = false
 			if h.RateLimit != nil && h.RateLimit.Status == "rejected" {
 				h.RateLimit = nil
 			}
@@ -892,6 +895,14 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		r.publishStatus(id, status)
 	}
 	return rateLimitChanged, stuck
+}
+
+// authFailure reports whether a failed result is about claude's credential:
+// none found (no_credential), or one Anthropic turned down, as a 401 or a
+// revoked token, which comes as a 403.
+func authFailure(res *ChatEvent) bool {
+	return res.APIError == "no_credential" || res.APIError == "token_revoked" ||
+		res.APIErrorStatus == http.StatusUnauthorized || res.APIErrorType == "authentication_error"
 }
 
 // clearStaleHealth drops signals that describe a process or limit window that
