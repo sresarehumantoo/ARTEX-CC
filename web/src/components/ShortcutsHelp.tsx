@@ -26,6 +26,14 @@ const SHORTCUTS = [
     ],
   },
   {
+    section: 'Graph',
+    items: [
+      { key: 'F', label: 'Fit graph to view' },
+      { key: '←↑↓→', label: 'Move between nodes' },
+      { key: 'Enter', label: 'Open the focused node' },
+    ],
+  },
+  {
     section: 'Tables',
     items: [
       { key: '↑↓', label: 'Navigate rows' },
