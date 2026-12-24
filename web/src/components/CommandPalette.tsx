@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { GitBranch, Search, Server, ShieldAlert } from 'lucide-react'
+import { GitBranch, LogIn, Search, Server, ShieldAlert } from 'lucide-react'
 import { useSearch, type SearchResult } from '../hooks/useSearch'
 import { navGroups } from '../lib/nav'
+import { signInPath } from '../lib/api/accounts'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 
@@ -55,6 +56,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }
 
   const q = query.toLowerCase()
+  const signIn = ' sign in to claude accounts login'.includes(` ${q.trim()}`) && (
+    <CommandGroup heading="Claude">
+      <CommandItem value="claude-sign-in" onSelect={() => go(signInPath())}>
+        <LogIn />
+        <span>Sign in to Claude</span>
+      </CommandItem>
+    </CommandGroup>
+  )
 
   return (
     <Dialog open={open} onOpenChange={v => { if (!v) onClose() }}>
@@ -76,7 +85,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <CommandList>
             {searching ? (
               <>
-                {groups.length === 0 && <CommandEmpty>No results found</CommandEmpty>}
+                {groups.length === 0 && !signIn && <CommandEmpty>No results found</CommandEmpty>}
                 {groups.map(group => {
                   const Icon = TYPE_ICONS[group.type]
                   return (
@@ -97,6 +106,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                     </CommandGroup>
                   )
                 })}
+                {signIn}
                 {groups.length > 0 && (
                   <CommandGroup>
                     <CommandItem value="view-all" onSelect={() => go(`/search?q=${encodeURIComponent(query)}`)}>
@@ -122,7 +132,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                     </CommandGroup>
                   )
                 })}
-                {query.length > 0 && !navGroups.some(g => g.items.some(i => i.label.toLowerCase().includes(q))) && (
+                {signIn}
+                {query.length > 0 && !signIn && !navGroups.some(g => g.items.some(i => i.label.toLowerCase().includes(q))) && (
                   <CommandEmpty>No matching actions</CommandEmpty>
                 )}
               </>

@@ -31,6 +31,8 @@ type API struct {
 	runner    ChatRunner
 	accounts  *ClaudeAccounts
 
+	hostClaude hostClaudeCache
+
 	logins           ClaudeLogins
 	loginMode        string
 	loginUnavailable string

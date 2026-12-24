@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { toast } from 'sonner'
@@ -12,7 +13,7 @@ import {
   llmStatusKey,
 } from '../lib/api/llm'
 import type { LLMSettings } from '../lib/api/llm'
-import { HOST_ACCOUNT, claudeAccountsKey, getClaudeAccounts } from '../lib/api/accounts'
+import { HOST_ACCOUNT, accountsPath, claudeAccountsKey, getClaudeAccounts } from '../lib/api/accounts'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../components/ui/card'
@@ -175,7 +176,8 @@ export default function LlmTab() {
             </div>
           </RadioGroup>
           <p className="text-xs text-muted-foreground">
-            Conversations use the server's own claude login unless they choose an account from the Claude accounts tab.
+            Conversations use the server's own claude login unless they choose one of the{' '}
+            <Link to={accountsPath} className="underline underline-offset-4 hover:text-foreground">Claude accounts</Link>.
           </p>
           {(accountsData?.accounts.length ?? 0) > 0 && (
             <div className="max-w-sm space-y-1.5">

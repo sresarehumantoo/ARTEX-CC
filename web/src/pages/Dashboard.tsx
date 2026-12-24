@@ -20,6 +20,7 @@ import { Badge, severityVariant } from '../components/ui/badge'
 import { getEngagement, getActivity, getAssets } from '../lib/api'
 import { cn } from '../lib/utils'
 import { StatusBadge } from '../components/StatusBadge'
+import { DashboardSignInNotice } from '../components/claude/DashboardSignInNotice'
 import type { Activity, EngagementData, EngagementGoal, GraphNode, IntentSummary, UnownedWarning, UnrestoredChange } from '../lib/types'
 import { goalLabel } from '../lib/report'
 
@@ -648,6 +649,7 @@ export function Dashboard() {
   return (
     <div className="space-y-4 md:space-y-6 p-3 md:p-6">
       <h1 className="text-lg md:text-2xl font-semibold text-foreground">Dashboard</h1>
+      <DashboardSignInNotice />
 
       {engagement.isLoading && <DashboardSkeleton />}
       {engagement.isError && (

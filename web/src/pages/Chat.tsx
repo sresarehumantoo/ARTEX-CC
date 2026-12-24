@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { MessageSquare, Square } from 'lucide-react'
+import { ConversationSignInNotice } from '../components/claude/ConversationSignInNotice'
+import { NoBinaryPanel, SignInPanel } from '../components/claude/SignInPanel'
 import { Composer } from '../components/chat/Composer'
 import { ModelOptions } from '../components/chat/ModelOptions'
 import { ConversationList, RunningDot } from '../components/chat/ConversationList'
@@ -12,11 +14,12 @@ import { WrapupGateDialog, useWrapupGate } from '../components/chat/WrapupPrompt
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { SelectRoot, SelectTrigger, SelectContent, SelectItem, SelectValue } from '../components/ui/select'
+import { useClaudeSignIn } from '../hooks/useClaudeSignIn'
 import { useChatComposer } from '../hooks/useChatComposer'
 import { useConversations } from '../hooks/useConversations'
 import { useConversationStream } from '../hooks/useConversationStream'
 import { FALLBACK_MODELS, getLLMSettings, getLLMStatus, llmSettingsKey, llmStatusKey } from '../lib/api/llm'
-import { HOST_ACCOUNT, accountLabel, claudeAccountsKey, getClaudeAccounts } from '../lib/api/accounts'
+import { HOST_ACCOUNT, signInPath } from '../lib/api/accounts'
 import type { ChatEvent } from '../lib/chat-types'
 
 const PANE = 'rounded-xl bg-card ring-1 ring-foreground/10'
@@ -37,11 +40,17 @@ export default function Chat() {
   const { data: llmStatus } = useQuery({ queryKey: llmStatusKey, queryFn: getLLMStatus })
   const models = llmStatus?.models ?? FALLBACK_MODELS
   const { data: llmSettings } = useQuery({ queryKey: llmSettingsKey, queryFn: getLLMSettings })
-  const { data: accountsData } = useQuery({ queryKey: claudeAccountsKey, queryFn: getClaudeAccounts })
-  const accounts = accountsData?.accounts ?? []
-  // Until the operator picks one, new conversations take the server's default account.
-  const [pickedAccount, setPickedAccount] = useState<string | null>(null)
-  const newAccount = pickedAccount ?? (llmSettings?.default_account || HOST_ACCOUNT)
+  const signIn = useClaudeSignIn()
+  const { accounts } = signIn
+  // A sign-in begun here returns with the new account in the URL.
+  const [pickedAccount, setPickedAccount] = useState(params.get('account'))
+  const picked = pickedAccount === HOST_ACCOUNT || accounts.some(a => a.id === pickedAccount) ? pickedAccount : null
+  const defaultAccount = llmSettings?.default_account || HOST_ACCOUNT
+  // Until the operator picks one, new conversations take the server's default
+  // account, or a signed-in one when that has no login.
+  const fallbackAccount = signIn.stateOf(defaultAccount) === 'signed_out' ? signIn.signedIn[0] : undefined
+  const newAccount = picked ?? fallbackAccount ?? defaultAccount
+  const newSignedOut = signIn.stateOf(newAccount) === 'signed_out'
   const { conversations, create, rename, remove } = useConversations()
   const conversation = conversations.find(c => c.id === activeId) ?? null
   const stream = useConversationStream(conversation?.id ?? null)
@@ -56,11 +65,12 @@ export default function Chat() {
     const next = new URLSearchParams(params)
     if (id) next.set('c', id)
     else next.delete('c')
+    next.delete('account')
     setParams(next)
   }
 
-  function createAndSelect(model: string) {
-    create.mutate({ model, account_id: pickedAccount ?? undefined }, { onSuccess: c => select(c.id) })
+  function createAndSelect(model: string, account = picked || llmSettings ? newAccount : undefined) {
+    create.mutate({ model, account_id: account }, { onSuccess: c => select(c.id) })
   }
 
   function handleDelete(ids: string[]) {
@@ -85,7 +95,7 @@ export default function Chat() {
             <Badge className="px-1.5 py-0 text-xs">{conversation.model}</Badge>
             {(conversation.account_id || accounts.length > 0) && (
               <Badge variant="outline" className="px-1.5 py-0 text-xs" title="Claude account">
-                {accountLabel(accounts, conversation.account_id)}
+                {signIn.labelOf(conversation.account_id || HOST_ACCOUNT)}
               </Badge>
             )}
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
@@ -106,6 +116,14 @@ export default function Chat() {
           </div>
           {stream.error && <div className="px-3 py-1 text-xs text-muted-foreground">{stream.error}</div>}
           <Transcript key={conversation.id} events={stream.events} status={status} />
+          <ConversationSignInNotice
+            conversation={conversation}
+            status={status}
+            signIn={signIn}
+            onUseAccount={id =>
+              conversation.session_id ? createAndSelect(conversation.model ?? newModel, id) : composer.setAccount.mutate(id)
+            }
+          />
           <Composer
             text={composer.text}
             onTextChange={composer.setText}
@@ -128,41 +146,68 @@ export default function Chat() {
         </div>
       ) : (
         <div className={`${PANE} flex min-h-0 min-w-0 flex-col items-center justify-center gap-3 p-6 text-center`}>
-          <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <MessageSquare className="size-6" />
-          </div>
-          <h2 className="text-base font-medium">Start a new conversation</h2>
-          <p className="max-w-sm text-xs text-muted-foreground">
-            Pick a model{accounts.length > 0 ? ' and a Claude account' : ''} and begin, or select an existing conversation from the list.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <SelectRoot value={newModel} onValueChange={setNewModel}>
-              <SelectTrigger size="sm" aria-label="Model" className={PILL_TRIGGER}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <ModelOptions models={models} />
-              </SelectContent>
-            </SelectRoot>
-            {accounts.length > 0 && (
-              <SelectRoot value={newAccount} onValueChange={setPickedAccount}>
-                <SelectTrigger size="sm" aria-label="Claude account" className={PILL_TRIGGER}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={HOST_ACCOUNT}>Host login</SelectItem>
-                  {accounts.map(a => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </SelectRoot>
-            )}
-            <Button size="sm" onClick={() => createAndSelect(newModel)} disabled={create.isPending}>
-              New conversation
-            </Button>
-          </div>
+          {signIn.noBinary ? (
+            <NoBinaryPanel checking={signIn.recheck.isPending} onRecheck={() => signIn.recheck.mutate(HOST_ACCOUNT)} />
+          ) : newSignedOut && signIn.signedIn.length === 0 ? (
+            <SignInPanel
+              account={newAccount === HOST_ACCOUNT ? 'the server' : signIn.labelOf(newAccount)}
+              checking={signIn.recheck.isPending}
+              onRecheck={() => signIn.recheck.mutate(newAccount)}
+            />
+          ) : (
+            <>
+              <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <MessageSquare className="size-6" />
+              </div>
+              <h2 className="text-base font-medium">Start a new conversation</h2>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                Pick a model{accounts.length > 0 ? ' and a Claude account' : ''} and begin, or select an existing conversation from the list.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <SelectRoot value={newModel} onValueChange={setNewModel}>
+                  <SelectTrigger size="sm" aria-label="Model" className={PILL_TRIGGER}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <ModelOptions models={models} />
+                  </SelectContent>
+                </SelectRoot>
+                {accounts.length > 0 && llmSettings && (
+                  <SelectRoot value={newAccount} onValueChange={setPickedAccount}>
+                    <SelectTrigger size="sm" aria-label="Claude account" className={PILL_TRIGGER}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[HOST_ACCOUNT, ...accounts.map(a => a.id)].map(id => (
+                        <SelectItem key={id} value={id}>
+                          {signIn.labelOf(id)}
+                          {signIn.stateOf(id) === 'signed_out' && ' (not signed in)'}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </SelectRoot>
+                )}
+                <Button size="sm" onClick={() => createAndSelect(newModel)} disabled={create.isPending}>
+                  New conversation
+                </Button>
+              </div>
+              {newSignedOut ? (
+                <p className="text-xs text-muted-foreground">
+                  {signIn.labelOf(newAccount)} is not signed in, so its messages will fail.{' '}
+                  <Link to={signInPath('chat')} className="text-foreground underline underline-offset-4">
+                    Sign in to Claude
+                  </Link>
+                </p>
+              ) : (
+                !picked &&
+                fallbackAccount && (
+                  <p className="text-xs text-muted-foreground">
+                    {signIn.labelOf(defaultAccount)} is not signed in, so {signIn.labelOf(fallbackAccount)} is selected.
+                  </p>
+                )
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

@@ -32,6 +32,7 @@ export interface ChatHealth {
   terminal_reason?: string
   api_error?: string
   error_results?: number
+  auth_failed?: boolean
   refusal?: string
   fallback?: ChatModelFallback
 }
