@@ -140,6 +140,13 @@ func waitStreams(t *testing.T, tr *Traffic, n int) []RawTCPStream {
 			t.Fatal(err)
 		}
 		if len(rows) >= n {
+			for i := range rows {
+				s, err := tr.GetRawTCPStream(rows[i].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows[i] = *s
+			}
 			return rows
 		}
 		if time.Now().After(deadline) {

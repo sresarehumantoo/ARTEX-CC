@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -341,6 +342,97 @@ func TestListRawTCPStreamsWithRecords(t *testing.T) {
 			t.Fatalf("page2 len=%d", len(streams2))
 		}
 	})
+}
+
+func TestListRawTCPStreamsFilters(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	valid, invalid := true, false
+	record := func(host string, port int, at time.Time, a Attribution) string {
+		t.Helper()
+		id, err := tr.RecordRawTCPStream(RawTCPCapture{Host: host, Port: port, StartedAt: at, S2CData: []byte("x"), S2CBytes: 1, Attribution: a}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	redis := record("DB.example.test", 6379, noon, Attribution{Identity: "recon/1", TagValid: &valid})
+	ssh := record("db.example.test", 22, noon.Add(time.Hour), Attribution{Identity: "recon/2", TagValid: &invalid})
+	other := record("db.example.test.evil", 6379, noon.Add(2*time.Hour), Attribution{})
+	v6 := record("2001:db8::1", 22, noon.Add(3*time.Hour), Attribution{})
+
+	for _, c := range []struct {
+		name string
+		f    RawTCPFilter
+		want []string
+	}{
+		{"part of a host", RawTCPFilter{Host: "db.example"}, []string{other, ssh, redis}},
+		{"host and port", RawTCPFilter{Host: "db.example.test:6379"}, []string{redis}},
+		{"URL", RawTCPFilter{Host: "redis://db.example.test/0"}, []string{ssh, redis}},
+		{"IPv6 host and port", RawTCPFilter{Host: "[2001:db8::1]:22"}, []string{v6}},
+		{"port", RawTCPFilter{Port: 22}, []string{v6, ssh}},
+		{"identity", RawTCPFilter{Identity: "recon/"}, []string{ssh, redis}},
+		{"invalid tag", RawTCPFilter{Tag: TagFilterInvalid}, []string{ssh}},
+		{"untagged", RawTCPFilter{Tag: TagFilterUntagged}, []string{v6, other}},
+		{"since", RawTCPFilter{Since: noon.Add(2 * time.Hour)}, []string{v6, other}},
+		{"until", RawTCPFilter{Until: noon.Add(2 * time.Hour)}, []string{ssh, redis}},
+		{"window on a host", RawTCPFilter{Host: "db.example", Since: noon.Add(time.Minute), Until: noon.Add(2 * time.Hour)}, []string{ssh}},
+	} {
+		rows, total, err := tr.ListRawTCPStreams(c.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range rows {
+			got = append(got, r.ID)
+			if r.C2SPreview != nil || r.S2CPreview != nil {
+				t.Errorf("%s: list returned content", c.name)
+			}
+		}
+		if !slices.Equal(got, c.want) || total != len(c.want) {
+			t.Errorf("%s: got %v of %d, want %v", c.name, got, total, c.want)
+		}
+	}
+}
+
+func TestRawTCPRange(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	big := []byte("0123456789abcdef")
+	id, err := tr.RecordRawTCPStream(RawTCPCapture{Host: "h", Port: 1, C2SData: []byte("ping"), C2SBytes: 4, S2CData: big, S2CBytes: 40, Truncated: true}, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := tr.GetRawTCPStream(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(direction string, offset, length int64, want string, wantKept int64) {
+		t.Helper()
+		got, kept, err := tr.RawTCPRange(s, direction, offset, length)
+		if err != nil || string(got) != want || kept != wantKept {
+			t.Errorf("%s from %d, %d bytes = %q of %d, %v; want %q of %d", direction, offset, length, got, kept, err, want, wantKept)
+		}
+	}
+	check(RawTCPClientToServer, 0, 100, "ping", 4)
+	check(RawTCPClientToServer, 1, 2, "in", 4)
+	check(RawTCPClientToServer, 4, 2, "", 4)
+	check(RawTCPServerToClient, 0, 4, "0123", 16)
+	check(RawTCPServerToClient, 10, 100, "abcdef", 16)
+	check(RawTCPServerToClient, 1<<62, 1<<62, "", 16)
+	if _, _, err := tr.RawTCPRange(s, "both", 0, 1); err == nil {
+		t.Error("unknown direction accepted")
+	}
+
+	blob, err := tr.blobPath(s.S2CBlob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	check(RawTCPServerToClient, 0, 100, "012345", 6)
 }
 
 func TestListRawTCPStreamsNilTraffic(t *testing.T) {
