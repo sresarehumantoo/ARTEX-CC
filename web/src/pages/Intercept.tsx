@@ -257,7 +257,7 @@ function RulesTab() {
               <TableRow>
                 <TableHead className="hidden w-8 pl-3 sm:table-cell">#</TableHead>
                 <TableHead className="max-sm:pl-3">Action</TableHead>
-                <TableHead>Pattern and description</TableHead>
+                <TableHead>Rule</TableHead>
                 <TableHead className="hidden sm:table-cell">Scope</TableHead>
                 <TableHead>Enabled</TableHead>
                 <TableHead><span className="sr-only">Edit or delete</span></TableHead>
