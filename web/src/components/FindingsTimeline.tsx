@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { severityFill, severityText } from '../lib/status'
 import { cn } from '../lib/utils'
 
 interface FindingsTimelineProps {
@@ -8,15 +9,8 @@ interface FindingsTimelineProps {
     vulnclass: string
     created_at?: string
   }>
+  onSelect?: (id: number) => void
   className?: string
-}
-
-const SEVERITY_COLORS: Record<string, string> = {
-  critical: '#ef4444',
-  high: '#f97316',
-  medium: '#eab308',
-  low: '#3b82f6',
-  info: '#6b7280',
 }
 
 const SEVERITY_LABELS: Record<string, string> = {
@@ -64,7 +58,7 @@ function niceTickStep(rawRange: number): number {
   return niceSteps.find(s => s >= rawStep) ?? rawStep
 }
 
-export default function FindingsTimeline({ findings, className }: FindingsTimelineProps) {
+export default function FindingsTimeline({ findings, onSelect, className }: FindingsTimelineProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
 
@@ -187,18 +181,21 @@ export default function FindingsTimeline({ findings, className }: FindingsTimeli
   return (
     <div ref={containerRef} className={cn('relative', className)}>
       <svg
-        className="h-full w-full"
+        className={cn('h-full w-full', tooltip && onSelect && 'cursor-pointer')}
         width={size.w}
         height={size.h}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
+        onClick={() => tooltip && onSelect?.(tooltip.finding.id)}
+        role="img"
+        aria-label={`${data.length} findings by discovery time`}
       >
         <line
           x1={margin.left}
           y1={axisY}
           x2={size.w - margin.right}
           y2={axisY}
-          className="stroke-slate-300 dark:stroke-slate-700"
+          className="stroke-border"
           strokeWidth={1}
         />
 
@@ -214,14 +211,14 @@ export default function FindingsTimeline({ findings, className }: FindingsTimeli
                 y1={axisY}
                 x2={x}
                 y2={axisY + 4}
-                className="stroke-slate-300 dark:stroke-slate-700"
+                className="stroke-border"
                 strokeWidth={1}
               />
               <text
                 x={x}
                 y={axisY + 16}
                 textAnchor="middle"
-                className="fill-slate-500 dark:fill-slate-500"
+                className="fill-muted-foreground"
                 fontSize={10}
               >
                 {label}
@@ -233,7 +230,6 @@ export default function FindingsTimeline({ findings, className }: FindingsTimeli
         {data.map(f => {
           const cx = xOf(f.ts)
           const cy = yOf(f.id)
-          const color = SEVERITY_COLORS[f.severity] || '#6b7280'
           const isHovered = tooltip?.finding.id === f.id
           return (
             <circle
@@ -241,8 +237,8 @@ export default function FindingsTimeline({ findings, className }: FindingsTimeli
               cx={cx}
               cy={cy}
               r={isHovered ? dotRadius + 1 : dotRadius}
-              fill={color}
-              className="stroke-white dark:stroke-slate-900"
+              fill="currentColor"
+              className={cn('stroke-background', severityText[f.severity] ?? 'text-muted-foreground')}
               strokeWidth={2}
             />
           )
@@ -251,23 +247,22 @@ export default function FindingsTimeline({ findings, className }: FindingsTimeli
 
       {tooltip && (
         <div
-          className="pointer-events-none absolute z-10 rounded bg-slate-800 px-2 py-1 text-xs text-white shadow-lg dark:bg-slate-700"
+          className="pointer-events-none absolute z-10 rounded-md bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-md ring-1 ring-foreground/10"
           style={{
-            left: tooltip.px,
+            left: Math.min(Math.max(tooltip.px, 90), size.w - 90),
             top: tooltip.py - 40,
             transform: 'translateX(-50%)',
           }}
         >
           <div>
             <span
-              className="mr-1.5 inline-block h-2 w-2 rounded-full"
-              style={{ backgroundColor: SEVERITY_COLORS[tooltip.finding.severity] || '#6b7280' }}
+              className={cn('mr-1.5 inline-block h-2 w-2 rounded-full', severityFill[tooltip.finding.severity] ?? 'bg-muted-foreground')}
             />
             <span className="font-medium">
               {SEVERITY_LABELS[tooltip.finding.severity] || tooltip.finding.severity}
             </span>
             {' '}
-            <span className="text-slate-300">{tooltip.finding.vulnclass}</span>
+            <span className="text-muted-foreground">{tooltip.finding.vulnclass}</span>
           </div>
           <div className="text-muted-foreground">
             {useRealTime ? formatTooltipTime(new Date(tooltip.finding.ts)) : `Finding #${tooltip.finding.id}`}
