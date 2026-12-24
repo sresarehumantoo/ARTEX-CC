@@ -29,6 +29,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.
 - A message sent while Claude was working now shows the conversation as running during its own turn. It showed as idle, so a wrap-up did not count it as busy.
+- The graph no longer stutters when zooming changes how much detail the cards show, and zooming is smoother while intents are running.
 - The Traffic detail pane can be closed, and filters in the page address apply on first load.
 - Links to a finding or an asset open it even when it is not on the loaded page or the page is already open.
 - Leaving a filtered page quickly no longer sends you back to it.
