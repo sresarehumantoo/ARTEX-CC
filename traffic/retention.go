@@ -3,6 +3,7 @@ package traffic
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +21,8 @@ import (
 )
 
 const (
-	// pruneRead is how many exchanges are deleted at most per reading of the
-	// citations.
+	// pruneRead is how many exchanges or streams are deleted at most per
+	// reading of the citations.
 	pruneRead = 1000
 	// pruneChunk is how many are deleted at once, which bounds how long the
 	// recorder waits.
@@ -114,13 +115,16 @@ type Pruned struct {
 	// Kept counts the exchanges old enough to delete that were kept, because
 	// something cites them or their stream is still open.
 	Kept int64
+	// KeptTCPStreams counts the streams old enough to delete that something
+	// cites.
+	KeptTCPStreams int64
 }
 
 // A stream exchange is as old as its last message.
 const expiredSQL = `ts < ? AND NOT EXISTS (SELECT 1 FROM stream_messages s WHERE s.exchange_id = exchanges.id AND s.ts >= ?)`
 
 // Prune deletes the exchanges and raw TCP streams recorded before the given
-// time, except exchanges that cited returns or whose stream is still open.
+// time, except those that cited returns and exchanges whose stream is still open.
 // Nothing is deleted without a fresh reading of cited. With dryRun it only
 // counts.
 func (t *Traffic) Prune(ctx context.Context, before time.Time, cited CitedFunc, dryRun bool) (Pruned, error) {
@@ -128,7 +132,7 @@ func (t *Traffic) Prune(ctx context.Context, before time.Time, cited CitedFunc, 
 	err := t.prune(ctx, before, cited, dryRun, &p)
 	if !dryRun && p.Exchanges+p.TCPStreams+p.BodyFiles > 0 {
 		t.reclaim(0)
-		slog.Info("traffic pruned", "before", before.UTC(), "exchanges", p.Exchanges, "tcp_streams", p.TCPStreams, "kept", p.Kept, "body_files", p.BodyFiles, "body_bytes", p.BodyBytes)
+		slog.Info("traffic pruned", "before", before.UTC(), "exchanges", p.Exchanges, "tcp_streams", p.TCPStreams, "kept", p.Kept, "kept_tcp_streams", p.KeptTCPStreams, "body_files", p.BodyFiles, "body_bytes", p.BodyBytes)
 		attrs := map[string]any{
 			"artex.audit_pruned.store":      "traffic",
 			"artex.audit_pruned.before":     audit.FormatTime(before),
@@ -140,9 +144,12 @@ func (t *Traffic) Prune(ctx context.Context, before time.Time, cited CitedFunc, 
 		if p.TCPStreams > 0 {
 			attrs["artex.traffic.deleted_tcp_streams"] = p.TCPStreams
 		}
+		if p.KeptTCPStreams > 0 {
+			attrs["artex.traffic.kept_tcp_streams"] = p.KeptTCPStreams
+		}
 		t.emitAudit(audit.Event{
 			Name:  audit.EventAuditPruned,
-			Body:  fmt.Sprintf("pruned %d exchanges and %d TCP streams, kept %d", p.Exchanges, p.TCPStreams, p.Kept),
+			Body:  fmt.Sprintf("pruned %d exchanges and %d TCP streams, kept %d exchanges and %d TCP streams", p.Exchanges, p.TCPStreams, p.Kept, p.KeptTCPStreams),
 			Attrs: attrs,
 		})
 	}
@@ -154,7 +161,8 @@ func (t *Traffic) prune(ctx context.Context, before time.Time, cited CitedFunc, 
 		if _, err := t.pruneExchanges(ctx, before.Unix(), cited, 0, p); err != nil {
 			return err
 		}
-		return t.db.QueryRowContext(ctx, `SELECT count(*) FROM raw_tcp_streams WHERE ended_at < ?`, before.UnixMilli()).Scan(&p.TCPStreams)
+		_, err := t.pruneTCPStreams(ctx, before.UnixMilli(), cited, 0, p)
+		return err
 	}
 	if err := t.setAutomerge(ctx, 0); err != nil {
 		return err
@@ -181,18 +189,14 @@ func (t *Traffic) prune(ctx context.Context, before time.Time, cited CitedFunc, 
 		time.Sleep(citeYield)
 	}
 	for {
-		n, err := t.pruneTCPStreams(ctx, before.UnixMilli())
+		n, err := t.pruneTCPStreams(ctx, before.UnixMilli(), cited, pruneRead, p)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
 			break
 		}
-		p.TCPStreams += n
-		t.swept.Store(false)
-		if err := pause(ctx); err != nil {
-			return err
-		}
+		time.Sleep(citeYield)
 	}
 	if t.swept.Load() {
 		return nil
@@ -218,36 +222,68 @@ func (t *Traffic) pruneExchanges(ctx context.Context, before int64, cited CitedF
 		return 0, err
 	}
 	defer t.cmu.Unlock()
+	keep, err := citedSet(ctx, cited)
+	if err != nil {
+		return 0, err
+	}
+	t.wmu.Lock()
+	maps.Copy(keep, t.live)
+	t.wmu.Unlock()
+	return t.pruneRows(ctx, keep, limit, &p.Exchanges, &p.Kept, func(tx *sql.Tx, ids string) (int64, error) {
+		return t.deleteWhere(tx, `id IN (SELECT value FROM json_each(?)) AND `+expiredSQL, ids, before, before)
+	}, `SELECT id FROM exchanges WHERE `+expiredSQL+` ORDER BY ts`, before, before)
+}
+
+// pruneTCPStreams is pruneExchanges for raw TCP streams. They are recorded when
+// they end, so reading them unsorted takes the oldest first and stops at limit.
+func (t *Traffic) pruneTCPStreams(ctx context.Context, before int64, cited CitedFunc, limit int, p *Pruned) (int, error) {
+	if err := t.cmu.Wait(ctx); err != nil {
+		return 0, err
+	}
+	defer t.cmu.Unlock()
+	keep, err := citedSet(ctx, cited)
+	if err != nil {
+		return 0, err
+	}
+	return t.pruneRows(ctx, keep, limit, &p.TCPStreams, &p.KeptTCPStreams, func(tx *sql.Tx, ids string) (int64, error) {
+		return deleteRawTCPWhere(tx, `id IN (SELECT value FROM json_each(?))`, ids)
+	}, `SELECT id FROM raw_tcp_streams WHERE ended_at < ?`, before)
+}
+
+func citedSet(ctx context.Context, cited CitedFunc) (map[string]bool, error) {
 	citations, err := cited(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("read what traffic is cited: %w", err)
+		return nil, fmt.Errorf("read what traffic is cited: %w", err)
 	}
 	keep := make(map[string]bool, len(citations))
 	for _, id := range citations {
 		keep[id] = true
 	}
-	t.wmu.Lock()
-	maps.Copy(keep, t.live)
-	t.wmu.Unlock()
+	return keep, nil
+}
 
-	rows, err := t.db.QueryContext(ctx, `SELECT id FROM exchanges WHERE `+expiredSQL+` ORDER BY ts`, before, before)
+// pruneRows passes up to limit of the ids that query selects and keep does not
+// hold to del, as JSON arrays of pruneChunk each, or only counts them when limit
+// is 0. The caller holds cmu.
+func (t *Traffic) pruneRows(ctx context.Context, keep map[string]bool, limit int, deleted, kept *int64, del func(tx *sql.Tx, ids string) (int64, error), query string, args ...any) (int, error) {
+	rows, err := t.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	var expired []string
-	p.Kept = 0
+	*kept = 0
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return 0, err
 		}
 		if keep[id] {
-			p.Kept++
+			*kept++
 			continue
 		}
 		if limit == 0 {
-			p.Exchanges++
+			*deleted++
 			continue
 		}
 		if len(expired) == limit {
@@ -263,8 +299,8 @@ func (t *Traffic) pruneExchanges(ctx context.Context, before int64, cited CitedF
 	}
 	t.swept.Store(false)
 	for chunk := range slices.Chunk(expired, pruneChunk) {
-		n, err := t.deleteExpired(ctx, chunk, before)
-		p.Exchanges += n
+		n, err := t.deleteChunk(ctx, chunk, del)
+		*deleted += n
 		if err != nil {
 			return 0, err
 		}
@@ -339,7 +375,7 @@ func (t *Traffic) mergeStep(ctx context.Context) (bool, error) {
 	return !bytes.Equal(before, after), nil
 }
 
-func (t *Traffic) deleteExpired(ctx context.Context, ids []string, before int64) (int64, error) {
+func (t *Traffic) deleteChunk(ctx context.Context, ids []string, del func(tx *sql.Tx, ids string) (int64, error)) (int64, error) {
 	raw, err := json.Marshal(ids)
 	if err != nil {
 		return 0, err
@@ -353,7 +389,7 @@ func (t *Traffic) deleteExpired(ctx context.Context, ids []string, before int64)
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	n, err := t.deleteWhere(tx, `id IN (SELECT value FROM json_each(?)) AND `+expiredSQL, string(raw), before, before)
+	n, err := del(tx, string(raw))
 	if err != nil {
 		return 0, err
 	}
@@ -361,27 +397,6 @@ func (t *Traffic) deleteExpired(ctx context.Context, ids []string, before int64)
 		return 0, fmt.Errorf("commit traffic index deletion: %w", err)
 	}
 	return n, nil
-}
-
-func (t *Traffic) pruneTCPStreams(ctx context.Context, before int64) (int64, error) {
-	if err := t.wmu.Wait(ctx); err != nil {
-		return 0, err
-	}
-	defer t.wmu.Unlock()
-	tx, err := t.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	var ids []byte
-	if err := tx.QueryRow(`SELECT json_group_array(id) FROM (SELECT id FROM raw_tcp_streams WHERE ended_at < ? LIMIT ?)`, before, pruneChunk).Scan(&ids); err != nil {
-		return 0, err
-	}
-	n, err := deleteRawTCPWhere(tx, `id IN (SELECT value FROM json_each(?))`, string(ids))
-	if err != nil {
-		return 0, err
-	}
-	return n, tx.Commit()
 }
 
 // sweepBlobs deletes the body files nothing references, the ones a crash

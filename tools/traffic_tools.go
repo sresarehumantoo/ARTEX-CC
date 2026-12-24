@@ -565,9 +565,9 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 	return Tool{
 		Name:     "traffic_clear",
 		Category: CategoryTraffic,
-		Description: "Delete captured traffic for a given host substring: exchanges and raw TCP streams the SOCKS5 listener recorded. Exchanges cited as evidence are kept: those bound to a finding (bind_finding_traffic) or a fact (bind_fact_traffic), and those whose id a coverage entry, finding, graph node, target change, credential note, scope reason or constraint names, in any engagement. " +
+		Description: "Delete captured traffic for a given host substring: exchanges and raw TCP streams the SOCKS5 listener recorded. Traffic cited as evidence is kept: exchanges and streams bound to a finding (bind_finding_traffic), exchanges bound to a fact (bind_fact_traffic), and those whose id a coverage entry, finding, graph node, target change, credential note, scope reason or constraint names, in any engagement. " +
 			"Every call is recorded in the activity log and emits an audit.tamper alert to the agent audit stream, with the host pattern, what was deleted and kept, and the caller identity, whether or not it succeeds. " +
-			"Returns the number of deleted and kept exchanges and of deleted TCP streams.",
+			"Returns the number of deleted and kept exchanges, and of deleted and kept TCP streams.",
 		Schema: obj(map[string]any{
 			"host": str("host substring to match for deletion"),
 		}, "host"),
@@ -582,7 +582,7 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 			if host == "" {
 				return errResult("host is required"), nil
 			}
-			n, kept, streams, err := t.DeleteHostExcept(ctx, host, func(ctx context.Context) ([]string, error) {
+			d, err := t.DeleteHostExcept(ctx, host, func(ctx context.Context) ([]string, error) {
 				id, err := store.DatabaseID(ctx)
 				if err != nil {
 					return nil, err
@@ -592,16 +592,17 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 				}
 				return store.CitedTraffic(ctx)
 			})
-			logTrafficClear(ctx, store, explorationID, host, n, kept, streams, err)
-			auditTrafficClear(ctx, auditor, host, n, kept, streams, err)
+			logTrafficClear(ctx, store, explorationID, host, d, err)
+			auditTrafficClear(ctx, auditor, host, d, err)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
 			return jsonResult(map[string]any{
-				"deleted":             n,
-				"deleted_tcp_streams": streams,
+				"deleted":             d.Exchanges,
+				"deleted_tcp_streams": d.TCPStreams,
 				"host":                host,
-				"kept_as_evidence":    kept,
+				"kept_as_evidence":    d.Kept,
+				"kept_tcp_streams":    d.KeptTCPStreams,
 			})
 		},
 	}
@@ -609,9 +610,9 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 
 // logTrafficClear records a traffic_clear call. A failure to log is reported
 // but does not change the result: the deletion has already happened.
-func logTrafficClear(ctx context.Context, store Store, explorationID int64, host string, deleted, kept, streams int64, clearErr error) {
-	summary := fmt.Sprintf("traffic_clear %q: deleted %d exchanges%s, kept %d cited as evidence", host, deleted, streamsDeleted(streams), kept)
-	detail := fmt.Sprintf("host pattern %q; deleted %d; deleted %d TCP streams; kept %d exchanges cited as evidence", host, deleted, streams, kept)
+func logTrafficClear(ctx context.Context, store Store, explorationID int64, host string, d traffic.HostDeletion, clearErr error) {
+	summary := clearSummary(host, d)
+	detail := fmt.Sprintf("host pattern %q; deleted %d; deleted %d TCP streams; kept %d exchanges and %d TCP streams cited as evidence", host, d.Exchanges, d.TCPStreams, d.Kept, d.KeptTCPStreams)
 	if clearErr != nil {
 		summary = fmt.Sprintf("traffic_clear %q failed", host)
 		detail += "; error: " + clearErr.Error()
@@ -627,20 +628,24 @@ func logTrafficClear(ctx context.Context, store Store, explorationID int64, host
 	}
 }
 
-// streamsDeleted is the clause a traffic_clear summary gives deleted TCP
-// streams, empty when there were none.
-func streamsDeleted(n int64) string {
+func clearSummary(host string, d traffic.HostDeletion) string {
+	return fmt.Sprintf("traffic_clear %q: deleted %d exchanges%s, kept %d%s cited as evidence", host, d.Exchanges, andStreams(d.TCPStreams), d.Kept, andStreams(d.KeptTCPStreams))
+}
+
+// andStreams is the clause a traffic_clear summary gives TCP streams, empty
+// when there were none.
+func andStreams(n int64) string {
 	if n == 0 {
 		return ""
 	}
 	return fmt.Sprintf(" and %d TCP streams", n)
 }
 
-func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, deleted, kept, streams int64, clearErr error) {
+func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d traffic.HostDeletion, clearErr error) {
 	if auditor == nil {
 		return
 	}
-	body := fmt.Sprintf("traffic_clear %q: deleted %d exchanges%s, kept %d cited as evidence", host, deleted, streamsDeleted(streams), kept)
+	body := clearSummary(host, d)
 	a := audit.Alert{
 		Rule:     audit.Rule{Name: "audit.tamper", Description: "Tool call removed recorded traffic", Category: "audit"},
 		Severity: audit.AlertHigh,
@@ -650,12 +655,15 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 	attrs := map[string]any{
 		"gen_ai.tool.name":                 "traffic_clear",
 		"artex.traffic.host":               host,
-		"artex.traffic.deleted":            deleted,
-		"artex.traffic.kept":               kept,
+		"artex.traffic.deleted":            d.Exchanges,
+		"artex.traffic.kept":               d.Kept,
 		"artex.attribution.identity_trust": "none",
 	}
-	if streams > 0 {
-		attrs["artex.traffic.deleted_tcp_streams"] = streams
+	if d.TCPStreams > 0 {
+		attrs["artex.traffic.deleted_tcp_streams"] = d.TCPStreams
+	}
+	if d.KeptTCPStreams > 0 {
+		attrs["artex.traffic.kept_tcp_streams"] = d.KeptTCPStreams
 	}
 	if a.Identity != "" {
 		attrs["artex.attribution.identity_trust"] = "verified"

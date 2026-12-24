@@ -224,11 +224,23 @@ func TestTrafficPurge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	streams := map[string]string{}
+	for _, name := range []string{"finding", "text", "drop"} {
+		if streams[name], err = tr.RecordRawTCPStream(traffic.RawTCPCapture{Host: "h", Port: 22, StartedAt: time.Unix(jan1, 0), S2CData: []byte("x")}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f, _, err := s.AddFinding(ctx, tools.FindingInput{TaskID: taskID, ExplorationID: expID, VulnClass: "xss", Name: "x", Severity: "low", Summary: "s", Worker: "w"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.BindFindingTraffic(ctx, taskID, f, ids["finding"], "baseline", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindFindingTraffic(ctx, taskID, f, streams["finding"], "proof", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddNode(ctx, otherExp, tools.KindIntent, map[string]any{"text": "look at " + streams["text"]}, 0, "open", "w", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AddNode(ctx, otherExp, tools.KindFact, map[string]any{"summary": "s", tools.FactVerifiedTraffic: ids["fact"]}, 0, "confirmed", "w", nil); err != nil {
@@ -256,7 +268,7 @@ func TestTrafficPurge(t *testing.T) {
 	report := func(verb string) string {
 		return "Traffic recorded before 2026-01-02T00:00:00Z\n" +
 			"Exchanges:         " + verb + " 1, kept 2\n" +
-			"TCP streams:       " + verb + " 0\n" +
+			"TCP streams:       " + verb + " 1, kept 2\n" +
 			"Anthropic records: " + verb + " 2, in 1 daily files\n"
 	}
 	if code, out, errOut := purge("--dry-run"); code != 0 || out != report("would delete") {
@@ -274,6 +286,11 @@ func TestTrafficPurge(t *testing.T) {
 	for name, id := range ids {
 		if found, err := tr.Exists(id); err != nil || found != (name != "drop") {
 			t.Errorf("%s: Exists = %v, %v", name, found, err)
+		}
+	}
+	for name, id := range streams {
+		if found, err := tr.Exists(id); err != nil || found != (name != "drop") {
+			t.Errorf("stream %s: Exists = %v, %v", name, found, err)
 		}
 	}
 	if _, err := os.Stat(day); !os.IsNotExist(err) {

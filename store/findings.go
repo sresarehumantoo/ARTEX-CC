@@ -277,10 +277,12 @@ func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64,
 	return nil
 }
 
-// CitedTraffic reads every engagement, whatever the state of the finding or
-// node, since a dismissed one can be restored. A goal is proven by a finding or
-// a fact, so its proof is among theirs. Text counts too: coverage evidence is
-// asked for as a traffic id, and reports and exports print it as written.
+// CitedTraffic returns the ids of the exchanges (seconds and a sequence) and raw
+// TCP streams (tcp-, milliseconds and a sequence) that anything cites. It reads
+// every engagement, whatever the state of the finding or node, since a dismissed
+// one can be restored. A goal is proven by a finding or a fact, so its proof is
+// among theirs. Text counts too: coverage evidence is asked for as a traffic id,
+// and reports and exports print it as written.
 func (s *Store) CitedTraffic(ctx context.Context) ([]string, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT snapshot_id FROM finding_traffic_bindings
@@ -298,7 +300,7 @@ func (s *Store) CitedTraffic(ctx context.Context) ([]string, error) {
 			UNION ALL SELECT reason FROM task_scope
 			UNION ALL SELECT reason FROM company_scope
 			UNION ALL SELECT text FROM task_constraints
-		) t, regexp_matches(t.text, '([0-9]{9,}-[0-9]{4})', 'g') m`)
+		) t, regexp_matches(t.text, '(tcp-[0-9]{12,}-[0-9]{4}|[0-9]{9,}-[0-9]{4})', 'g') m`)
 	if err != nil {
 		return nil, err
 	}

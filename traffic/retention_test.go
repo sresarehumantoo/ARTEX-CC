@@ -177,6 +177,40 @@ func TestPruneKeepsCitedAndRecent(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsCitedTCPStreams(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	proof := spilled("proof ")
+	var ids []string
+	for range pruneChunk + 2 {
+		id, err := tr.RecordRawTCPStream(RawTCPCapture{Host: "h", Port: 22, StartedAt: time.Unix(1, 0), EndedAt: time.Unix(2, 0), S2CData: proof}, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	cited := ids[pruneChunk/2]
+	want := Pruned{TCPStreams: pruneChunk + 1, KeptTCPStreams: 1}
+	for _, dry := range []bool{true, false} {
+		if p, err := tr.Prune(t.Context(), time.Now(), cites(cited), dry); err != nil || p != want {
+			t.Errorf("dry run %v: %+v, %v; want %+v", dry, p, err, want)
+		}
+	}
+	if n, _ := tr.CountRawTCPStreams(""); n != 1 {
+		t.Errorf("%d streams left, want the cited one", n)
+	}
+	s, err := tr.GetRawTCPStream(cited)
+	if err != nil || s == nil {
+		t.Fatalf("cited stream: %v, %v", s, err)
+	}
+	if got, _, err := tr.RawTCPRange(s, RawTCPServerToClient, 0, 0); err != nil || !bytes.Equal(got, proof) {
+		t.Errorf("cited content changed: %d bytes, %v", len(got), err)
+	}
+	if p, err := tr.Prune(t.Context(), time.Now(), cites(), false); err != nil || p.TCPStreams != 1 || p.BodyFiles != 1 {
+		t.Errorf("once uncited: %+v, %v; want the stream and its body deleted", p, err)
+	}
+}
+
 func TestPruneManyInBatches(t *testing.T) {
 	t.Parallel()
 	tr := openTestTraffic(t)
@@ -499,6 +533,18 @@ func TestPruneRestoresAutomerge(t *testing.T) {
 // artex-cc traffic purge do.
 func TestCiteRacesPrune(t *testing.T) {
 	t.Parallel()
+	for table, insert := range map[string]string{
+		"exchanges":       `INSERT INTO exchanges(id,ts,host,path) VALUES(?,?,'h','')`,
+		"raw_tcp_streams": `INSERT INTO raw_tcp_streams(id,started_at,ended_at,duration_ms,host,port) VALUES(?,1,?,0,'h',22)`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			testCiteRacesPrune(t, table, insert)
+		})
+	}
+}
+
+func testCiteRacesPrune(t *testing.T, table, insert string) {
 	tr := openTestTraffic(t)
 	other, err := OpenStore(tr.dir)
 	if err != nil {
@@ -509,7 +555,7 @@ func TestCiteRacesPrune(t *testing.T) {
 	ids := make([]string, n)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("old-%05d", i)
-		if _, err := tr.db.Exec(`INSERT INTO exchanges(id,ts,host,path) VALUES(?,?,'h','')`, ids[i], i); err != nil {
+		if _, err := tr.db.Exec(insert, ids[i], i); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -552,8 +598,12 @@ func TestCiteRacesPrune(t *testing.T) {
 	}
 	wg.Wait()
 	assertRecorded(t, tr, true, bindings...)
-	if got, _ := tr.Count(); got != len(bindings) {
-		t.Errorf("%d exchanges left, %d cited, %d binds refused", got, len(bindings), refused)
+	var got int
+	if err := tr.db.QueryRow(`SELECT count(*) FROM ` + table).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != len(bindings) || got == 0 {
+		t.Errorf("%d rows left, %d cited, %d binds refused", got, len(bindings), refused)
 	}
 }
 
@@ -693,14 +743,17 @@ func TestTrafficPrunedEventsMatchSchema(t *testing.T) {
 	tr.SetAudit(log)
 	old, cited := recordBody(t, tr, "/old", []byte("x")), recordBody(t, tr, "/cited", []byte("x"))
 	age(t, tr, old, cited)
-	if _, err := tr.RecordRawTCPStream(RawTCPCapture{Host: "h", Port: 22, StartedAt: time.Unix(1, 0), EndedAt: time.Unix(2, 0)}, 16); err != nil {
-		t.Fatal(err)
+	citedTCP := ""
+	for range 2 {
+		if citedTCP, err = tr.RecordRawTCPStream(RawTCPCapture{Host: "h", Port: 22, StartedAt: time.Unix(1, 0), EndedAt: time.Unix(2, 0)}, 16); err != nil {
+			t.Fatal(err)
+		}
 	}
 	before := time.Now().Add(-pruneAge)
-	if _, err := tr.Prune(t.Context(), before, cites(cited), false); err != nil {
+	if _, err := tr.Prune(t.Context(), before, cites(cited, citedTCP), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tr.Prune(t.Context(), before, cites(cited), false); err != nil {
+	if _, err := tr.Prune(t.Context(), before, cites(cited, citedTCP), false); err != nil {
 		t.Fatal(err)
 	}
 	store := t.TempDir()

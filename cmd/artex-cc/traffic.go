@@ -242,7 +242,7 @@ func purgeTraffic(ctx context.Context, before time.Time, dryRun bool, dsn, dataD
 	fmt.Fprintf(stdout, "Traffic recorded before %s\n", before.Format(time.RFC3339))
 	p, err := t.Prune(ctx, before, cited, dryRun)
 	fmt.Fprintf(stdout, "Exchanges:         %s %d, kept %d\n", verb, p.Exchanges, p.Kept)
-	fmt.Fprintf(stdout, "TCP streams:       %s %d\n", verb, p.TCPStreams)
+	fmt.Fprintf(stdout, "TCP streams:       %s %d, kept %d\n", verb, p.TCPStreams, p.KeptTCPStreams)
 	if err != nil && ctx.Err() != nil {
 		return err
 	}

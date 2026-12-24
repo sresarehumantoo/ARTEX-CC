@@ -34,6 +34,11 @@ func TestCitedTraffic(t *testing.T) {
 				t.Fatal(err)
 			}
 			want = append(want, id)
+			stream := "tcp-" + prefix + "-" + role
+			if err := s.BindFindingTraffic(ctx, taskID, f, stream, role, "", 1); err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, stream)
 			if role == "proof" {
 				if _, err := s.ExecContext(ctx, `UPDATE findings SET dismissed = true WHERE id = $1`, f); err != nil {
 					t.Fatal(err)
@@ -65,10 +70,12 @@ func TestCitedTraffic(t *testing.T) {
 			{`INSERT INTO task_constraints (exploration_id, kind, text) VALUES ($1, 'deny', $2)`, expID},
 		} {
 			id := fmt.Sprintf("%s%02d-0001", prefix, i)
-			if _, err := s.ExecContext(ctx, c.insert, c.owner, "see traffic id "+id+"."); err != nil {
+			stream := fmt.Sprintf("tcp-%s%05d-0001", prefix, i)
+			odd := fmt.Sprintf("%s%02d-0002", prefix, i)
+			if _, err := s.ExecContext(ctx, c.insert, c.owner, "see traffic id "+id+", "+stream+" and tcp-"+odd+"."); err != nil {
 				t.Fatalf("%s: %v", c.insert, err)
 			}
-			want = append(want, id)
+			want = append(want, id, stream, odd)
 		}
 	}
 
