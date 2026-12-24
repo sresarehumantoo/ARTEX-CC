@@ -19,7 +19,7 @@ import { exportCSV, exportJSON } from '../lib/export'
 import { compareSeverity, generateReport } from '../lib/report'
 import type { Finding, Severity } from '../lib/types'
 import { formatLocation, timeAgo } from '../lib/format'
-import { cn } from '../lib/utils'
+import { cn, formatBytes, formatHostPort } from '../lib/utils'
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,
@@ -745,6 +745,13 @@ function DetailPanel({
                         {tb.role}
                       </Badge>
                     )}
+                    {tb.tcp_stream && (
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        TCP <span className="font-mono">{formatHostPort(tb.tcp_stream.host, tb.tcp_stream.port)}</span>, {formatBytes(tb.tcp_stream.c2s_bytes)} sent, {formatBytes(tb.tcp_stream.s2c_bytes)} received
+                        {tb.tcp_stream.truncated && ', truncated'}
+                      </p>
+                    )}
+                    {tb.missing && <p className="mt-0.5 text-xs text-destructive">Not in this server&apos;s recorded traffic</p>}
                     {tb.note && <p className="mt-0.5 truncate text-xs text-muted-foreground">{tb.note}</p>}
                   </div>
                 </Link>

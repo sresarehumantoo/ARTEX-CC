@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronUp, Clipboard, Download, Globe, Terminal, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Clipboard, Download, Globe, Terminal, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Badge, type BadgeVariant } from '../components/ui/badge'
@@ -9,6 +9,8 @@ import { Select } from '../components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { type DetailHeight, DetailPanel, DetailSkeleton, Pager, TagLabel, TrafficViewToggle, useRowKeys } from '../components/traffic/shared'
+import { TcpStreams } from '../components/traffic/TcpStreams'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
 import { exportTrafficCSV } from '../lib/export'
@@ -34,6 +36,12 @@ function statusColor(code: number): string {
 }
 
 export default function Traffic() {
+  const [params] = useSearchParams()
+  const [height, setHeight] = useState(400)
+  return params.get('view') === 'tcp' || params.get('selected')?.startsWith('tcp-') ? <TcpStreams height={height} setHeight={setHeight} /> : <Exchanges height={height} setHeight={setHeight} />
+}
+
+function Exchanges(detailHeight: DetailHeight) {
   const [searchParams, setSearchParams] = useSearchParams()
   const [host, setHost] = useState(searchParams.get('host') ?? '')
   const [method, setMethod] = useState(searchParams.get('method') ?? '')
@@ -56,7 +64,6 @@ export default function Traffic() {
   const [selectedId, setSelectedId] = useState<string | null>(
     searchParams.get('selected'),
   )
-  const [detailHeight, setDetailHeight] = useState(400)
 
   const queryTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const hostTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -153,32 +160,7 @@ export default function Traffic() {
     }
   }, [rows, selectedId])
 
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement).tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (e.key === 'Escape' && selectedId !== null) {
-        setSelectedId(null)
-        return
-      }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (rows.length === 0) return
-        e.preventDefault()
-        const currentIdx = selectedId !== null ? rows.findIndex(r => r.id === selectedId) : -1
-        let nextIdx: number
-        if (e.key === 'ArrowDown') {
-          nextIdx = currentIdx < rows.length - 1 ? currentIdx + 1 : currentIdx
-        } else {
-          nextIdx = currentIdx > 0 ? currentIdx - 1 : 0
-        }
-        const nextId = rows[nextIdx].id
-        setSelectedId(nextId)
-        document.querySelector(`[data-row-id="${nextId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-      }
-    }
-    document.addEventListener('keydown', handleKey)
-    return () => document.removeEventListener('keydown', handleKey)
-  }, [selectedId, rows])
+  useRowKeys(rows, selectedId, setSelectedId)
 
   const toggleSort = useCallback((col: string) => {
     if (sortCol === col) {
@@ -207,29 +189,6 @@ export default function Traffic() {
 
   const hasFilters = host || method || statusInput || query || respMin || respMax || identity || tag
 
-  // Resizable detail panel
-  const dragRef = useRef<{ startY: number; startH: number } | null>(null)
-
-  const onDragStart = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      dragRef.current = { startY: e.clientY, startH: detailHeight }
-      const onMove = (ev: MouseEvent) => {
-        if (!dragRef.current) return
-        const delta = dragRef.current.startY - ev.clientY
-        setDetailHeight(Math.max(200, Math.min(800, dragRef.current.startH + delta)))
-      }
-      const onUp = () => {
-        dragRef.current = null
-        document.removeEventListener('mousemove', onMove)
-        document.removeEventListener('mouseup', onUp)
-      }
-      document.addEventListener('mousemove', onMove)
-      document.addEventListener('mouseup', onUp)
-    },
-    [detailHeight],
-  )
-
   if (error) {
     return (
       <div className="flex h-96 items-center justify-center">
@@ -251,6 +210,7 @@ export default function Traffic() {
     <div className="flex h-full flex-col">
       {/* Filter bar */}
       <div className="flex flex-wrap items-center gap-2 md:gap-3 border-b border-border px-3 md:px-4 py-2">
+        <TrafficViewToggle view="http" />
         <Input
           placeholder="Host..."
           value={host}
@@ -410,89 +370,23 @@ export default function Traffic() {
         )}
       </div>
 
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between border-t border-border px-4 py-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={page === 0}
-            onClick={() => setPage(p => p - 1)}
-          >
-            <ChevronUp className="mr-1 h-3 w-3 -rotate-90" /> Prev
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            Page {page + 1} of {totalPages}
-          </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={page >= totalPages - 1}
-            onClick={() => setPage(p => p + 1)}
-          >
-            Next <ChevronDown className="ml-1 h-3 w-3 -rotate-90" />
-          </Button>
-        </div>
-      )}
+      <Pager page={page} totalPages={totalPages} onPage={setPage} />
 
-      {/* Detail panel */}
       {selectedId !== null && (
-        <>
-          {/* Drag handle */}
-          <div
-            className="h-1.5 cursor-row-resize border-t border-border bg-muted hover:bg-accent"
-            onMouseDown={onDragStart}
-          />
-          <div style={{ height: detailHeight, maxHeight: '60vh' }} className="flex flex-col bg-background">
-            <div className="flex items-center gap-2 border-b border-border px-4 py-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                {selectedId}
-              </span>
-              <div className="ml-auto flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setSelectedId(null)}
-                >
-                  <X className="h-3 w-3" />
-                </Button>
-              </div>
-            </div>
-            <div className="flex min-h-0 flex-1">
-              {detailLoading || !detail ? (
-                <div className="flex-1 p-4 space-y-4 animate-pulse">
-                  <div className="flex items-center gap-2">
-                    <div className="h-5 w-12 rounded bg-muted" />
-                    <div className="h-5 w-48 rounded bg-muted" />
-                  </div>
-                  <div className="space-y-2">
-                    <div className="h-3 w-full rounded bg-muted" />
-                    <div className="h-3 w-3/4 rounded bg-muted" />
-                    <div className="h-3 w-5/6 rounded bg-muted" />
-                  </div>
-                  <div className="h-24 rounded bg-muted" />
-                </div>
-              ) : (
-                <>
-                  <HttpPanel label="Request" content={detail.request} showCurl />
-                  <div className="w-px bg-muted" />
-                  <HttpPanel label="Response" content={detail.response} />
-                </>
-              )}
-            </div>
-          </div>
-        </>
+        <DetailPanel id={selectedId} onClose={() => setSelectedId(null)} {...detailHeight}>
+          {detailLoading || !detail ? (
+            <DetailSkeleton />
+          ) : (
+            <>
+              <HttpPanel label="Request" content={detail.request} showCurl />
+              <div className="w-px bg-muted" />
+              <HttpPanel label="Response" content={detail.response} />
+            </>
+          )}
+        </DetailPanel>
       )}
     </div>
   )
-}
-
-function TagLabel({ row }: { row: TrafficExchange }) {
-  if (row.tag_valid === undefined) return null
-  if (!row.tag_valid) {
-    return <span className="text-rose-700 dark:text-rose-400" title="The tag's MAC did not verify">invalid</span>
-  }
-  return <span title="Claimed by the client process, not verified">{row.identity}</span>
 }
 
 function MethodBadge({ method }: { method: string }) {

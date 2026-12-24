@@ -151,6 +151,8 @@ export interface TrafficBinding {
   role: string
   note: string
   position: number
+  missing?: boolean
+  tcp_stream?: TCPStream
 }
 
 export interface EvidenceBinding {
@@ -213,6 +215,32 @@ export interface TrafficPage {
 export interface TrafficDetail extends TrafficExchange {
   request: string
   response: string
+}
+
+// Times are unix milliseconds.
+export interface TCPStream {
+  id: string
+  host: string
+  port: number
+  started_at: number
+  ended_at: number
+  duration_ms: number
+  c2s_bytes: number
+  s2c_bytes: number
+  truncated: boolean
+  identity?: string
+  tag_valid?: boolean
+  client_addr?: string
+}
+
+export interface TCPStreamPage {
+  rows: TCPStream[]
+  total: number
+}
+
+export interface TCPStreamDetail extends TCPStream {
+  c2s_kept: number
+  s2c_kept: number
 }
 
 export interface CoverageEntry {

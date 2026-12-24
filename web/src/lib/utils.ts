@@ -27,6 +27,10 @@ export function formatBytes(bytes: number): string {
   return `${val < 10 && i > 0 ? val.toFixed(1) : Math.round(val)} ${units[i]}`
 }
 
+export function formatHostPort(host: string, port: number): string {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
+}
+
 export function truncate(s: string, max: number): string {
   if (s.length <= max) return s
   return s.slice(0, max) + '...'
