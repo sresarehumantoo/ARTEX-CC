@@ -97,6 +97,12 @@ function arrange(prev: Layout, ids: string[], edges: CanvasEdge[]): Layout {
   }
 }
 
+// React Flow's own hint says Delete removes a node, which nothing here does.
+const ARIA_LABELS = {
+  'node.a11yDescription.default': 'Press enter or space to open a node, and the arrow keys to move between nodes.',
+  'node.a11yDescription.keyboardDisabled': 'Press enter or space to open a node, and the arrow keys to move between nodes.',
+}
+
 // Runs for every node on each update, where cn's Tailwind merging would be most of the cost.
 function classes(...names: (string | false | undefined)[]): string {
   return names.filter(Boolean).join(' ')
@@ -398,6 +404,7 @@ function Canvas({
         onPaneClick={() => onSelect(null)}
         onNodeMouseEnter={(_, node) => showPreview(node.id)}
         onNodeMouseLeave={() => showPreview(null)}
+        ariaLabelConfig={ARIA_LABELS}
         onNodeDragStart={() => {
           following.current = false
           showPreview(null)
