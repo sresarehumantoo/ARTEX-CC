@@ -50,6 +50,7 @@ interface ConversationListProps {
   onRename: (id: string, title: string) => void
   onDelete: (ids: string[]) => void
   creating?: boolean
+  className?: string
 }
 
 export function ConversationList({
@@ -60,6 +61,7 @@ export function ConversationList({
   onRename,
   onDelete,
   creating,
+  className,
 }: ConversationListProps) {
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -126,7 +128,7 @@ export function ConversationList({
   const allSelected = sorted.length > 0 && chosen.length === sorted.length
 
   return (
-    <div className="flex min-h-0 flex-col rounded-xl bg-card ring-1 ring-foreground/10">
+    <div className={cn('flex min-h-0 flex-col rounded-xl bg-card ring-1 ring-foreground/10', className)}>
       <div className="flex items-center gap-2 border-b border-border p-2">
         {selectMode ? (
           <>

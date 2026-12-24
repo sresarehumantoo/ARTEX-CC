@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { MessageSquare, Square } from 'lucide-react'
+import { ArrowLeft, MessageSquare, Square } from 'lucide-react'
 import { ConversationSignInNotice } from '../components/claude/ConversationSignInNotice'
 import { NoBinaryPanel, SignInPanel } from '../components/claude/SignInPanel'
 import { Composer } from '../components/chat/Composer'
@@ -21,6 +21,7 @@ import { useConversationStream } from '../hooks/useConversationStream'
 import { FALLBACK_MODELS, getLLMSettings, getLLMStatus, llmSettingsKey, llmStatusKey } from '../lib/api/llm'
 import { HOST_ACCOUNT, signInPath } from '../lib/api/accounts'
 import type { ChatEvent } from '../lib/chat-types'
+import { cn } from '../lib/utils'
 
 const PANE = 'rounded-xl bg-card ring-1 ring-foreground/10'
 const PILL_TRIGGER =
@@ -78,8 +79,14 @@ export default function Chat() {
   }
 
   return (
-    <div className="grid h-[calc(100svh-3rem)] grid-rows-[minmax(0,14rem)_minmax(0,1fr)] gap-3 p-3 lg:grid-cols-[18rem_1fr] lg:grid-rows-1">
+    <div
+      className={cn(
+        'grid h-full gap-3 p-3 lg:grid-cols-[18rem_1fr] lg:grid-rows-1',
+        conversation ? 'grid-rows-1' : 'grid-rows-[minmax(0,1fr)_auto]',
+      )}
+    >
       <ConversationList
+        className={cn(conversation && 'max-lg:hidden')}
         conversations={conversations}
         activeId={activeId}
         onSelect={select}
@@ -91,23 +98,40 @@ export default function Chat() {
 
       {conversation ? (
         <div className={`${PANE} flex min-h-0 min-w-0 flex-col`}>
-          <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <Badge className="px-1.5 py-0 text-xs">{conversation.model}</Badge>
-            {(conversation.account_id || accounts.length > 0) && (
-              <Badge variant="outline" className="px-1.5 py-0 text-xs" title="Claude account">
-                {signIn.labelOf(conversation.account_id || HOST_ACCOUNT)}
-              </Badge>
-            )}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-2">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="-ml-1.5 pointer-coarse:size-10 lg:hidden"
+              onClick={() => select(null)}
+              aria-label="All conversations"
+            >
+              <ArrowLeft />
+            </Button>
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
-            <UsageBar usage={usage} />
-            <HealthBar status={status} health={conversation.health} />
+            <div className="flex min-w-0 items-center gap-2 max-lg:order-last max-lg:w-full">
+              <Badge className="px-1.5 py-0 text-xs">{conversation.model}</Badge>
+              {(conversation.account_id || accounts.length > 0) && (
+                <Badge variant="outline" className="px-1.5 py-0 text-xs" title="Claude account">
+                  {signIn.labelOf(conversation.account_id || HOST_ACCOUNT)}
+                </Badge>
+              )}
+              <UsageBar usage={usage} />
+              <HealthBar status={status} health={conversation.health} />
+            </div>
             {status === 'running' && (
               <>
                 <span className="flex items-center gap-1.5 text-xs text-sky-600 dark:text-sky-400">
                   <RunningDot />
                   Live
                 </span>
-                <Button size="xs" variant="destructive" onClick={() => composer.stop.mutate()} aria-label="Stop">
+                <Button
+                  size="xs"
+                  variant="destructive"
+                  className="pointer-coarse:h-10 pointer-coarse:px-3"
+                  onClick={() => composer.stop.mutate()}
+                  aria-label="Stop"
+                >
                   <Square className="fill-current" />
                   Stop
                 </Button>
@@ -115,7 +139,7 @@ export default function Chat() {
             )}
           </div>
           {stream.error && <div className="px-3 py-1 text-xs text-muted-foreground">{stream.error}</div>}
-          <Transcript key={conversation.id} events={stream.events} status={status} />
+          <Transcript key={conversation.id} events={stream.events} status={status} loading={stream.loading} />
           <ConversationSignInNotice
             conversation={conversation}
             status={status}
