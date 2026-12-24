@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter } from 'react-router-dom'
 import type { Finding } from '../../lib/types'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -19,11 +19,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderFindings(path = '/findings') {
+function renderFindings() {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={[path]}>
+      <MemoryRouter>
+        <Link to="/findings?id=99">Linked finding</Link>
         <Findings />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -72,7 +73,7 @@ describe('Findings filters', () => {
     expect(screen.getByText('Any profile is readable')).toBeInTheDocument()
   })
 
-  it('says why a linked finding cannot be shown', async () => {
+  it('follows a link while open, and says why the finding cannot be shown', async () => {
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
       Promise.resolve(
         String(input).endsWith('/99')
@@ -80,7 +81,9 @@ describe('Findings filters', () => {
           : new Response(JSON.stringify(findings), { status: 200 }),
       ),
     ))
-    renderFindings('/findings?id=99')
+    renderFindings()
+    await screen.findByText('Any profile is readable')
+    await userEvent.click(screen.getByRole('link', { name: 'Linked finding' }))
     expect(await screen.findByText('Failed to load finding #99: 404 Not Found')).toBeInTheDocument()
   })
 })

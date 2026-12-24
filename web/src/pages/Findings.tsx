@@ -135,6 +135,12 @@ export default function Findings() {
     return () => clearTimeout(timer)
   }, [selectedId, sortField, sortDir, severityFilter, statusFilter, search, setSearchParams])
 
+  // A link to a finding can arrive while this page is already open.
+  const linkedId = Number(searchParams.get('id'))
+  useEffect(() => {
+    if (linkedId) setSelectedId(linkedId)
+  }, [linkedId])
+
   const detail = useFindingDetail(selectedId)
 
   const fresh = useFreshIds(useMemo(() => data?.map(f => f.id), [data]))
