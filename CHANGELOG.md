@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
 ### Security
 - The Intercept rules and the scope check on web UI chat tool calls can no longer be bypassed by making their `PreToolUse` hook end early or exit successfully (GHSA-hx97-p77x-5mc9). The hook ran as the conversation's executor user, where the agent's own commands and files could interfere with it, and Claude Code lets a call go ahead when its hook times out or fails. A call could then run without approval, also with `ARTEX_APPROVAL_TIMEOUT` near or above 1h or a server that stopped responding, while its approval showed as expired or was never recorded. The hook now runs as the server's user, its token is readable by that user alone, it denies before Claude Code gives up on it, and a hook that fails blocks the call. Agents' commands no longer read bash startup files from the workspace, and `disableAllHooks` in your user settings no longer turns the rules off with `ARTEX_CHAT_USER_CONFIG=1`; managed settings still can. An approval whose hook went away shows **Outcome unknown** instead of expired. **Upgrade notes:** `serve` refuses to start with `ARTEX_APPROVAL_TIMEOUT` above `1h`. Chat agents get `Bash` and `capture_command_output` only with Claude Code 2.1.295 or later, which the Docker image includes; elsewhere run `claude update` and restart `serve`. Reported by recuon.
 
@@ -26,6 +28,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An asset given a `company_id` in `insert_assets` now belongs to that company (#777). The value was stored where `list_assets` queries on `company_id`, a `company` scope entry in `list_untested_assets`, the asset counts in `list_companies` and exports did not look, so all of them missed the asset. The id must be one `list_companies` or `add_company_scope` returns: any other is still accepted, but is only shown as `unverified_company_id`, so a `company_id` query does not match it, even if a company with that id is created later, and it does not replace a company the asset already has. Ids recorded before the upgrade were never checked and some came from another server's export, so they also become `unverified_company_id`: record those assets again with their company.
 - `export_engagement` now includes only the companies the engagement itself names, as its own company or in its scope (#777). A company that only an asset belongs to is left out, and so is that asset's `company_id`: assets are shared between engagements, so an export could carry another client's name and scope lines.
 - Recording an asset again now updates its details (#776). A page title, status code or any other value the first insert did not have was dropped without a message, so queries on it never found the asset. Now a value given to `insert_assets` replaces the stored one, except that new `auth`, `params` and `technologies` entries are added to the stored ones, and fields left out or empty keep their value. This applies to every asset type and also to assets recorded by scanner imports and plugins; `technologies` are still stored only for HTTP services. `import_engagement` only fills in values and list entries the stored asset lacks, so an old export does not overwrite newer data; before this, it could replace a subdomain's IP and an app's name.
+- `list_assets` now returns a service's `service_type`, `http` or `other` (#779). Queries could filter on it, but the returned data left it out. The other tools and API responses that show an asset's data include it too.
+- `list_assets` queries with `technology==` and `technology!=` no longer fail with `could not determine data type of parameter $1` (#775). `technology!=nginx` also returns assets with no technologies recorded.
 - `list_assets` queries on `app_name`, `method`, `service_type`, `icp` and `record_type` now filter on those fields (#773). The query language did not know them, so `method=GET` searched domain, IP, URL and page title for the text `method=GET`.
 - `delete_engagement` now also refuses the engagement `serve` started with, including after `switch_engagement`, and says to point `.artex.json` at another engagement and restart `serve` first. The REST API, web UI, chat Bash gate and executor egress rules stay on that engagement, so deleting it left them with no data (#758).
 - `list_assets` queries on `page_title` and `status_code`, and a bare word from a page title, now match assets recorded with those values (#749). The values are stored in an asset's `extra`, but the query read two columns nothing writes, so these filters never matched. Assets already recorded match too.
@@ -726,7 +730,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.13.0...v0.14.0
