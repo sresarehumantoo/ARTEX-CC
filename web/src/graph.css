@@ -70,6 +70,13 @@
   transition: opacity 150ms ease-out;
 }
 
+/* The pulse is a compositor layer, and the browser weighs everything drawn after one
+   for a layer of its own on each frame. Live cards go last to keep that short;
+   React Flow sets the z-index inline. */
+.graph-canvas .react-flow__node:has(.is-live) {
+  z-index: 1 !important;
+}
+
 .graph-canvas .react-flow__node.dragging {
   cursor: grabbing;
 }
