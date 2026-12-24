@@ -28,7 +28,7 @@ const bashCompletion = `_artex_cc() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="serve init health tools identity web-info wrapup claude-account version completion help"
+    commands="serve init health tools identity web-info wrapup traffic claude-account credentials version completion help"
 
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -88,6 +88,13 @@ const bashCompletion = `_artex_cc() {
             esac
             COMPREPLY=( $(compgen -W "--pg --data --window --level --utilization --used-percentage --resets-at --reason --source" -- "${cur}") )
             ;;
+        traffic)
+            if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "purge" -- "${cur}") )
+                return 0
+            fi
+            COMPREPLY=( $(compgen -W "--before --dry-run --pg --data --audit-dir" -- "${cur}") )
+            ;;
         claude-account)
             if [[ ${COMP_CWORD} -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "add list status remove" -- "${cur}") )
@@ -104,6 +111,13 @@ const bashCompletion = `_artex_cc() {
                     COMPREPLY=( $(compgen -W "--data --claude-bin" -- "${cur}") )
                     ;;
             esac
+            ;;
+        credentials)
+            if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "rekey" -- "${cur}") )
+                return 0
+            fi
+            COMPREPLY=( $(compgen -W "--pg --data --dry-run" -- "${cur}") )
             ;;
         completion)
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
@@ -126,7 +140,9 @@ _artex_cc() {
         'identity:Issue, rotate or inspect client identity tokens'
         'web-info:Show the web UI URL and how to log in'
         'wrapup:Send a usage-limit wrap-up signal'
+        'traffic:Purge recorded traffic older than a date'
         'claude-account:Add, list, check or remove Claude accounts'
+        'credentials:Re-encrypt stored passwords and API keys'
         'version:Print version'
         'completion:Generate shell completion script'
         'help:Show usage information'
@@ -224,6 +240,21 @@ _artex_cc() {
                             ;;
                     esac
                     ;;
+                traffic)
+                    _arguments -C \
+                        '1:traffic command:((purge\:"Delete traffic recorded before a date, except what is cited as evidence"))' \
+                        '*::arg:->traffic_args'
+                    case $words[1] in
+                        purge)
+                            _arguments \
+                                '--before[Date (midnight UTC) or RFC 3339 time]:time:' \
+                                '--dry-run[Print what would be deleted and kept]' \
+                                '--pg[PostgreSQL connection string]:dsn:' \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--audit-dir[Audit log directory]:dir:_files -/'
+                            ;;
+                    esac
+                    ;;
                 claude-account)
                     _arguments -C \
                         '1:claude-account command:((add\:"Add an account" list\:"List the accounts" status\:"Check account logins" remove\:"Sign an account out and remove it"))' \
@@ -249,6 +280,19 @@ _artex_cc() {
                                 '--data[Data directory]:dir:_files -/' \
                                 '--claude-bin[Path to the claude CLI]:path:_files' \
                                 '1:account id:'
+                            ;;
+                    esac
+                    ;;
+                credentials)
+                    _arguments -C \
+                        '1:credentials command:((rekey\:"Encrypt every stored secret with ARTEX_CREDENTIAL_KEY"))' \
+                        '*::arg:->credentials_args'
+                    case $words[1] in
+                        rekey)
+                            _arguments \
+                                '--pg[PostgreSQL connection string]:dsn:' \
+                                '--data[Data directory]:dir:_files -/' \
+                                '--dry-run[Count without changing anything]'
                             ;;
                     esac
                     ;;
@@ -322,6 +366,14 @@ complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_sub
 complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l reason -d 'Reason agents see' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from wrapup; and __fish_seen_subcommand_from signal' -l source -d 'What sent the signal' -r
 
+complete -c artex-cc -n '__fish_use_subcommand' -a traffic -d 'Purge recorded traffic older than a date'
+complete -c artex-cc -n '__fish_seen_subcommand_from traffic; and not __fish_seen_subcommand_from purge' -a purge -d 'Delete traffic recorded before a date, except what is cited as evidence'
+complete -c artex-cc -n '__fish_seen_subcommand_from traffic; and __fish_seen_subcommand_from purge' -l before -d 'Date (midnight UTC) or RFC 3339 time' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from traffic; and __fish_seen_subcommand_from purge' -l dry-run -d 'Print what would be deleted and kept'
+complete -c artex-cc -n '__fish_seen_subcommand_from traffic; and __fish_seen_subcommand_from purge' -l pg -d 'PostgreSQL connection string' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from traffic; and __fish_seen_subcommand_from purge' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from traffic; and __fish_seen_subcommand_from purge' -l audit-dir -d 'Audit log directory' -r -F
+
 complete -c artex-cc -n '__fish_use_subcommand' -a claude-account -d 'Add, list, check or remove Claude accounts'
 complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and not __fish_seen_subcommand_from add list status remove' -a add -d 'Add an account'
 complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and not __fish_seen_subcommand_from add list status remove' -a list -d 'List the accounts'
@@ -334,6 +386,12 @@ complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_
 complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add' -l sso -d 'Sign in with SSO'
 complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from add' -l api-key -d 'Store a Console API key read from stdin'
 complete -c artex-cc -n '__fish_seen_subcommand_from claude-account; and __fish_seen_subcommand_from list' -l json -d 'Print JSON'
+
+complete -c artex-cc -n '__fish_use_subcommand' -a credentials -d 'Re-encrypt stored passwords and API keys'
+complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and not __fish_seen_subcommand_from rekey' -a rekey -d 'Encrypt every stored secret with ARTEX_CREDENTIAL_KEY'
+complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and __fish_seen_subcommand_from rekey' -l pg -d 'PostgreSQL connection string' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and __fish_seen_subcommand_from rekey' -l data -d 'Data directory' -r -F
+complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and __fish_seen_subcommand_from rekey' -l dry-run -d 'Count without changing anything'
 
 complete -c artex-cc -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 `

@@ -17,6 +17,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc web-info` | Print the web UI URL, how to log in (the setup token while no password is set) and where the MCP bearer and proxy credentials are, read from `--data` |
 | `artex-cc wrapup signal` | Set or clear one automatic [wrap-up](/docs/hands-free/#wrap-up) window from a usage figure, for a statusline or another feed (see [`wrapup signal` flags](#wrapup-signal-flags)) |
 | `artex-cc claude-account` | Add, list, check or remove the [Claude accounts](#claude-accounts) web UI chat conversations can run as, instead of the server's own login |
+| `artex-cc credentials rekey` | Encrypt every stored password and Claude account API key with the current `ARTEX_CREDENTIAL_KEY` (see [Rotating the key](#rotating-the-key)) |
 | `artex-cc completion` | Print a shell completion script (`bash`, `zsh`, `fish`) |
 | `artex-cc version` | Print the version (`--json` for build details) |
 
@@ -120,8 +121,9 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_AUTH` | `--auth` | Require password login for the web UI on a loopback listener (`1`/`true`). Non-loopback listeners, any server with allowed hosts, and any server whose agents' commands run on the same host as executor users or through the chat shell, always require it. | off |
 | `ARTEX_ALLOWED_HOSTS` | `--allowed-host` | Comma-separated hosts a same-host reverse proxy may send as `Host` or `Origin`. Ignored when `--allowed-host` is given | none |
 | `ARTEX_COOKIE_SECURE` | | Override the `Secure` flag on the web UI session cookie (`1`/`true` or `0`/`false`). Unset, the cookie is `Secure` when allowed hosts are set. `false` sends the session cookie in cleartext over any plain-HTTP hop between the browser and ARTEX. Any value that is not a boolean is a startup error. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | unset |
-| `ARTEX_CREDENTIAL_KEY` | | Hex-encoded 32-byte AES-256-GCM key for encrypting stored credentials | none (plaintext) |
-| `ARTEX_MCP_MASK_CREDENTIALS` | | Mask the current engagement's stored passwords in MCP tool results and the `artex://engagement` resource (`1`/`true`). Any value that is not a boolean is a startup error. See [Credential masking](#credential-masking) | off |
+| `ARTEX_CREDENTIAL_KEY` | | Hex-encoded 32-byte AES-256-GCM key for encrypting stored credentials. See [Credential encryption](#credential-encryption) | none (plaintext) |
+| `ARTEX_CREDENTIAL_KEY_PREVIOUS` | | The key `ARTEX_CREDENTIAL_KEY` replaces, used only to decrypt while [rotating the key](#rotating-the-key). Setting it without `ARTEX_CREDENTIAL_KEY`, or to the same key, is a startup error | none |
+| `ARTEX_MCP_MASK_CREDENTIALS` | | Mask the stored passwords of the current engagement, and of one a call names in `task_id`, in MCP tool results and the `artex://engagement` resource (`1`/`true`). Any value that is not a boolean is a startup error. See [Credential masking](#credential-masking) | off |
 | `ARTEX_PROXY_AUTH` | | `user:password` the recording proxy and the SOCKS5 listener require, as Basic `Proxy-Authorization` or SOCKS5 username and password, from clients other than loopback. Required when `--proxy` or `--socks5` is not a loopback address | none |
 | `ARTEX_PROXY_REQUIRE_TAG` | | Answer `407` to every CONNECT or plain-HTTP request through the recording proxy that carries no valid [attribution tag](#attribution-tags), loopback clients included, and refuse such SOCKS5 clients during authentication (`1`/`true`). Any value that is not a boolean is a startup error | off |
 | `ARTEX_SOCKS5` | `--socks5` | Address of the [SOCKS5 listener](#socks5-listener) | off |
@@ -158,6 +160,8 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_AUDIT_RETENTION_TARGET`, `ARTEX_AUDIT_RETENTION_AGENT`, `ARTEX_AUDIT_RETENTION_ANTHROPIC` | | Retention for one stream, overriding `ARTEX_AUDIT_RETENTION` | `ARTEX_AUDIT_RETENTION` |
 | `ARTEX_AUDIT_RETENTION_BYTES` | | Size cap per stream, in bytes or with a `KiB`, `MiB` or `GiB` suffix: the oldest rotated files are deleted while a stream's files, the active one included, exceed it. `0` sets no cap | `0` |
 | `ARTEX_AUDIT_RETENTION_BYTES_TARGET`, `ARTEX_AUDIT_RETENTION_BYTES_AGENT`, `ARTEX_AUDIT_RETENTION_BYTES_ANTHROPIC` | | Size cap for one stream, overriding `ARTEX_AUDIT_RETENTION_BYTES` | `ARTEX_AUDIT_RETENTION_BYTES` |
+| `ARTEX_TRAFFIC_RETENTION` | | How long recorded traffic is kept before `serve --proxy` deletes it: exchanges not cited as evidence, raw TCP streams and the Anthropic store. The same durations as `ARTEX_AUDIT_RETENTION`, such as `30d`; `0` keeps it forever. An invalid value stops `serve`. See [Traffic retention](#traffic-retention) | `0` |
+| `ARTEX_TRAFFIC_RETENTION_ANTHROPIC` | | Retention for the Anthropic store, overriding `ARTEX_TRAFFIC_RETENTION` | `ARTEX_TRAFFIC_RETENTION` |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |
 | `ARTEX_PUBLIC_URL` | | Web UI URL the `serve --web` startup banner and `web-info` show, for a server reached through a published port or another name | the listen address |
@@ -178,7 +182,7 @@ The image also sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` and `ARTEX_PUB
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -207,6 +211,33 @@ docker compose exec postgres rm /run/artex-secrets/pg-password
 docker compose restart postgres
 docker compose restart artex
 ```
+
+## `traffic purge` flags
+
+`traffic purge` deletes the traffic recorded before a date, with the keep rules of [traffic retention](#traffic-retention), for example when an engagement's contract says how long after the report its data may be kept. It deletes at once, without asking: run it with `--dry-run` first. It can run while `serve` does, and should run as the same user; in Docker, run `docker compose exec artex artex-cc traffic purge --data /app/data --before DATE`.
+
+It cannot see which WebSocket and SSE streams a running `serve` still has open. One that has been idle since before the date is deleted, and what it carries later is not recorded; `serve` logs a warning.
+
+| Flag | Purpose | Default |
+|------|---------|---------|
+| `--before DATE` | Delete what was recorded before this time. A date such as `2026-01-31` means midnight UTC at its start, so that day is kept; an RFC 3339 time such as `2026-01-31T18:00:00-05:00` names its own zone. A time in the future is refused | none, required |
+| `--dry-run` | Print the counts without deleting anything | off |
+| `--pg DSN` | PostgreSQL connection string (or `ARTEX_PG`) | none, required |
+| `--data DIR` | Data directory of the `serve` that recorded the traffic | `.` |
+| `--audit-dir DIR` | Audit log directory, when `serve` uses another than the default (or `ARTEX_AUDIT_DIR`) | `<data>/audit` |
+
+```sh
+artex-cc traffic purge --data ./pentest --before 2026-01-31 --dry-run
+```
+
+```text
+Traffic recorded before 2026-01-31T00:00:00Z
+Exchanges:         would delete 5120, kept 9
+TCP streams:       would delete 14
+Anthropic records: would delete 2210, in 12 daily files
+```
+
+It exits 2 on bad flags and 1 on any other failure. It refuses a database other than [the one the traffic belongs to](#traffic-retention). Like `wrapup signal`, it refuses a database that a `serve` or `init` of the same version has not migrated.
 
 ## Data directory
 
@@ -248,6 +279,8 @@ With `--socks5`, every TCP stream the [SOCKS5 listener](#socks5-listener) relays
 
 **Retention.** At startup and every hour, `serve` deletes each stream's rotated files whose rotation time is older than the stream's retention (`ARTEX_AUDIT_RETENTION`, default `7d`, or `ARTEX_AUDIT_RETENTION_<STREAM>`), then, with a size cap set (`ARTEX_AUDIT_RETENTION_BYTES` or `ARTEX_AUDIT_RETENTION_BYTES_<STREAM>`), the oldest remaining ones while the stream's files, the active one included, are over the cap. The active `.jsonl` file is never deleted, so a stream can stay over a cap smaller than one file until it rotates. Retention `0` keeps rotated files forever. A pass that deletes anything writes an `artex.audit_pruned` record to that stream with `artex.audit_pruned.files`, `artex.audit_pruned.bytes` and `artex.audit_pruned.oldest_kept`, the time of the oldest record still on disk, so a gap in an archive is explained rather than silent. Retention covers only ARTEX's local files: a log shipper, SIEM or other backend that receives the records applies its own retention, and records it already holds are unaffected. No MCP tool can change retention or delete audit files.
 
+The same record, with `artex.audit_pruned.store`, reports what [traffic retention](#traffic-retention) and `traffic purge` deleted.
+
 **Permissions.** The directory is created `0750` and the files `0640`, owned by the user `serve` runs as and that user's primary group (`root` in the Docker image). A sidecar shipper reads them as the same user or as a member of that group. A data directory ARTEX created is `0711`, so a group member can reach `<data>/audit` by its path; under a data directory that is `0700`, set `--audit-dir` outside it.
 
 **Backfill.** Several backends reject events older than a limit, for example about 18 hours for Datadog, about 72 hours for Dynatrace and about 14 days for CloudWatch Logs. After a long shipper outage, lines older than that stay only in the files.
@@ -261,7 +294,7 @@ Each account is a directory under `<data>/claude-accounts/<id>/`, created 0700 b
 There are two kinds:
 
 - **login**: a Claude subscription, SSO or Console login, done by the real `claude auth login`, from the [web UI](#sign-in-from-the-web-ui) or in your terminal. ARTEX never sees, relays or stores the login code or token: the sign-in completes in Anthropic's own flow and returns to the unmodified `claude` binary, since Anthropic's terms do not allow a third party to collect or intermediate Claude.ai credentials.
-- **api_key**: a Console API key, added in the web UI or with `--api-key`. It is stored encrypted with `ARTEX_CREDENTIAL_KEY` when that is set, and in plaintext otherwise, as [stored credentials](#credential-encryption) are. A key stored encrypted cannot be used once the key that encrypted it is gone or changed.
+- **api_key**: a Console API key, added in the web UI or with `--api-key`. It is stored encrypted with `ARTEX_CREDENTIAL_KEY` when that is set, and in plaintext otherwise, as [stored credentials](#credential-encryption) are. A key stored encrypted cannot be used once the key that encrypted it is gone; to change that key, [rotate it](#rotating-the-key).
 
 ```sh
 artex-cc claude-account add "Work Max" --data ./pentest             # sign in to a Claude subscription
@@ -330,15 +363,64 @@ Without it, credentials are stored in plaintext and the server logs a warning at
 
 If the server exits with `invalid credential key`, the variable is set but is not valid hex or not 32 bytes. Unset it to skip encryption, or generate a new one with the command above.
 
+An encrypted value is bound to where it is stored: a password to its engagement, domain and username, an API key to its account. Copied anywhere else, by someone who can write to the database or the data directory, it does not decrypt. It also carries a key id, 16 hex digits derived from the key with HMAC-SHA256, which tells keys apart and does not help to find one.
+
+ARTEX 0.14.2 and earlier encrypted values without binding them. Those still decrypt, wherever they are, and are rewritten when the credential is next saved or by `credentials rekey`, never by reading them.
+
+### Rotating the key
+
+`artex-cc credentials rekey` encrypts every stored password, and every Claude account API key in the data directory, with the current `ARTEX_CREDENTIAL_KEY`. That covers values encrypted with `ARTEX_CREDENTIAL_KEY_PREVIOUS`, values from 0.14.2 and earlier, and plaintext saved while no key was set. Use it to change the key, and to encrypt what is already stored after setting a key for the first time (leave out `ARTEX_CREDENTIAL_KEY_PREVIOUS` then).
+
+1. Back up the database and the data directory.
+2. Generate a new key with `openssl rand -hex 32`, one no other ARTEX version has used. Set `ARTEX_CREDENTIAL_KEY` to it and `ARTEX_CREDENTIAL_KEY_PREVIOUS` to the old key, everywhere the old key is set: each `serve` that uses this database, and the shell where you run `claude-account`.
+3. Restart every `serve`. Each now reads values under both keys and saves under the new one. A `serve` left on the old key alone cannot read what the next step re-encrypts, so it cannot [mask](#credential-masking) it either, and keeps saving under the old key.
+4. In a shell with the same two variables, see what will change, then do it. `serve` can keep running:
+
+   ```sh
+   artex-cc credentials rekey --data ./pentest --dry-run
+   artex-cc credentials rekey --data ./pentest
+   ```
+
+   `--data` is the data directory of `serve`, where the API keys are. If several data directories share the key, run it for each, or the API keys in the others stay under the old key. It connects to `--pg` or `ARTEX_PG`; connect to PostgreSQL directly, since a pooler in transaction mode defeats the lock that keeps two runs apart.
+
+   The first dry run must count the values you have encrypted on the `encrypted with ARTEX_CREDENTIAL_KEY_PREVIOUS` line. If it counts none there, stop: the two variables are swapped in this shell, and going on would encrypt everything with the old key.
+5. Run it with `--dry-run` once more, for each data directory. Check that the path it prints is the `claude-accounts` directory of `serve` and that the API KEYS column adds up to the API key accounts you have: with a wrong `--data` it finds none and the column is all zeros. When that is right and only the `encrypted with ARTEX_CREDENTIAL_KEY` line has anything but zeros, unset `ARTEX_CREDENTIAL_KEY_PREVIOUS` and restart every `serve`.
+
+In Docker, put the variables in `.env` next to `docker-compose.yml`:
+
+```sh
+ARTEX_CREDENTIAL_KEY=<new key>
+ARTEX_CREDENTIAL_KEY_PREVIOUS=<old key>
+```
+
+```sh
+docker compose up -d
+docker compose exec artex artex-cc credentials rekey --data /app/data --dry-run
+docker compose exec artex artex-cc credentials rekey --data /app/data
+docker compose exec artex artex-cc credentials rekey --data /app/data --dry-run
+```
+
+Check the first output as in step 4 and the last one as in step 5, then remove the `ARTEX_CREDENTIAL_KEY_PREVIOUS` line and run `docker compose up -d` again.
+
+Each value is replaced on its own, so an interrupted run loses nothing: run it again with the same keys. Only one run at a time works on a database; a second is refused, except with `--dry-run`. A value it cannot re-encrypt is left as it is and listed with the reason, never with the value, and the command exits with status 1:
+
+- **It is encrypted with another key, or damaged.** Set the key that encrypted it as the previous one, or save the password again with `save_task_credential`. For an API key, remove the account and add it again. A password saved without a key by 0.14.2 or earlier that looks exactly like an encrypted value (`enc:` and at least 58 hex digits) is listed here too, since nothing stored tells the two apart. So is one that looks like a value in the new format that was cut short or altered: `enc:v2:` followed by up to 16 hex digits and nothing else, by 16 hex digits and a colon, or by anything holding 58 hex digits in a row.
+- **It was encrypted for another place, or damaged.** Someone moved or changed it in the database or the data directory.
+- **The same encrypted value is stored in another place too.** One of them is a copy, which can only be a value from 0.14.2 or earlier. Get rid of the copy first: save the password that belongs there over it, or remove the Claude account that holds it. Then run the command again, which re-encrypts the original. Do not save over the original first: the copy would then be the only one left, and the next run would accept it where it is. If you cannot tell which is the copy, replace both. Only the database and the data directory given are compared, so a copy of an API key from another data directory is not noticed.
+
+Changing the key is also what ends support for the old, unbound format. Once `ARTEX_CREDENTIAL_KEY_PREVIOUS` is unset, a value encrypted by 0.14.2 or earlier, for example from an old backup, no longer decrypts anywhere. Re-encrypting with the same key converts what is stored, but such a leftover value would still decrypt if someone put it in the database. Backups made before the rotation still need the old key.
+
+ARTEX 0.14.2 and earlier cannot read the new format, and refuse to start on a database a later version has migrated. To go back, restore the backups of the database and the data directory from before the upgrade, with the key they used.
+
 ### Credential masking
 
-With `ARTEX_MCP_MASK_CREDENTIALS=1`, MCP tool results and the `artex://engagement` resource mask the current engagement's stored passwords before an agent sees them, since a tool result becomes model context, lands in transcripts and travels to the Anthropic API. It is off by default, because agents use stored accounts for authenticated testing.
+With `ARTEX_MCP_MASK_CREDENTIALS=1`, MCP tool results and the `artex://engagement` resource mask the current engagement's stored passwords before an agent sees them, and a call that names another engagement in `task_id`, such as `export_engagement`, that engagement's too, since a tool result becomes model context, lands in transcripts and travels to the Anthropic API. It is off by default, because agents use stored accounts for authenticated testing.
 
 - Each stored password is replaced with `[REDACTED:credential]` wherever its literal text appears as a whole token in a tool result, errors and JSON object keys included: captured traffic, command output, findings, notes and the rest. A token boundary is any character other than a letter, digit or `_` (Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese letters count as boundaries, since that text has no spaces between words), or the end of a percent escape (`%3D`) or backslash escape (`\n`, `\u0022`) just before it, so `pw=Secret123!` and `%22Secret123!%22` are masked but `x_Secret123!` is not. In a tool result that is JSON, when two keys of one object would come out the same, the later ones are numbered, as in `[REDACTED:credential] (2)`. Keys in JSON held as text inside a result, such as a fact or a `response_body`, are masked but not numbered, so two of them can come out the same.
 - The forms a password takes inside a JSON string, with `"`, `\`, `&`, `<` and `>` escaped, `/` written as it is or as `\/`, and non-ASCII characters written as they are or as `\u` escapes, are matched too, so JSON embedded in a text result or a JSON-encoded traffic body is covered. Other encodings, such as base64 or percent-encoding, are not matched yet.
 - Which passwords are masked in free text depends on length: under 8 characters, never; 8 to 11 characters, only when they mix at least three of lowercase letters, uppercase letters, digits and other characters; 12 or more, always. So passwords such as `admin`, `changeme` or `admin123` do not mask ordinary words and paths.
 - `list_task_credentials`, `save_task_credential` and the `password` of each credential record in `export_engagement` are never masked, so agents can still hand accounts to each other.
-- A password that cannot be decrypted (a wrong or missing `ARTEX_CREDENTIAL_KEY`) is not masked, and `serve` logs a warning once. If the passwords cannot be listed at all, the tool result is replaced with an error starting `[redaction-skipped]`, and reading the resource fails with one.
+- A password that cannot be decrypted (a wrong or missing `ARTEX_CREDENTIAL_KEY`, or a value moved from another credential) is not masked, and `serve` logs a warning once. If the passwords cannot be listed at all, the tool result is replaced with an error starting `[redaction-skipped]`, and reading the resource fails with one.
 
 Each tool call reads the stored passwords and scans its result for them, which adds noticeable time only to results of several megabytes.
 
@@ -380,6 +462,37 @@ By default the proxy forwards requests as fast as the client sends them, so one 
 Every request through the proxy waits for its host's budget, with a little jitter: each request inside an intercepted HTTPS tunnel and each plain-HTTP request, and a passthrough tunnel once per connection, since its requests are not visible. That covers chat agents' shell commands, which route through the proxy, and `traffic_replay`. The proxy applies the rate and jitter only: it does not limit how many requests are in flight or retry `429` and `503`. A request waits at most 30 seconds. When a host's queue is longer than that, the request is held for the full 30 seconds and then goes out unpaced without using the host's budget, and the proxy logs it. The `enrich_*` HTTP probe is paced the same way and is also limited to the in-flight counts in the table, per host and across all hosts. It backs off on `429` and `503`, and retries a bodiless `GET`, `HEAD` or `OPTIONS` after a `429` or `503`, up to the count in the table; a bot-mitigation challenge or a `Retry-After` longer than the profile's backoff cap is not retried. Spellings of one host share its budget: case, a trailing dot, IDNA, IPv4-mapped IPv6 and default ports, and a passthrough tunnel to port 443 shares it with the intercepted HTTPS requests to that host. Each minute the log shows the requests per host that were paced.
 
 A [SOCKS5](#socks5-listener) connection waits for its host's budget once, like a passthrough tunnel, and shares it with HTTPS to that host when its port is 443. Pacing does not apply to traffic that bypasses the proxy and the SOCKS5 listener, such as raw `nmap` scans or a command that clears the proxy variables.
+
+### Traffic retention
+
+Recorded traffic is kept forever unless `ARTEX_TRAFFIC_RETENTION` is set. With it, `serve --proxy` deletes older traffic at startup and every hour. A `serve` without `--proxy` deletes none; [`traffic purge`](#traffic-purge-flags) does so by hand.
+
+**What is deleted.**
+
+- Exchanges older than the limit, with their bodies. A WebSocket or SSE exchange is as old as its last message.
+- Raw TCP streams that closed before the limit. Findings cannot cite a stream yet, so none is kept.
+- Files of the Anthropic store, one per UTC day, once the whole day is older than the limit. A record can therefore outlive the limit by up to a day. `ARTEX_TRAFFIC_RETENTION_ANTHROPIC` sets a limit of its own, and `0` there keeps them.
+
+**What is kept,** whatever its age, in every engagement of the database:
+
+- Exchanges bound to a finding in any role, dismissed and merged findings included.
+- Exchanges a fact was verified against with `bind_fact_traffic`, which covers the goals those facts prove.
+- Exchanges whose id appears in a coverage entry or its history, in a finding's text or the note of its binding, in a graph node (facts, intents, hints and goals), in a target change's note or backup, in a credential's note, in the reason of a scope entry, or in an engagement constraint.
+- WebSocket and SSE exchanges still open in this `serve`.
+
+An id that appears only in the activity log, the audit log, an asset's extra fields or a saved evidence file does not count: bind the exchange to a finding or a fact to keep it.
+
+`traffic_clear` keeps the same exchanges, open streams excepted. An exchange bound while a prune runs is kept. If the bind comes too late it fails and says that the exchange was not found, and if another process holds the store for more than five seconds it fails and says to try again; a bind that succeeds never names a deleted exchange.
+
+Nothing is deleted when the database cannot be read or is not the one this traffic belongs to, since what is cited is then unknown: `serve` logs `traffic retention deleted nothing` and tries again an hour later, and `traffic purge` exits 1.
+
+**Which database.** Every database has a random id. `serve --proxy` writes the id and name of its database to `<data>/traffic/database-id` the first time it runs there with a database that holds the engagement of `.artex.json`. From then on, retention and `traffic purge` refuse any other database and name both. A data directory without that file, because it was last used by an earlier version or was never set up with `init`, is refused too: start `serve --proxy` on it once. If the directory already holds traffic, that run logs a warning naming the database it recorded and deletes nothing, and neither does another `serve` started beside it. Check the name before you start `serve` again or run `traffic purge`: from the next start on, retention deletes what that database does not cite. If it is the wrong one, stop `serve`, delete the file and start again with the right database. `traffic_clear` refuses another database than the recorded one too, and works as before where none is recorded. Several data directories may share a database.
+
+- A dump and restore keeps the id, so a database moved to another server or name still matches. So does a copy, such as one made with `createdb -T`: a purge against the wrong copy is not refused, and deletes traffic that only the other copy cites. Give a copy that is to live on its own a new id with `UPDATE database_id SET id = gen_random_uuid();`, run in the copy.
+- An older backup of the right database has the same id and cannot be told from it. After restoring one, turn retention off until the missing findings are back: traffic that only newer findings cite would be deleted.
+- To use a data directory with a new database on purpose, stop `serve`, delete `<data>/traffic/database-id`, run `artex-cc init` with the new database and start `serve --proxy`. Traffic that only the old database cites is no longer kept.
+
+A pass that deletes anything writes an `artex.audit_pruned` record with the counts to `target.jsonl`, and one to `anthropic.jsonl` for the Anthropic store. Freed space goes back to the filesystem in the background. A traffic index created by an early version cannot shrink; `serve` warns about it at startup, and the space is reused.
 
 ### SOCKS5 listener
 
@@ -469,6 +582,45 @@ Claude Code honors the same proxy variables for its own requests, and the proxy 
 - Writes an `artex.model_request` record to `anthropic.jsonl` with the model, token counts, status, latency and request id, and the prompt only as a keyed hash (see [Audit log](#audit-log)). Streamed responses are passed to Claude Code event by event as they arrive.
 
 Claude Code needs the proxy CA for this, which `NODE_EXTRA_CA_CERTS` provides, and `serve` holds the credential in memory while it forwards each request. To keep Claude Code's traffic off the proxy anyway, add `api.anthropic.com,mcp-proxy.anthropic.com,claude.ai,platform.claude.com` (and any gateway host) to `NO_PROXY`. For Amazon Bedrock, Google Vertex AI or a gateway that `ANTHROPIC_BASE_URL` does not name in the environment of `serve`, list its host in `ARTEX_ANTHROPIC_HOSTS`, or its traffic, credential included, is recorded as target traffic. Claude Code's other connections, such as error reporting to a third-party host, are not Anthropic hosts and are recorded as target traffic. The web UI runner gives each conversation's `claude` the variables itself, tagged with the conversation, unless `ARTEX_AGENT_PROXY=0` (see [Agent traffic](/docs/web-ui/#agent-traffic)).
+
+## Claude Code telemetry
+
+Claude Code can export its own metrics, events and traces over OpenTelemetry; see its [monitoring docs](https://code.claude.com/docs/en/monitoring-usage). ARTEX never turns this on. For web UI chat conversations, set Claude Code's variables in the environment of `serve`, which `claude` inherits:
+
+```sh
+export CLAUDE_CODE_ENABLE_TELEMETRY=1
+export OTEL_METRICS_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
+artex-cc serve --web
+```
+
+For traces, which are in beta, add `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1` and `OTEL_TRACES_EXPORTER=otlp`. In Docker, set the variables in a `docker-compose.override.yml` (see [Docker overrides](#docker-overrides)), with a collector address the container can reach.
+
+A settings file is not a substitute. Claude Code ignores the variables that turn telemetry on or choose where it goes in a project's `.claude/settings.json` and `.claude/settings.local.json`, and chat conversations never load those files. They load `~/.claude/settings.json` only with `ARTEX_CHAT_USER_CONFIG=1`, and an `OTEL_RESOURCE_ATTRIBUTES` in its `env` can replace the one ARTEX sets.
+
+With `serve --proxy`, `claude` also has the proxy variables, so exports to a collector that is not on loopback can go through the recording proxy and be recorded and checked against the scope as target traffic. Use a collector on loopback, or set `ARTEX_AGENT_PROXY=0`.
+
+When `CLAUDE_CODE_ENABLE_TELEMETRY` is on in the environment of `serve`, ARTEX adds these to `OTEL_RESOURCE_ATTRIBUTES` for each conversation's `claude`, after your own entries. Claude Code can also send usage metrics to Anthropic, depending on your account, and these include the resource attributes; `DISABLE_TELEMETRY=1` turns that off.
+
+| Attribute | Value | In the [audit log](#audit-log) |
+|-----------|-------|------------------|
+| `artex.task_id` | The active engagement when the process started | `artex.task_id` of `artex.tool_call` records |
+| `artex.identity` | `chat/<conversation id>` | `artex.identity` |
+| `artex.instance_id` | This run of `serve` | `service.instance.id` of every record |
+
+- An `artex.*` attribute you set yourself is kept, and ARTEX does not add its own for that key.
+- Conversations have no engagement of their own: their tool calls work on the active one. The attributes are fixed while a process runs, so after `switch_engagement` a conversation already running keeps the old `artex.task_id` until its `claude` starts again. The `artex.task_id` of an `artex.tool_call` record is the active engagement when the call finished.
+- `artex.instance_id` changes each time `serve` starts, unless you set `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES`.
+- `OTEL_SERVICE_NAME`, and `service.name` in `OTEL_RESOURCE_ATTRIBUTES`, name ARTEX in its audit log. ARTEX removes both for `claude`, which reports its own `service.name`, `claude-code`. Your other entries are passed on unchanged.
+- Percent-encode spaces, commas, semicolons, `=`, `%`, double quotes, backslashes and non-ASCII characters in your values, and keep each value under 255 characters. One malformed entry can make Claude Code drop every resource attribute, ARTEX's included.
+
+To join the two beyond these attributes:
+
+- `trace_id`: with traces on, Claude Code sends a `traceparent` header with its conversation requests to the Anthropic API (behind a gateway set in `ANTHROPIC_BASE_URL`, only with `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1`), and with `--proxy` the `artex.model_request` record of each has its `trace_id` and `span_id`. `artex.tool_call` records have none.
+- `session.id`: Claude Code's session id. For a chat conversation it is the `session_id` that `GET /api/conversations` returns, and with `serve --stdio` the `session.id` of `artex.tool_call` records (see [Audit log](#audit-log)).
+
+ARTEX adds nothing to a Claude Code session you start yourself, such as one that uses `serve --stdio`. Commands that agents run get no `OTEL_*` variables.
 
 ## Shell completion
 

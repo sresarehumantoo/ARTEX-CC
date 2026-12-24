@@ -502,13 +502,13 @@ func TestTrafficHostsRegistered(t *testing.T) {
 
 type clearMockStore struct {
 	mockStore
-	bound    []string
-	boundErr error
+	cited    []string
+	citedErr error
 	logged   []ActivityEntry
 }
 
-func (m *clearMockStore) BoundSnapshotIDs(_ context.Context) ([]string, error) {
-	return m.bound, m.boundErr
+func (m *clearMockStore) CitedTraffic(_ context.Context) ([]string, error) {
+	return m.cited, m.citedErr
 }
 
 func (m *clearMockStore) LogActivity(_ context.Context, _ int64, e ActivityEntry) (int64, error) {
@@ -551,7 +551,7 @@ func (r *recordingAuditor) Alert(stream audit.Stream, a audit.Alert) error {
 func TestTrafficClearKeepsEvidenceAndLogs(t *testing.T) {
 	t.Parallel()
 	tr := openClearTraffic(t)
-	store := &clearMockStore{bound: []string{"evidence-1"}}
+	store := &clearMockStore{cited: []string{"evidence-1"}}
 	reg := NewRegistry()
 	auditor := &recordingAuditor{}
 	RegisterTrafficTools(reg, tr, store, 1, 1, auditor)
@@ -593,6 +593,35 @@ func TestTrafficClearKeepsEvidenceAndLogs(t *testing.T) {
 	}
 }
 
+func (m *clearMockStore) DatabaseID(context.Context) (string, error) { return "B", nil }
+
+func TestTrafficClearRefusesAnotherDatabase(t *testing.T) {
+	t.Parallel()
+	for recorded, refused := range map[string]bool{"": false, "B": false, "A": true} {
+		tr := openClearTraffic(t)
+		if recorded != "" {
+			if _, err := tr.SetDatabase(recorded, "old on h:1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		store := &clearMockStore{}
+		reg := NewRegistry()
+		auditor := &recordingAuditor{}
+		RegisterTrafficTools(reg, tr, store, 1, 1, auditor)
+		tool, _ := reg.Lookup("traffic_clear")
+		r, err := tool.Run(context.Background(), json.RawMessage(`{"host": "app.example.com"}`))
+		if err != nil || r.IsError != refused || refused && !strings.Contains(r.Content, "belongs to database old on h:1 (id A)") {
+			t.Errorf("recorded %q: %v, %v; want refused %v", recorded, r.Content, err, refused)
+		}
+		if ok, _ := tr.Exists("evidence-1"); ok != refused {
+			t.Errorf("recorded %q: exchange left %v; want %v", recorded, ok, refused)
+		}
+		if len(auditor.events) != 1 || len(store.logged) != 1 || store.logged[0].IsError != refused {
+			t.Errorf("recorded %q: %d audit events, activity %+v; want the call in both", recorded, len(auditor.events), store.logged)
+		}
+	}
+}
+
 func TestTrafficClearReportsTCPStreams(t *testing.T) {
 	t.Parallel()
 	tr := openClearTraffic(t)
@@ -623,7 +652,7 @@ func TestTrafficClearReportsTCPStreams(t *testing.T) {
 func TestTrafficClearLogsFailure(t *testing.T) {
 	t.Parallel()
 	tr := openClearTraffic(t)
-	store := &clearMockStore{boundErr: errors.New("db down")}
+	store := &clearMockStore{citedErr: errors.New("db down")}
 	reg := NewRegistry()
 	auditor := &recordingAuditor{}
 	RegisterTrafficTools(reg, tr, store, 1, 1, auditor)
@@ -631,7 +660,7 @@ func TestTrafficClearLogsFailure(t *testing.T) {
 
 	r, _ := tool.Run(context.Background(), json.RawMessage(`{"host": "app.example.com"}`))
 	if !r.IsError {
-		t.Fatalf("traffic_clear = %s; want an error when bindings cannot be read", r.Content)
+		t.Fatalf("traffic_clear = %s; want an error when citations cannot be read", r.Content)
 	}
 	if ok, _ := tr.Exists("noise-1"); !ok {
 		t.Error("traffic was deleted although the evidence bindings could not be read")

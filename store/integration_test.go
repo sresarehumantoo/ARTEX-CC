@@ -716,7 +716,7 @@ func TestCredentialsEncrypted(t *testing.T) {
 	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)
 	}
-	s.SetCredentialKey(key)
+	s.SetCredentialKeys(CredentialKeys{Current: key})
 
 	_, err := s.SaveCredential(ctx, taskID, tools.CredentialInput{
 		Domain:   fmt.Sprintf("enc-test-%d.com", os.Getpid()),
@@ -1162,12 +1162,12 @@ func TestFindingTrafficBindings(t *testing.T) {
 		t.Errorf("count = %d, want 1", count)
 	}
 
-	bound, err := s.BoundSnapshotIDs(ctx)
+	cited, err := s.CitedTraffic(ctx)
 	if err != nil {
-		t.Fatalf("BoundSnapshotIDs: %v", err)
+		t.Fatalf("CitedTraffic: %v", err)
 	}
-	if !slices.Contains(bound, "snap-123") {
-		t.Errorf("BoundSnapshotIDs = %v, want it to include snap-123", bound)
+	if !slices.Contains(cited, "snap-123") {
+		t.Errorf("CitedTraffic = %v, want it to include snap-123", cited)
 	}
 }
 

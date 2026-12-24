@@ -35,7 +35,7 @@ const schemaMigrationLockKey int64 = 7337741001
 
 type Store struct {
 	*sql.DB
-	credentialKey []byte // 32-byte AES-256-GCM key; nil means plaintext
+	credentialKeys CredentialKeys
 
 	// agentScopeAutoApproveTask is the engagement that opted in to agent
 	// scope auto-approve: an agent's widening of its scope is enforced at
@@ -88,9 +88,16 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return s, nil
 }
 
+// DatabaseID returns the random id the database got when it was migrated.
+func (s *Store) DatabaseID(ctx context.Context) (string, error) {
+	var id string
+	err := s.QueryRowContext(ctx, `SELECT id::text FROM database_id`).Scan(&id)
+	return id, err
+}
+
 func (s *Store) Close() error { return s.DB.Close() }
 
-func (s *Store) SetCredentialKey(key []byte) { s.credentialKey = key }
+func (s *Store) SetCredentialKeys(keys CredentialKeys) { s.credentialKeys = keys }
 
 // SetAgentScopeAutoApprove opts engagement taskID in to agent scope
 // auto-approve. Every other engagement keeps requiring approval, whichever
