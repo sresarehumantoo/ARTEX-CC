@@ -1,16 +1,26 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Download, GitBranch, List, Search, ShieldAlert, X, ChevronLeft, ChevronRight, Server } from 'lucide-react'
+import { useState, useEffect, useCallback, useRef, useMemo, type ReactNode } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Download, GitBranch, List, SearchX, ShieldAlert, ChevronLeft, ChevronRight, Server } from 'lucide-react'
 import { AssetGraph } from '../components/AssetGraph'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { PageHeader, useEmbeddedPage } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
+import { SearchField } from '../components/SearchField'
+import { Badge, severityVariant } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '../components/ui/sheet'
 
+import { Skeleton } from '../components/ui/skeleton'
+import { GraphSkeleton } from '../components/skeletons/GraphSkeleton'
 import { TableSkeleton } from '../components/skeletons/TableSkeleton'
+import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { exportAssetCSV } from '../lib/export'
 import { formatLocation } from '../lib/format'
 import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { cn } from '../lib/utils'
-import { fetchAssets, getAssetFindings, type Asset } from '../lib/api'
+import { fetchAsset, fetchAssets, getAssetFindings, type Asset } from '../lib/api'
 
 type ViewMode = 'table' | 'graph'
 
@@ -61,42 +71,26 @@ function AssetTypeBar({ assets }: { assets: Asset[] }) {
     .map(([type, count]) => ({
       type,
       count,
-      pct: (count / total) * 100,
       color: TYPE_BAR_COLORS[type] ?? 'bg-slate-400',
     }))
 
   return (
-    <div className="border-b border-border px-3 md:px-4 py-2">
-      <div className="flex h-2 rounded-full overflow-hidden bg-muted mb-2">
+    <div className="space-y-1.5">
+      <div aria-hidden="true" className="flex h-1.5 gap-px overflow-hidden rounded-full bg-muted">
         {segments.map(s => (
-          <div
-            key={s.type}
-            className={cn(s.color, 'transition-all duration-300')}
-            style={{ width: `${s.pct}%` }}
-            title={`${s.type}: ${s.count}`}
-          />
+          <div key={s.type} className={s.color} style={{ flexGrow: s.count }} />
         ))}
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <span className="text-muted-foreground font-medium">{total} total</span>
-        <span className="text-slate-300 dark:text-slate-700">|</span>
+      <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         {segments.map(s => (
-          <span key={s.type} className="flex items-center gap-1.5">
-            <span className={cn('h-2 w-2 rounded-full', s.color)} />
-            <span className="text-muted-foreground">{s.count} {s.type}</span>
-          </span>
+          <li key={s.type} className="flex items-center gap-1.5">
+            <span aria-hidden="true" className={cn('size-2 rounded-full', s.color)} />
+            <span className="tabular-nums">{s.count} {s.type.replace(/_/g, ' ')}</span>
+          </li>
         ))}
-      </div>
+      </ul>
     </div>
   )
-}
-
-const SEVERITY_COLORS: Record<string, string> = {
-  critical: 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/25',
-  high: 'bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-500/25',
-  medium: 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/25',
-  low: 'bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/25',
-  info: 'bg-slate-500/15 text-muted-foreground border-slate-500/25',
 }
 
 const PAGE_SIZE = 50
@@ -156,9 +150,9 @@ function dataStr(val: unknown): string {
 function AllColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2"><TypeBadge type={asset.type} /></td>
-      <td className="px-3 py-2 text-foreground truncate max-w-sm" title={asset.label}>{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground font-mono tabular-nums">{asset.id}</td>
+      <TableCell><TypeBadge type={asset.type} /></TableCell>
+      <TableCell className="max-w-0 w-full min-w-40 text-foreground" title={asset.label}><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground font-mono tabular-nums">{asset.id}</TableCell>
     </>
   )
 }
@@ -166,9 +160,9 @@ function AllColumns({ asset }: { asset: Asset }) {
 function DomainColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.record_type)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.record_value)}>{dataStr(asset.data.record_value)}</td>
+      <TableCell className="text-foreground"><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground">{dataStr(asset.data.record_type)}</TableCell>
+      <TableCell className="text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.record_value)}>{dataStr(asset.data.record_value)}</TableCell>
     </>
   )
 }
@@ -176,9 +170,9 @@ function DomainColumns({ asset }: { asset: Asset }) {
 function IPColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground font-mono">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.bound_domains)}>{dataStr(asset.data.bound_domains)}</td>
-      <td className="px-3 py-2 text-muted-foreground tabular-nums">{dataStr(asset.data.open_ports)}</td>
+      <TableCell className="text-foreground font-mono"><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.bound_domains)}>{dataStr(asset.data.bound_domains)}</TableCell>
+      <TableCell className="text-muted-foreground tabular-nums">{dataStr(asset.data.open_ports)}</TableCell>
     </>
   )
 }
@@ -186,10 +180,10 @@ function IPColumns({ asset }: { asset: Asset }) {
 function SubdomainColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.root_domain)}</td>
-      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.record_type)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.record_value)}>{dataStr(asset.data.record_value)}</td>
+      <TableCell className="text-foreground"><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground">{dataStr(asset.data.root_domain)}</TableCell>
+      <TableCell className="text-muted-foreground">{dataStr(asset.data.record_type)}</TableCell>
+      <TableCell className="text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.record_value)}>{dataStr(asset.data.record_value)}</TableCell>
     </>
   )
 }
@@ -197,10 +191,10 @@ function SubdomainColumns({ asset }: { asset: Asset }) {
 function ServiceColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground truncate max-w-xs" title={asset.label}>{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground tabular-nums">{dataStr(asset.data.status_code)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-[200px]" title={dataStr(asset.data.technologies)}>{dataStr(asset.data.technologies)}</td>
-      <td className="px-3 py-2 text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.page_title)}>{dataStr(asset.data.page_title)}</td>
+      <TableCell className="text-foreground truncate max-w-xs" title={asset.label}><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground tabular-nums">{dataStr(asset.data.status_code)}</TableCell>
+      <TableCell className="text-muted-foreground truncate max-w-[200px]" title={dataStr(asset.data.technologies)}>{dataStr(asset.data.technologies)}</TableCell>
+      <TableCell className="text-muted-foreground truncate max-w-xs" title={dataStr(asset.data.page_title)}>{dataStr(asset.data.page_title)}</TableCell>
     </>
   )
 }
@@ -210,9 +204,9 @@ function EndpointColumns({ asset }: { asset: Asset }) {
   const params = Array.isArray(asset.data.params) ? asset.data.params.length : 0
   return (
     <>
-      <td className="px-3 py-2"><MethodBadge method={method} /></td>
-      <td className="px-3 py-2 text-foreground truncate max-w-md font-mono" title={asset.label}>{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground">{params}</td>
+      <TableCell><MethodBadge method={method} /></TableCell>
+      <TableCell className="text-foreground truncate max-w-md font-mono" title={asset.label}><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground">{params}</TableCell>
     </>
   )
 }
@@ -220,9 +214,9 @@ function EndpointColumns({ asset }: { asset: Asset }) {
 function AppColumns({ asset }: { asset: Asset }) {
   return (
     <>
-      <td className="px-3 py-2 text-foreground">{asset.label}</td>
-      <td className="px-3 py-2 text-muted-foreground font-mono">{dataStr(asset.data.bundle_id)}</td>
-      <td className="px-3 py-2 text-muted-foreground">{dataStr(asset.data.category)}</td>
+      <TableCell className="text-foreground"><OpenAsset>{asset.label}</OpenAsset></TableCell>
+      <TableCell className="text-muted-foreground font-mono">{dataStr(asset.data.bundle_id)}</TableCell>
+      <TableCell className="text-muted-foreground">{dataStr(asset.data.category)}</TableCell>
     </>
   )
 }
@@ -237,13 +231,10 @@ const COLUMN_HEADERS: Record<string, string[]> = {
   app: ['Name', 'Bundle ID', 'Category'],
 }
 
-function AssetRow({ asset, typeFilter, onClick }: { asset: Asset; typeFilter: string; onClick: () => void }) {
+function AssetRow({ asset, typeFilter, fresh, onClick }: { asset: Asset; typeFilter: string; fresh: boolean; onClick: () => void }) {
   const key = typeFilter || ''
   return (
-    <tr
-      onClick={onClick}
-      className="border-b border-border hover:bg-accent cursor-pointer transition-colors"
-    >
+    <TableRow onClick={onClick} className={cn('cursor-pointer [&>td:first-child]:pl-3', fresh && freshRow)}>
       {key === '' && <AllColumns asset={asset} />}
       {key === 'root_domain' && <DomainColumns asset={asset} />}
       {key === 'ip' && <IPColumns asset={asset} />}
@@ -252,25 +243,20 @@ function AssetRow({ asset, typeFilter, onClick }: { asset: Asset; typeFilter: st
       {key === 'endpoint' && <EndpointColumns asset={asset} />}
       {key === 'app' && <AppColumns asset={asset} />}
       {key === 'company' && <AllColumns asset={asset} />}
-    </tr>
+    </TableRow>
   )
 }
 
-function SeverityBadge({ severity }: { severity: string }) {
+function OpenAsset({ children }: { children: ReactNode }) {
   return (
-    <span
-      className={cn(
-        'inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium border',
-        SEVERITY_COLORS[severity] ?? SEVERITY_COLORS.info,
-      )}
-    >
-      {severity}
-    </span>
+    <button type="button" className="block w-full truncate rounded text-left -outline-offset-2">
+      {children}
+    </button>
   )
 }
 
 function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) {
-  const { data: findings, isLoading: findingsLoading } = useQuery({
+  const { data: findings, isLoading: findingsLoading, error: findingsError, refetch: refetchFindings } = useQuery({
     queryKey: ['asset-findings', asset.id],
     queryFn: () => getAssetFindings(asset.id),
   })
@@ -303,22 +289,24 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
               </div>
             ))}
             {Object.keys(asset.data).length === 0 && (
-              <p className="text-sm text-muted-foreground italic">No additional data</p>
+              <p className="text-sm text-muted-foreground">No additional data</p>
             )}
           </div>
 
           <div className="mt-6 border-t border-border pt-4">
             <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5 mb-3">
               <ShieldAlert className="w-4 h-4 text-muted-foreground" />
-              Linked Findings
+              Linked findings
             </h3>
             {findingsLoading ? (
-              <div className="flex items-center gap-2 py-3">
-                <div className="h-4 w-4 rounded-full bg-slate-300 dark:bg-slate-600 animate-pulse" />
-                <span className="text-sm text-muted-foreground">Loading findings...</span>
+              <div role="status" aria-label="Loading linked findings" className="space-y-2">
+                <Skeleton className="h-16" />
+                <Skeleton className="h-16" />
               </div>
+            ) : findingsError ? (
+              <ErrorNotice what="linked findings" error={findingsError} onRetry={() => refetchFindings()} />
             ) : !findings || findings.length === 0 ? (
-              <p className="text-sm text-muted-foreground italic">No linked findings</p>
+              <p className="text-sm text-muted-foreground">No linked findings</p>
             ) : (
               <div className="space-y-2">
                 {findings.map((f) => (
@@ -328,7 +316,7 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
                     className="block rounded-md border border-border p-3 hover:bg-accent transition-colors"
                   >
                     <div className="flex items-center gap-2 mb-1">
-                      <SeverityBadge severity={f.severity} />
+                      <Badge variant={severityVariant(f.severity)}>{f.severity}</Badge>
                       <span className="text-sm font-medium text-foreground truncate">{f.vulnclass}</span>
                     </div>
                     {f.location && (
@@ -347,6 +335,7 @@ function DetailPanel({ asset, onClose }: { asset: Asset; onClose: () => void }) 
 }
 
 export default function Assets() {
+  const embedded = useEmbeddedPage()
   const [searchParams, setSearchParams] = useSearchParams()
   const [typeFilter, setTypeFilter] = useState(searchParams.get('type') ?? '')
   const [dslInput, setDslInput] = useState('')
@@ -375,7 +364,7 @@ export default function Assets() {
     return () => clearTimeout(timer)
   }, [typeFilter, selectedId, setSearchParams])
 
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
     queryKey: ['assets', typeFilter, debouncedDsl, page],
     queryFn: () =>
       fetchAssets({
@@ -384,6 +373,8 @@ export default function Assets() {
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       }),
+    // Each type has its own columns, so rows of another type cannot stand in.
+    placeholderData: (previous, query) => (query?.queryKey[1] === typeFilter ? keepPreviousData(previous) : undefined),
   })
 
   const { data: allData } = useQuery({
@@ -409,170 +400,163 @@ export default function Assets() {
   const end = Math.min((page + 1) * PAGE_SIZE, total)
   const headers = COLUMN_HEADERS[typeFilter] ?? COLUMN_HEADERS['']
 
+  const fresh = useFreshIds(
+    useMemo(() => (isPlaceholderData || page > 0 ? undefined : data?.assets.map(a => a.id)), [data, isPlaceholderData, page]),
+    JSON.stringify([typeFilter, debouncedDsl]),
+  )
+  const hasFilters = dslInput !== '' || typeFilter !== ''
+  const clearFilters = () => {
+    setDslInput('')
+    setTypeFilter('')
+  }
+
   useEffect(() => {
-    if (pendingAssetId.current != null && assets.length > 0) {
-      const match = assets.find(a => a.id === pendingAssetId.current)
-      if (match) setSelectedAsset(match)
-      pendingAssetId.current = null
-    }
-  }, [assets])
+    const id = pendingAssetId.current
+    if (!id) return
+    pendingAssetId.current = null
+    fetchAsset(id).then(setSelectedAsset, () => toast.error(`Asset #${id} could not be loaded`))
+  }, [])
 
   const handleClose = useCallback(() => setSelectedAsset(null), [])
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="border-b border-border bg-muted px-3 md:px-4 py-2 md:py-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {ASSET_TYPES.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setTypeFilter(t.key)}
-              className={cn(
-                'px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors',
-                typeFilter === t.key
-                  ? 'bg-muted text-foreground'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-accent',
-              )}
-            >
-              {t.label}
-            </button>
-          ))}
-
-          <div className="ml-auto flex items-center gap-2">
-            <div className="flex rounded-md border border-border">
-              <button
-                onClick={() => setViewMode('table')}
-                className={cn('p-1.5 rounded-l-md', viewMode === 'table' ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground')}
+    <div className="flex h-full flex-col">
+      <div className={cn('space-y-3', embedded ? 'pb-4' : 'p-3 md:px-6 md:pt-6 md:pb-4')}>
+        <PageHeader
+          title="Assets"
+          count={allData?.total}
+          actions={
+            <>
+              <div role="group" aria-label="View" className="flex rounded-lg border border-border p-0.5">
+                {([['table', List, 'Table'], ['graph', GitBranch, 'Graph']] as const).map(([mode, Icon, label]) => (
+                  <Button
+                    key={mode}
+                    variant={viewMode === mode ? 'secondary' : 'ghost'}
+                    size="icon-xs"
+                    aria-label={label}
+                    title={label}
+                    aria-pressed={viewMode === mode}
+                    onClick={() => setViewMode(mode)}
+                    className={cn(viewMode !== mode && 'text-muted-foreground')}
+                  >
+                    <Icon />
+                  </Button>
+                ))}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => { exportAssetCSV(assets, 'assets.csv'); toast.success('Assets exported as CSV') }}
+                disabled={assets.length === 0}
               >
-                <List className="h-4 w-4" />
-              </button>
-              <button
-                onClick={() => setViewMode('graph')}
-                className={cn('p-1.5 rounded-r-md', viewMode === 'graph' ? 'bg-muted text-foreground' : 'text-muted-foreground hover:text-foreground')}
+                <Download /> Export
+              </Button>
+            </>
+          }
+        />
+        {allData ? <AssetTypeBar assets={allData.assets} /> : isLoading && <Skeleton className="h-7" />}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div role="group" aria-label="Asset type" className="flex flex-wrap gap-1">
+            {ASSET_TYPES.map((t) => (
+              <Button
+                key={t.key}
+                variant={typeFilter === t.key ? 'secondary' : 'ghost'}
+                size="sm"
+                aria-pressed={typeFilter === t.key}
+                onClick={() => setTypeFilter(t.key)}
+                className={cn(typeFilter === t.key ? 'ring-1 ring-foreground/40' : 'text-muted-foreground')}
               >
-                <GitBranch className="h-4 w-4" />
-              </button>
-            </div>
-            <button
-              onClick={() => { exportAssetCSV(assets, 'assets.csv'); toast.success('Assets exported as CSV') }}
-              disabled={assets.length === 0}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors border border-border text-muted-foreground hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Export</span>
-            </button>
+                {t.label}
+              </Button>
+            ))}
           </div>
-        </div>
-      </div>
-
-      <div className="border-b border-border px-3 md:px-4 py-2">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <input
-            type="text"
+          <SearchField
             value={dslInput}
-            onChange={(e) => setDslInput(e.target.value)}
-            placeholder='Search assets (e.g., domain=example.com AND type=service)'
-            className="w-full bg-background border border-border rounded-md py-2 pl-9 pr-9 text-sm text-foreground placeholder:text-slate-400 dark:placeholder:text-slate-600 font-mono focus:outline-none focus:ring-1 focus:ring-slate-500 focus:border-slate-500"
+            onChange={setDslInput}
+            placeholder="domain=example.com AND type=service"
+            label="Search assets"
+            className="sm:min-w-64 sm:flex-1"
+            inputClassName="font-mono"
           />
-          {dslInput && (
-            <button
-              onClick={() => setDslInput('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
         </div>
       </div>
 
-      <AssetTypeBar assets={allData?.assets ?? []} />
+      {error && (
+        <ErrorNotice what="assets" error={error} stale={!!data} onRetry={() => refetch()} className={cn('mb-3', !embedded && 'mx-3 md:mx-6')} />
+      )}
 
-      <div className="flex-1 overflow-auto">
-        {error ? (
-          <div className="flex items-center justify-center h-48">
-            <div className="rounded-lg border border-rose-200 dark:border-rose-800/50 bg-rose-50 dark:bg-rose-900/20 p-4">
-              <p className="text-sm text-rose-600 dark:text-rose-400">Failed to load assets: {(error as Error).message}</p>
-              <button
-                type="button"
-                onClick={() => refetch()}
-                className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
-              >
-                Try again
-              </button>
-            </div>
-          </div>
-        ) : isLoading ? (
-          <div className="p-3 md:p-4"><TableSkeleton columns={4} rows={10} /></div>
-        ) : viewMode === 'graph' ? (
-          graphLoading ? (
-            <TableSkeleton rows={8} columns={5} />
+      {isLoading ? (
+        <div className={cn(!embedded && 'px-3 md:px-6')}><TableSkeleton label="Loading assets" columns={3} rows={12} /></div>
+      ) : !data ? null : viewMode === 'graph' ? (
+        <div className="min-h-96 flex-1 overflow-auto border-t border-border">
+          {graphLoading ? (
+            <GraphSkeleton />
           ) : (
             <AssetGraph assets={graphData?.assets ?? []} onSelectAsset={setSelectedAsset} />
-          )
-        ) : assets.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-3 text-muted-foreground">
-            <Server className="h-12 w-12 text-slate-300 dark:text-slate-700" />
-            <div className="text-center">
-              <p className="text-lg font-medium text-muted-foreground">No assets discovered</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {(dslInput || typeFilter)
-                  ? 'Try adjusting your filters'
-                  : 'Assets will appear as the engagement discovers hosts, services, and endpoints'}
-              </p>
-            </div>
-          </div>
+          )}
+        </div>
+      ) : assets.length === 0 ? (
+        hasFilters ? (
+          <EmptyState
+            icon={SearchX}
+            title="No assets match these filters"
+            description="Search takes field=value terms joined with AND, or plain text."
+            action={
+              <Button variant="outline" size="sm" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            }
+          />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm min-w-[600px]">
-              <thead>
-                <tr className="border-b border-border bg-muted">
-                  {headers.map((h) => (
-                    <th
-                      key={h}
-                      className="px-3 py-2 font-semibold text-muted-foreground"
-                    >
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {assets.map((asset) => (
-                  <AssetRow
-                    key={asset.id}
-                    asset={asset}
-                    typeFilter={typeFilter}
-                    onClick={() => setSelectedAsset(asset)}
-                  />
+          <EmptyState
+            icon={Server}
+            title="No assets yet"
+            description="Hosts, services and endpoints appear here as agents discover them."
+          />
+        )
+      ) : (
+        <ScrollTable
+          stickyHeader
+          className={cn('min-h-0 flex-1 transition-opacity duration-150', !embedded && 'mx-3 md:mx-6', total <= PAGE_SIZE && 'flex-initial', isPlaceholderData && 'opacity-60')}
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {headers.map((h) => (
+                  <TableHead key={h} className="first:pl-3">{h}</TableHead>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {assets.map((asset) => (
+                <AssetRow
+                  key={asset.id}
+                  asset={asset}
+                  typeFilter={typeFilter}
+                  fresh={fresh.has(asset.id)}
+                  onClick={() => setSelectedAsset(asset)}
+                />
+              ))}
+            </TableBody>
+          </Table>
+        </ScrollTable>
+      )}
 
-      {total > 0 && (
-        <div className="border-t border-border px-3 md:px-4 py-2 flex items-center justify-between text-sm text-muted-foreground bg-muted">
-          <span>
-            Showing {start}-{end} of {total}
+      {data && total > 0 && viewMode === 'table' && (
+        <div className={cn('flex shrink-0 items-center justify-between py-2 text-xs text-muted-foreground', !embedded && 'px-3 md:px-6')}>
+          <span className="tabular-nums">
+            {start}-{end} of {total}
           </span>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setPage((p) => Math.max(0, p - 1))}
-              disabled={page === 0}
-              className="p-1 rounded hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setPage((p) => p + 1)}
-              disabled={end >= total}
-              className="p-1 rounded hover:bg-accent disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+          {total > PAGE_SIZE && (
+            <div className="flex items-center gap-1">
+              <Button variant="ghost" size="icon-sm" aria-label="Previous page" onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={page === 0}>
+                <ChevronLeft />
+              </Button>
+              <Button variant="ghost" size="icon-sm" aria-label="Next page" onClick={() => setPage((p) => p + 1)} disabled={end >= total}>
+                <ChevronRight />
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

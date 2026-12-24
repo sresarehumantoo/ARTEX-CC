@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, ChevronDown, ChevronRight, Download, Target, AlertTriangle, CheckCircle2, XCircle, HelpCircle, MinusCircle } from 'lucide-react'
+import { ArrowRight, ChevronRight, Download, SearchX, Target, AlertTriangle, CheckCircle2, XCircle, HelpCircle, MinusCircle } from 'lucide-react'
 import { getCoverage, getCoverageGaps } from '../lib/api'
 import type { CoverageEntry, CoverageGap, CoverageGaps } from '../lib/types'
+import { EmptyState, ErrorNotice } from '../components/DataStates'
+import { Page, PageHeader } from '../components/layout/PageHeader'
+import { ScrollTable } from '../components/ScrollTable'
 import { StatusBadge } from '../components/StatusBadge'
 import { Button } from '../components/ui/button'
 import { Skeleton } from '../components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
 import { CoverageSkeleton } from '../components/skeletons/CoverageSkeleton'
 import { toast } from 'sonner'
 import { exportCoverageCSV } from '../lib/export'
+import { riskLabel } from '../lib/format'
+import { statusMeta, toneClasses } from '../lib/status'
 import { cn } from '../lib/utils'
 import { goalLabel } from '../lib/report'
 
@@ -21,19 +27,11 @@ const OUTCOME_ICONS: Record<string, typeof CheckCircle2> = {
   needs_follow_up: HelpCircle,
 }
 
-const OUTCOME_CONFIG: Record<string, { icon: typeof CheckCircle2; className: string; label: string }> = {
-  reported: { icon: AlertTriangle, className: 'text-yellow-600 dark:text-yellow-400', label: 'Reported' },
-  no_issue_found: { icon: CheckCircle2, className: 'text-green-600 dark:text-green-400', label: 'No Issue' },
-  ruled_out: { icon: XCircle, className: 'text-red-600 dark:text-red-400', label: 'Ruled Out' },
-  not_applicable: { icon: MinusCircle, className: 'text-slate-500', label: 'N/A' },
-  needs_follow_up: { icon: HelpCircle, className: 'text-blue-600 dark:text-blue-400', label: 'Follow Up' },
-}
-
 const GAP_KIND_LABELS: Record<string, string> = {
-  needs_follow_up: 'Needs Follow-Up',
-  unrecorded_risk_class: 'Unrecorded Risk Class',
-  missing_evidence: 'Missing Evidence',
-  missing_reason: 'Missing Reason',
+  needs_follow_up: 'Needs follow-up',
+  unrecorded_risk_class: 'Unrecorded risk class',
+  missing_evidence: 'Missing evidence',
+  missing_reason: 'Missing reason',
 }
 
 function OutcomeBadge({ outcome }: { outcome: string }) {
@@ -61,38 +59,33 @@ function OutcomeFilter({ entries, active, onToggle }: {
   const total = entries.length
 
   return (
-    <div className="flex flex-wrap items-center gap-2 px-3 md:px-4 py-2 border-b border-border">
-      <button
-        type="button"
+    <div role="group" aria-label="Filter by outcome" className="flex flex-wrap items-center gap-1.5">
+      <Button
+        variant={active === null ? 'secondary' : 'ghost'}
+        size="sm"
+        aria-pressed={active === null}
         onClick={() => onToggle(null)}
-        className={cn(
-          'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
-          active === null
-            ? 'border-slate-400 dark:border-slate-500 bg-muted text-foreground'
-            : 'border-border text-muted-foreground hover:border-slate-300 dark:hover:border-slate-600',
-        )}
+        className={cn(active === null ? 'ring-1 ring-foreground/40' : 'text-muted-foreground')}
       >
-        All <span className="text-muted-foreground">{total}</span>
-      </button>
-      {Object.entries(OUTCOME_CONFIG).map(([key, config]) => {
+        All <span className="tabular-nums text-muted-foreground">{total}</span>
+      </Button>
+      {Object.entries(OUTCOME_ICONS).map(([key, Icon]) => {
         const count = counts[key] ?? 0
-        if (count === 0) return null
-        const Icon = config.icon
+        if (count === 0 && active !== key) return null
+        const meta = statusMeta('outcome', key)
+        const on = active === key
         return (
-          <button
+          <Button
             key={key}
-            type="button"
-            onClick={() => onToggle(active === key ? null : key)}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
-              active === key
-                ? config.className + ' border-current'
-                : 'border-border text-muted-foreground hover:border-slate-300 dark:hover:border-slate-600',
-            )}
+            variant="ghost"
+            size="sm"
+            aria-pressed={on}
+            onClick={() => onToggle(on ? null : key)}
+            className={cn(on ? [toneClasses[meta.tone], 'ring-1 ring-current'] : 'text-muted-foreground')}
           >
-            <Icon className="h-3 w-3" />
-            {config.label} <span className="opacity-60">{count}</span>
-          </button>
+            <Icon />
+            {meta.label} <span className="tabular-nums">{count}</span>
+          </Button>
         )
       })}
     </div>
@@ -127,54 +120,47 @@ function CoverageMatrix({ entries }: { entries: CoverageEntry[] }) {
     return <CoverageList entries={entries} />
   }
 
-  if (surfaces.length === 0) {
-    return (
-      <div className="flex h-64 flex-col items-center justify-center gap-3 text-muted-foreground">
-        <Target className="h-12 w-12 text-slate-300 dark:text-slate-700" />
-        <div className="text-center">
-          <p className="text-lg font-medium text-muted-foreground">No coverage data</p>
-          <p className="mt-1 text-sm text-muted-foreground">Coverage tracking will show tested and untested attack surfaces</p>
-        </div>
-      </div>
-    )
-  }
-
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border">
-            <th className="px-3 py-2 text-left font-semibold text-muted-foreground sticky left-0 bg-background">
-              Surface
-            </th>
+    <ScrollTable>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="sticky left-0 z-10 bg-card pl-3">Surface</TableHead>
             {riskAreas.map(ra => (
-              <th key={ra} className="px-3 py-2 text-left font-semibold text-muted-foreground first-letter:uppercase whitespace-nowrap">
-                {ra}
-              </th>
+              <TableHead key={ra} title={ra}>{riskLabel(ra)}</TableHead>
             ))}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {surfaces.map(surface => (
-            <tr key={surface} className="border-b border-slate-200/50 dark:border-slate-800/50">
-              <td className="px-3 py-2 text-foreground font-medium text-sm whitespace-nowrap sticky left-0 bg-background">
+            <TableRow key={surface}>
+              <TableHead
+                scope="row"
+                title={surface}
+                className="sticky left-0 z-10 max-w-40 truncate bg-card pl-3 font-mono text-xs font-normal sm:max-w-xs lg:max-w-sm"
+              >
                 {surface}
-              </td>
+              </TableHead>
               {riskAreas.map(ra => {
                 const entry = entryMap.get(`${surface}|${ra}`)
                 return (
-                  <td key={ra} className="px-3 py-2">
-                    {entry ? <OutcomeBadge outcome={entry.outcome} /> : (
-                      <span className="text-slate-300 dark:text-slate-700">-</span>
+                  <TableCell key={ra} title={entry ? entry.reason || entry.evidence || undefined : `${riskLabel(ra)} not tested on ${surface}`}>
+                    {entry ? (
+                      <OutcomeBadge outcome={entry.outcome} />
+                    ) : (
+                      <span className="text-muted-foreground">
+                        <span aria-hidden="true">-</span>
+                        <span className="sr-only">Not tested</span>
+                      </span>
                     )}
-                  </td>
+                  </TableCell>
                 )
               })}
-            </tr>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </Table>
+    </ScrollTable>
   )
 }
 
@@ -193,9 +179,9 @@ function CoverageList({ entries }: { entries: CoverageEntry[] }) {
           <h4 className="text-sm font-medium text-foreground mb-2">{surface}</h4>
           <div className="space-y-1">
             {items.map(e => (
-              <div key={`${e.surface}-${e.risk_area}`} className="flex items-center gap-2 md:gap-3 px-2 md:px-3 py-1.5 rounded-md bg-muted flex-wrap min-w-0">
+              <div key={`${e.surface}-${e.risk_area}`} className="flex items-center gap-2 md:gap-3 px-2 md:px-3 py-1.5 rounded-md bg-muted/50 flex-wrap min-w-0">
                 <OutcomeBadge outcome={e.outcome} />
-                <span className="text-sm text-muted-foreground min-w-0 truncate">{e.risk_area}</span>
+                <span className="text-sm text-muted-foreground min-w-0 truncate" title={e.risk_area}>{riskLabel(e.risk_area)}</span>
                 {e.evidence && (
                   <span className="text-xs text-muted-foreground truncate max-w-[200px] md:max-w-xs" title={e.evidence}>{e.evidence}</span>
                 )}
@@ -210,16 +196,16 @@ function CoverageList({ entries }: { entries: CoverageEntry[] }) {
 
 function GapsList({ gaps }: { gaps: CoverageGap[] }) {
   if (gaps.length === 0) {
-    return <p className="text-sm text-muted-foreground italic py-4">No coverage gaps detected</p>
+    return <p className="text-sm text-muted-foreground">No gaps in what has been recorded.</p>
   }
 
   return (
     <div className="space-y-1">
       {gaps.map((g, i) => (
-        <div key={i} className="flex items-center gap-2 md:gap-3 px-2 md:px-3 py-2 rounded-md bg-muted flex-wrap min-w-0">
+        <div key={i} className="flex items-center gap-2 md:gap-3 px-3 py-1.5 rounded-md bg-muted/50 flex-wrap min-w-0">
           <GapKindBadge kind={g.kind} />
           {g.surface && <span className="text-sm text-foreground min-w-0 truncate" title={g.surface}>{g.surface}</span>}
-          <span className="text-sm text-muted-foreground min-w-0 truncate">{g.risk_area}</span>
+          <span className="text-sm text-muted-foreground min-w-0 truncate" title={g.risk_area}>{riskLabel(g.risk_area)}</span>
         </div>
       ))}
     </div>
@@ -228,7 +214,7 @@ function GapsList({ gaps }: { gaps: CoverageGap[] }) {
 
 function UnexaminedList({ items }: { items: string[] }) {
   if (items.length === 0) {
-    return <p className="text-sm text-muted-foreground italic py-4">All risk classes have been examined</p>
+    return <p className="text-sm text-muted-foreground">Every risk class has at least one entry.</p>
   }
 
   return (
@@ -236,9 +222,10 @@ function UnexaminedList({ items }: { items: string[] }) {
       {items.map(item => (
         <span
           key={item}
-          className="inline-flex items-center rounded-md border border-border bg-muted dark:bg-slate-800 px-2.5 py-1 text-sm text-foreground"
+          title={item}
+          className="inline-flex items-center rounded-md border border-border bg-muted/50 px-2 py-0.5 text-sm text-foreground"
         >
-          {item}
+          {riskLabel(item)}
         </span>
       ))}
     </div>
@@ -254,17 +241,18 @@ function CollapsibleSection({ title, count, defaultOpen, children }: {
   const [open, setOpen] = useState(defaultOpen ?? count > 0)
 
   return (
-    <div className="border border-border rounded-lg">
+    <div className="overflow-hidden rounded-lg border border-border bg-card">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen(v => !v)}
-        className="flex w-full items-center gap-2 px-3 md:px-4 py-3 text-left hover:bg-accent transition-colors rounded-lg"
+        className="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors duration-150 hover:bg-muted/50 -outline-offset-2"
       >
-        {open ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+        <ChevronRight className={cn('size-4 text-muted-foreground transition-transform duration-150', open && 'rotate-90')} />
         <span className="text-sm font-medium text-foreground">{title}</span>
         <span className="ml-auto text-xs text-muted-foreground">{count}</span>
       </button>
-      {open && <div className="px-3 md:px-4 pb-4">{children}</div>}
+      {open && <div className="border-t border-border p-1.5">{children}</div>}
     </div>
   )
 }
@@ -272,15 +260,15 @@ function CollapsibleSection({ title, count, defaultOpen, children }: {
 function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const sections: { title: string; items: any[]; render: (item: any) => string; link: (item: any) => string }[] = [
-    { title: 'Untargeted Assets', items: gaps.untargeted_assets, render: (a: CoverageGaps['untargeted_assets'][0]) => `${a.type}: ${a.label}`, link: (a) => `/assets?id=${a.id}` },
-    { title: 'Unresolved Intents', items: gaps.unresolved_intents, render: (n: CoverageGaps['unresolved_intents'][0]) => (n.payload.label as string) || `Intent #${n.id}`, link: (n) => `/graph?focus=${n.id}` },
-    { title: 'Unproven Goals', items: gaps.unproven_goals, render: (n: CoverageGaps['unproven_goals'][0]) => goalLabel(n), link: (n) => `/graph?focus=${n.id}` },
-    { title: 'Unenriched Services', items: gaps.unenriched_services, render: (a: CoverageGaps['unenriched_services'][0]) => a.label, link: (a) => `/assets?id=${a.id}` },
+    { title: 'Untargeted assets', items: gaps.untargeted_assets, render: (a: CoverageGaps['untargeted_assets'][0]) => `${a.type}: ${a.label}`, link: (a) => `/assets?id=${a.id}` },
+    { title: 'Unresolved intents', items: gaps.unresolved_intents, render: (n: CoverageGaps['unresolved_intents'][0]) => (n.payload.label as string) || `Intent #${n.id}`, link: (n) => `/graph?focus=${n.id}` },
+    { title: 'Unproven goals', items: gaps.unproven_goals, render: (n: CoverageGaps['unproven_goals'][0]) => goalLabel(n), link: (n) => `/graph?focus=${n.id}` },
+    { title: 'Unenriched services', items: gaps.unenriched_services, render: (a: CoverageGaps['unenriched_services'][0]) => a.label, link: (a) => `/assets?id=${a.id}` },
   ]
 
   const totalGaps = sections.reduce((sum, s) => sum + s.items.length, 0)
   if (totalGaps === 0) {
-    return <p className="text-sm text-muted-foreground italic py-4">No structural gaps found</p>
+    return <p className="text-sm text-muted-foreground">No structural gaps found.</p>
   }
 
   return (
@@ -293,10 +281,10 @@ function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
                 <Link
                   key={i}
                   to={link(item)}
-                  className="flex items-center gap-2 px-2 md:px-3 py-1.5 text-sm text-foreground rounded-md bg-muted break-words hover:bg-accent transition-colors group"
+                  className="flex items-center gap-2 px-2 py-1 text-sm text-foreground rounded-md hover:bg-muted transition-colors duration-150 group"
                 >
                   <span className="min-w-0 truncate">{render(item)}</span>
-                  <ArrowRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                  <ArrowRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150 shrink-0" />
                 </Link>
               ))}
             </div>
@@ -337,117 +325,97 @@ export default function Coverage() {
     return entries.filter(e => e.outcome === outcomeFilter)
   }, [entries, outcomeFilter])
 
-  const entryCount = stats?.entries.length ?? 0
   const gapCount = stats?.gaps.length ?? 0
   const unexaminedCount = stats?.unexamined.length ?? 0
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="border-b border-border bg-muted px-3 md:px-4 py-3">
-        <div className="flex items-center gap-3">
-          <h1 className="text-lg font-semibold text-foreground">Coverage</h1>
-          {entryCount > 0 && (
-            <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-              {entryCount}
-            </span>
-          )}
-          <div className="ml-auto">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!entries.length}
-              onClick={() => {
-                exportCoverageCSV(filteredEntries)
-                toast.success('Coverage exported')
-              }}
-            >
-              <Download className="h-4 w-4 mr-1" />
-              Download
-            </Button>
-          </div>
-        </div>
-      </div>
+    <Page className="space-y-6">
+      <PageHeader
+        title="Coverage"
+        count={stats?.entries.length}
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!entries.length}
+            onClick={() => {
+              exportCoverageCSV(filteredEntries)
+              toast.success('Coverage exported')
+            }}
+          >
+            <Download /> Export CSV
+          </Button>
+        }
+      />
 
-      <div className="flex-1 overflow-y-auto p-3 md:p-6 space-y-4 md:space-y-6">
-        {statsError ? (
-          <div className="rounded-lg border border-rose-200 dark:border-rose-800/50 bg-rose-50 dark:bg-rose-900/20 p-4">
-            <p className="text-sm text-rose-600 dark:text-rose-400">Failed to load coverage: {(statsError as Error).message}</p>
-            <button
-              type="button"
-              onClick={() => refetchStats()}
-              className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
-            >
-              Try again
-            </button>
-          </div>
-        ) : statsLoading ? (
-          <CoverageSkeleton />
-        ) : (
-          <>
-            <section>
-              <h2 className="text-sm font-semibold text-muted-foreground mb-3">
-                Coverage Matrix
-              </h2>
-              <div className="border border-border rounded-lg overflow-hidden">
-                {entries.length > 0 && (
-                  <OutcomeFilter entries={entries} active={outcomeFilter} onToggle={setOutcomeFilter} />
-                )}
-                <CoverageMatrix entries={filteredEntries} />
-              </div>
-            </section>
+      {statsError && <ErrorNotice what="coverage" error={statsError} stale={!!stats} onRetry={() => refetchStats()} />}
+      {statsLoading && <CoverageSkeleton />}
 
-            <section>
-              <h2 className="text-sm font-semibold text-muted-foreground mb-3">
-                Gaps
-                {gapCount > 0 && (
-                  <span className="ml-2 inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/30 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                    {gapCount}
-                  </span>
-                )}
-              </h2>
-              <GapsList gaps={stats?.gaps ?? []} />
-            </section>
-
-            <section>
-              <h2 className="text-sm font-semibold text-muted-foreground mb-3">
-                Unexamined Risk Classes
-                {unexaminedCount > 0 && (
-                  <span className="ml-2 inline-flex items-center rounded-full bg-violet-100 dark:bg-violet-900/30 px-2 py-0.5 text-xs font-medium text-violet-700 dark:text-violet-300">
-                    {unexaminedCount}
-                  </span>
-                )}
-              </h2>
-              <UnexaminedList items={stats?.unexamined ?? []} />
-            </section>
-          </>
-        )}
-
-        <section>
-          <h2 className="text-sm font-semibold text-muted-foreground mb-3">
-            Structural Gaps
-          </h2>
-          {gapsError ? (
-            <div className="rounded-lg border border-rose-200 dark:border-rose-800/50 bg-rose-50 dark:bg-rose-900/20 p-4">
-              <p className="text-sm text-rose-600 dark:text-rose-400">Failed to load gaps: {(gapsError as Error).message}</p>
-              <button
-                type="button"
-                onClick={() => refetchGaps()}
-                className="mt-2 text-xs font-medium text-rose-700 hover:text-rose-900 dark:text-rose-400 dark:hover:text-rose-300"
-              >
-                Try again
-              </button>
-            </div>
-          ) : gapsLoading ? (
-            <div className="space-y-2">
-              <Skeleton className="h-8 rounded-md" />
-              <Skeleton className="h-8 rounded-md" />
-              <Skeleton className="h-8 rounded-md" />
-            </div>
+      {stats && (
+        <>
+          {entries.length === 0 ? (
+            <EmptyState
+              icon={Target}
+              title="No coverage recorded yet"
+              description="As agents test a surface for a risk class, the outcome shows up here so untested areas stand out."
+              className="border"
+            />
           ) : (
-            <StructuralGaps gaps={gaps!} />
+            <section aria-label="Coverage matrix" className="space-y-3">
+              <OutcomeFilter entries={entries} active={outcomeFilter} onToggle={setOutcomeFilter} />
+              {filteredEntries.length === 0 ? (
+                <EmptyState
+                  icon={SearchX}
+                  title="No entries with this outcome"
+                  className="border"
+                  action={
+                    <Button variant="outline" size="sm" onClick={() => setOutcomeFilter(null)}>
+                      Show all outcomes
+                    </Button>
+                  }
+                />
+              ) : (
+                <CoverageMatrix entries={filteredEntries} />
+              )}
+            </section>
           )}
-        </section>
-      </div>
-    </div>
+
+          <div className="grid items-start gap-6 lg:grid-cols-2">
+            <section className="min-w-0">
+              <SectionTitle title="Gaps" count={gapCount} />
+              <GapsList gaps={stats.gaps} />
+            </section>
+            <section className="min-w-0">
+              <SectionTitle title="Unexamined risk classes" count={unexaminedCount} />
+              <UnexaminedList items={stats.unexamined} />
+            </section>
+          </div>
+        </>
+      )}
+
+      <section>
+        <SectionTitle title="Structural gaps" />
+        {gapsError && <ErrorNotice what="structural gaps" error={gapsError} stale={!!gaps} onRetry={() => refetchGaps()} className="mb-2" />}
+        {gapsLoading && (
+          <div role="status" aria-label="Loading structural gaps" className="space-y-2">
+            <Skeleton className="h-9 rounded-lg" />
+            <Skeleton className="h-9 rounded-lg" />
+            <Skeleton className="h-9 rounded-lg" />
+          </div>
+        )}
+        {gaps && <StructuralGaps gaps={gaps} />}
+      </section>
+    </Page>
+  )
+}
+
+function SectionTitle({ title, count = 0 }: { title: string; count?: number }) {
+  return (
+    <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
+      {title}
+      {count > 0 && (
+        <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium tabular-nums text-amber-700 dark:text-amber-400">{count}</span>
+      )}
+    </h2>
   )
 }

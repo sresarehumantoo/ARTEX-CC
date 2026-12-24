@@ -15,6 +15,7 @@ afterEach(() => {
 
 describe('Credentials', () => {
   it('shows why a password cannot be decrypted, without a reveal button', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify(credentials), { status: 200 }))))
     render(
       <QueryClientProvider client={new QueryClient()}>

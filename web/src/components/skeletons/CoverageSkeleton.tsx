@@ -1,20 +1,15 @@
 import { Skeleton } from '../ui/skeleton'
+import { TableSkeleton } from './TableSkeleton'
 
 export function CoverageSkeleton() {
   return (
-    <div className="p-6 space-y-6">
-      <Skeleton className="h-10 w-48 rounded-md" />
-      <div className="grid grid-cols-4 gap-3">
-        {Array.from({ length: 12 }).map((_, i) => (
-          <Skeleton key={i} className="h-10 rounded-md" />
-        ))}
-      </div>
-      <Skeleton className="h-10 w-48 rounded-md" />
-      <div className="space-y-2">
+    <div className="space-y-4">
+      <div className="flex gap-2">
         {Array.from({ length: 4 }).map((_, i) => (
-          <Skeleton key={i} className="h-8 rounded-md" />
+          <Skeleton key={i} className="h-7 w-20 rounded-full" />
         ))}
       </div>
+      <TableSkeleton label="Loading coverage" columns={6} rows={7} />
     </div>
   )
 }
