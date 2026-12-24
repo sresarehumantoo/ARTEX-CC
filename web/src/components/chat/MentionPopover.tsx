@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Bug, Server } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
@@ -8,6 +8,9 @@ export interface Mention {
   id: number | string
   label: string
 }
+
+export const MENTION_LIST_ID = 'mention-options'
+export const mentionOptionId = (i: number) => `${MENTION_LIST_ID}-${i}`
 
 export function useMentionResults(query: string | null) {
   const { data } = useQuery({
@@ -23,6 +26,7 @@ export function useMentionResults(query: string | null) {
     },
     enabled: query !== null && query.length > 0,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
   })
   return query ? (data ?? []) : []
 }
@@ -45,7 +49,9 @@ export function MentionPopover({ results, active, onSelect, onHover }: MentionPo
   return (
     <div
       role="listbox"
-      className="absolute bottom-full left-0 z-20 mb-1 max-h-56 w-72 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+      id={MENTION_LIST_ID}
+      aria-label="Findings and assets"
+      className="absolute bottom-full left-0 z-20 mb-1 max-h-56 w-96 max-w-full animate-in overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 fade-in"
     >
       {results.map((m, i) => {
         const Icon = m.type === 'finding' ? Bug : Server
@@ -55,8 +61,10 @@ export function MentionPopover({ results, active, onSelect, onHover }: MentionPo
             ref={i === active ? activeRef : undefined}
             type="button"
             role="option"
+            id={mentionOptionId(i)}
+            tabIndex={-1}
             aria-selected={i === active}
-            className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs', i === active && 'bg-accent text-accent-foreground')}
+            className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs pointer-coarse:py-2.5', i === active && 'bg-accent text-accent-foreground')}
             onMouseDown={e => {
               e.preventDefault()
               onSelect(m)
