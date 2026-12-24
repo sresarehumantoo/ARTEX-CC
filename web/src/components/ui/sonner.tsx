@@ -9,6 +9,7 @@ function Toaster(props: ToasterProps) {
     <Sonner
       theme={theme_mode}
       className="toaster group"
+      position="top-center"
       closeButton
       style={
         {
