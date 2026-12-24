@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Preview]
-Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/). Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 Vector has sinks for most backends on these pages, so one base config plus one sink file covers them. Vector loads several config files and merges them.
@@ -47,7 +47,7 @@ transforms:
     condition: '."event_name" == "artex.alert"'
 ```
 
-`artex_by_stream.target`, `.agent` and `.anthropic` are the routed outputs; `artex_alerts` carries only ARTEX's alert records, which today are all on the `agent` stream. Leave `anthropic` unconnected unless you mean to export it. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`.
+`artex_by_stream.target`, `.agent` and `.anthropic` are the routed outputs; `artex_alerts` carries only ARTEX's alert records: `scope.out` from the `target` stream, the others from `agent`. Leave `anthropic` unconnected unless you mean to export it. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`.
 
 ## Sinks
 

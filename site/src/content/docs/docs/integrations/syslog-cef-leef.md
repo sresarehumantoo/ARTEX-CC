@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Preview]
-Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. See the [overview](/docs/integrations/).
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/). See the [overview](/docs/integrations/).
 :::
 
 ARTEX has no native syslog output; shippers already do this well. Send alerts at least. Sending every egress record over syslog works but is heavy for a format with no structure beyond key=value pairs.

@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Preview]
-Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/). Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 The Collector is the most general route: every backend on these pages accepts OTLP directly or has a Collector exporter, and vendor-specific work (renaming fields, extra redaction, routing, fan-out) belongs in the Collector rather than in ARTEX. Use the contrib distribution, or a vendor distribution that includes the components below.
@@ -175,7 +175,6 @@ ARTEX has no OTLP exporter or metrics endpoint today. These notes describe what 
 
 - With OTLP export ([#395](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/395)), ARTEX would send the same records to an `otlp` receiver on port 4318 instead of the Collector tailing the files, with the resource attributes already in place.
 - With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), a `prometheus` receiver would scrape ARTEX's `/metrics`, or ARTEX would push OTLP metrics to the same receiver.
-- With runner resource attributes ([#392](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/392)), Claude Code's telemetry from the web UI runner would carry ARTEX's `artex.*` resource attributes, so both services could be filtered together downstream.
 
 ## Validation
 

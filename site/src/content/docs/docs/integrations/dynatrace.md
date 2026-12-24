@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Preview]
-Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/). Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 ## Route 1: Dynatrace OTel Collector
@@ -101,12 +101,11 @@ fetch logs
 ## Planned
 
 :::note[Not built yet]
-ARTEX has no OTLP exporter, metrics endpoint or runner resource attributes today. These notes describe what the issues propose, and the setting names may change.
+ARTEX has no OTLP exporter or metrics endpoint today. These notes describe what the issues propose, and the setting names may change.
 :::
 
 - **OTLP straight from ARTEX** ([#395](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/395)) to `https://<environment-id>.live.dynatrace.com/api/v2/otlp`, with protobuf over HTTP and an `Authorization: Api-Token <token>` header, without a Collector.
 - **Metrics** ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)). Dynatrace rejects cumulative counters, so OTLP metrics would need delta temporality, and a scraped `/metrics` would need the Collector's `cumulativetodelta` processor. Scopes: `openpipeline:metrics:ingest` (classic tokens: `metrics.ingest`).
-- **Runner resource attributes** ([#392](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/392)). Dynatrace's Claude Code monitoring uses Claude Code's own telemetry. With ARTEX's `artex.*` resource attributes on the `claude` processes the web UI runner starts, both could be filtered by engagement in DQL.
 
 ## Validation
 

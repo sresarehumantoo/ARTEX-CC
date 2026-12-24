@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Preview]
-The ARTEX side follows the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`. The other columns have not been checked field by field against each standard's current version.
+The ARTEX side follows the [`artex.audit/v1` schema](/docs/audit-schema/). The other columns have not been checked field by field against each standard's current version.
 :::
 
 ARTEX writes one set of names: OpenTelemetry semantic conventions for standard fields, `gen_ai.*` where it applies (Development status upstream), and `artex.*` for everything else. It does not emit alias fields. Rename in your shipper or parser when a backend expects another schema; the vendor pages show where.

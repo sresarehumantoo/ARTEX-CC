@@ -8,7 +8,7 @@ sidebar:
 import { Aside } from '@astrojs/starlight/components';
 
 <Aside type="caution" title="Preview">
-The audit log these pages ship is on `main`. Both alerts are in v0.12.0; tool call records, the `target` and `anthropic` streams, retention, proxy tags and the published [v1 schema](/docs/audit-schema/) arrive with the next release. Every route here tails the JSONL files. OTLP export, the HTTP sink and ARTEX's own metrics are [planned](#planned), not built. No configuration here has been run against a live vendor product.
+These pages follow the published [v1 schema](/docs/audit-schema/). Every route here tails the JSONL files. OTLP export, the HTTP sink and ARTEX's own metrics are [planned](#planned), not built. No configuration here has been run against a live vendor product.
 </Aside>
 
 ARTEX keeps the engagement record. The audit log adds a record of what agents did on the network and through ARTEX: every request through the recording proxy, every MCP tool call, Claude Code's own API traffic, and alerts. These pages show how to get that record into the tools a security or operations team already runs. Agents still need a person checking their work; the point of shipping the log is that the person can.
@@ -21,8 +21,8 @@ ARTEX does not contain any vendor client. It writes the [audit log](/docs/config
 
 | File | Records |
 |---|---|
-| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded. No alerts are raised on this stream yet |
-| `agent.jsonl` | `artex.tool_call` for every MCP tool call, and the alerts (`artex.alert`) ARTEX raises today. Claude Code hook events are reserved in the schema but not emitted |
+| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, and the `scope.out` alert |
+| `agent.jsonl` | `artex.tool_call` for every MCP tool call, `artex.claude_login` for web UI Claude sign-ins and account removals, and every other alert (`artex.alert`). Claude Code hook events are reserved in the schema but not emitted |
 | `anthropic.jsonl` | `artex.model_request` for every Claude Code API exchange through the proxy: model, token counts, status, latency. The prompt appears only as a keyed hash, and bodies never |
 
 Each stream also carries `artex.heartbeat` every 60 seconds, an `artex.audit_config` record at startup and an `artex.audit_pruned` record when retention deletes files or recorded traffic. Every record carries `artex.stream`, so one pipeline can route all three. The [audit schema](/docs/audit-schema/) lists the fields of each event, and its JSON Schema and golden fixtures are what the examples on these pages were checked against.
@@ -48,10 +48,12 @@ A tag is a label the client presents and could strip or replay. Use it to sort a
 
 ### Alerts
 
-Detections run inside ARTEX, so a backend only needs to alert on `event_name == "artex.alert"` and route on `artex.alert.severity` (`info`, `notice`, `warning`, `high`, `critical`). The record's own severity is coarser: `INFO` for `info` and `notice`, `WARN` for `warning`, `ERROR` for `high` and `critical`. Two detectors exist today, and both write to `agent.jsonl`:
+Detections run inside ARTEX, so a backend only needs to alert on `event_name == "artex.alert"` and route on `artex.alert.severity` (`info`, `notice`, `warning`, `high`, `critical`). The record's own severity is coarser: `INFO` for `info` and `notice`, `WARN` for `warning`, `ERROR` for `high` and `critical`. These are the ones to route first; the [audit schema](/docs/audit-schema/#alerts) lists every detector:
 
 | `security_rule.name` | Severity | Raised when |
 |---|---|---|
+| `scope.out` | `warning` | A request, CONNECT or SOCKS5 connection goes to a host outside the scope and the [scope policy](/docs/configuration/#scope-policy) flags or blocks it. On `target.jsonl`; the others are on `agent.jsonl` |
+| `egress.proxy_refused` | `high` | The proxy refuses a destination internal to ARTEX, such as its database or a cloud metadata address |
 | `audit.tamper` | `high` | Every `traffic_clear` call, failed ones included, since it deletes recorded traffic |
 | `egress.scope_dns_moved` | `warning` | With `ARTEX_EXEC_EGRESS=scope`, an in-scope domain resolves to an address outside its pinned addresses and the IP scope |
 
@@ -92,6 +94,8 @@ Rules that apply everywhere:
 - **Keep the shipper's own traffic out of the recording proxy**, so it is not recorded as agent traffic.
 - **Backfill limits.** Several backends drop events older than a limit (Datadog 18 hours, Dynatrace 72 hours, CloudWatch 14 days). Replaying a long local backlog after an outage loses the older part there.
 
+Claude Code's own telemetry from web UI chat conversations carries `artex.*` resource attributes that join it with the audit log: see [Claude Code telemetry](/docs/configuration/#claude-code-telemetry).
+
 ARTEX's own server log is plain text on stderr (`docker logs`, journald). Any of these shippers can collect it as text alongside the audit log.
 
 ## How these examples were checked
@@ -119,6 +123,5 @@ Nothing in this section exists in ARTEX today. It records what the guides will c
 - **HTTP sink** ([#386](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/386)): batched NDJSON posts with static headers, also usable as an alert webhook.
 - **Metrics** ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)): operational and audit metrics over OTLP and a Prometheus `/metrics` endpoint.
 - **Structured server logs** ([#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)): JSON output and an OpenTelemetry log bridge for ARTEX's own log.
-- **Runner resource attributes** ([#392](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/392)) on the `claude` processes the web UI runner starts, so Claude Code's own telemetry can be joined with the audit log.
 - **Hook events** ([#390](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/390)): `artex.hook` records on the `agent` stream, with Claude Code's `agent_id` and `parent_agent_id`.
-- **Egress detectors** ([#372](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/372), [#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#374](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/374), [#375](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/375), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)): `scope.out`, `domain.new`, `dest.exfil`, `body.large` and `secret.leak` alerts on the `target` stream, with `artex.in_scope` and `artex.subject_event_id` on the records. The schema already declares these fields; nothing emits them yet.
+- **Egress detectors** ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#374](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/374), [#375](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/375), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)): `domain.new`, `dest.exfil`, `body.large` and `secret.leak` alerts on the `target` stream, with `artex.subject_event_id` on the alerts. The schema already declares that field; nothing emits it yet.

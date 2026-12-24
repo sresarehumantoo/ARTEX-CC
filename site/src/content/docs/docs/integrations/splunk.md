@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::caution[Preview]
-Written against the [`artex.audit/v1` schema](/docs/audit-schema/) on `main`, not yet in a release. Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
+Written against the [`artex.audit/v1` schema](/docs/audit-schema/). Routes here tail the JSONL files; anything under [Planned](#planned) is not built. See the [overview](/docs/integrations/).
 :::
 
 The audit log belongs in the Splunk platform (Enterprise or Cloud Platform), where Enterprise Security also runs. Splunk Observability Cloud documents OTLP ingest for traces and metrics, not logs, and its Log Observer Connect reads logs stored in the Splunk platform, so audit records go to an index. Use one of these routes.
