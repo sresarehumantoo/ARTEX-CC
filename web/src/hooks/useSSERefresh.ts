@@ -51,6 +51,7 @@ export const invalidations: Record<string, readonly string[]> = {
   conversation_status: conversationKeys,
   claims_released: graphKeys,
   change_unowned_over_threshold: ['engagement'],
+  approval_requested: ['approvals'],
 }
 
 const releaseReasons: Record<string, string> = {
