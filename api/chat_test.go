@@ -544,6 +544,55 @@ func TestRunnerStreamsFixture(t *testing.T) {
 	}
 }
 
+func TestRunnerRunsAMessageQueuedDuringATurn(t *testing.T) {
+	bin := writeFakeClaude(t, `init='{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-5-6"}'
+result='{"type":"result","subtype":"success","session_id":"s","result":"ok"}'
+read line
+echo "$init"
+read line
+echo "$result"
+while [ ! -f next ]; do sleep 0.02; done
+echo "$init"
+while [ ! -f finish ]; do sleep 0.02; done
+echo "$result"
+sleep 30
+`)
+	store := newTestChatStore(t)
+	r := NewRunner(bin, "/tmp/mcp.json", t.TempDir(), 1)
+	bindTestRunner(t, r, store, NewHub())
+	conv, _ := store.Create(CreateConversationRequest{})
+	if err := r.Start(context.Background(), conv.ID, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := r.workspace(conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := func(want string) func() bool {
+		return func() bool {
+			c, _ := store.Get(conv.ID)
+			return c.Status == want
+		}
+	}
+	for _, msg := range []string{"one", "two"} {
+		if err := r.Send(conv.ID, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, status(ChatStatusIdle))
+	if err := os.WriteFile(filepath.Join(ws, "next"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, status(ChatStatusRunning))
+	if !r.inTurn(conv.ID) {
+		t.Fatal("queued turn is not in a turn, so wrap-up would skip it")
+	}
+	if err := os.WriteFile(filepath.Join(ws, "finish"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, status(ChatStatusIdle))
+}
+
 func TestRunnerEmitsErrorOnNonZeroExit(t *testing.T) {
 	bin := writeFakeClaude(t, "echo boom >&2\nexit 3\n")
 	store := newTestChatStore(t)
