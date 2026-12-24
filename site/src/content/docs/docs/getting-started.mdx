@@ -121,14 +121,7 @@ This starts PostgreSQL and ARTEX together, with the [web UI](/docs/web-ui/) on. 
 
 Open the **First login** link, which fills in the setup token, and choose a password. The setup token is generated on first run and kept owner-only in the `data` volume, so a restart prints the same one until a password is set; after that the banner says to log in with your password. If the containers were already running, `docker compose up` attaches without replaying earlier output, so the banner has scrolled past: print it again with `docker compose exec artex artex-cc web-info --data /app/data`, or find it in `docker compose logs artex` (plain `docker logs` needs the full container name, `artex-cc-artex-1`). A volume that already has a password, for example from an earlier run, shows a log-in line instead of a setup token. Forgot the password? `docker compose exec artex rm /app/data/auth.json`, then `docker compose restart artex` for a new setup token. Under Podman, the banner's **Show again** line reads `podman compose exec`, and the `docker compose` commands here become `podman compose`.
 
-To upgrade, update the checkout and rebuild the image:
-
-```sh
-git pull
-docker compose up --build
-```
-
-Without `--build`, compose keeps running the image it built before, and an older binary can ignore settings the new compose file relies on, such as `ARTEX_EXEC_EGRESS`. The `artex` container prints `[artex] WARNING: stale image` at start when its image was built for another release than the checkout. See [Troubleshooting](/docs/troubleshooting/#artex-warning-stale-image-at-start).
+To upgrade, back up first, then update the checkout and rebuild the image: see [Upgrade](#upgrade).
 
 Both ports are published on `127.0.0.1` only. To use other host ports, set `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` (for example `ARTEX_WEB_PORT=19400 docker compose up`); the banner shows the ports you chose.
 
@@ -196,6 +189,51 @@ Or use the stdio transport through Docker:
 The container's main process already runs the recording proxy on port 8788, so this second process takes a throwaway port (`127.0.0.1:0`) only to enable the traffic tools. Both read the same captured traffic, and this process uses the container's `ARTEX_PG`, so it opens the same database as the main process, including one you set in `.env`. It reads the password from the file the compose stack generates (see [Docker database password](/docs/configuration/#docker-database-password)), so the config names no password. It also needs executor ids of its own: the main process holds the default range (`10001` to `60000`), and a second `serve` on it refuses to start, so this one runs its commands from `70001`.
 
 You do not need to set a goal before the first start. The container creates an engagement named `Pentest engagement`, and the goals Claude works toward come from what you ask it, such as "pentest example.com, starting with reconnaissance", which it records with `set_goals`. To rename the engagement later, ask Claude to update the engagement goal (`update_engagement`). `ARTEX_GOAL` only pre-seeds that name, and only on the very first start of a fresh `data` volume; see [Configuration](/docs/configuration/#environment-variables).
+
+## Upgrade
+
+Read the [upgrade notes](/changelog/#upgrade-notes) in the changelog, then:
+
+1. Lower `ARTEX_APPROVAL_TIMEOUT` to `1h` or less if you set it higher. `serve` does not start with a longer one.
+2. Stop every `serve` that uses the database, including those that Claude Code or another MCP client started over stdio.
+3. Back up the database and the data directory together. An older version does not start on a database that a newer one has migrated, so restoring both backups is the only way back.
+4. Install the new version and start it.
+
+<Tabs syncKey="upgrade">
+<TabItem label="Docker">
+
+From the checkout, with your settings in `.env`:
+
+```sh
+docker compose stop artex
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > artex-db.dump
+docker compose run --rm -T --no-deps --entrypoint tar artex -czf - -C /app/data . > artex-data.tar.gz
+git pull
+docker compose up --build
+```
+
+Both files hold credentials and captured traffic, so keep them private. If `ARTEX_PG` points at a database outside the stack, back that one up instead.
+
+Without `--build`, compose keeps running the image it built before, and an older binary can ignore settings the new compose file relies on, such as `ARTEX_EXEC_EGRESS`. The `artex` container prints `[artex] WARNING: stale image` at start when its image was built for another release than the checkout. See [Troubleshooting](/docs/troubleshooting/#artex-warning-stale-image-at-start).
+
+The image includes a Claude Code version that works with the release.
+
+</TabItem>
+<TabItem label="Other installs">
+
+With `serve` stopped, and `./pentest` as the data directory:
+
+```sh
+pg_dump -Fc -f artex-db.dump "postgres://localhost/ccartex"
+cp -a ./pentest ./pentest-backup
+brew upgrade --cask artex-cc
+claude update
+```
+
+Both backups hold credentials and captured traffic, so keep them private. For a binary, a `.deb` or a source build, install the new version the way you installed the old one. Web UI chat agents run commands only with Claude Code 2.1.295 or later; restart `serve` after you update it.
+
+</TabItem>
+</Tabs>
 
 ## Next steps
 

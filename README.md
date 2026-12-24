@@ -126,7 +126,7 @@ Start Claude Code and ask it to "pentest example.com, starting with reconnaissan
 
 Full documentation lives at **[artex-cc.com](https://artex-cc.com)**:
 
-- [Getting started](https://artex-cc.com/docs/getting-started/): install, first engagement, Docker
+- [Getting started](https://artex-cc.com/docs/getting-started/): install, first engagement, Docker, upgrading
 - [MCP clients](https://artex-cc.com/docs/mcp-clients/): Claude Code, Cursor, Cline, Windsurf, Zed and others
 - [Configuration](https://artex-cc.com/docs/configuration/): commands, flags, environment variables, credential encryption, proxy CA
 - [Web UI](https://artex-cc.com/docs/web-ui/): dashboard, auth, chat

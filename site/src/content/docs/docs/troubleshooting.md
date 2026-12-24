@@ -19,6 +19,24 @@ artex-cc health --pg "postgres://localhost/ccartex"
 
 `serve` found no `.artex.json` in its data directory, so it started without an engagement. With no `--data`, the data directory is the server's working directory, which for an MCP client is wherever the client launched it. Run `artex-cc init` first, and pass `--data` pointing at the directory where you ran it.
 
+If `serve` logs `the engagement in .artex.json does not exist in this database` instead, tools refuse every target. Check first that `ARTEX_PG` or `--pg` names the database the engagement was created in. If it does, the engagement was deleted: run `artex-cc init` for a new one, or point `.artex.json` at another.
+
+## `serve` exits with `invalid approval timeout`
+
+`ARTEX_APPROVAL_TIMEOUT` is longer than `1h`, the longest a chat tool call can wait for approval, or is not a duration such as `5m`. Set it to `1h` or less, in `.env` for Docker, and start `serve` again.
+
+## Chat agents have no `Bash` or `capture_command_output`
+
+`serve` logs why at start. With `chat agents get neither Bash nor capture_command_output`, the `claude` it runs is older than 2.1.295 or its version could not be read: run `claude update` as the user `serve` runs as, then restart `serve`. The Docker image includes a recent enough version, so there [rebuild the image](/docs/getting-started/#upgrade). With `chat agents have no command execution`, `serve` cannot run commands as a separate user: see [Running as an ordinary user](/docs/web-ui/#running-as-an-ordinary-user).
+
+## `migration ... is applied but missing from this binary`
+
+A newer version of ARTEX has migrated this database, and an older one cannot use it. Install the newer version again. To go back to the older one, restore the backups of the database and the data directory from before the [upgrade](/docs/getting-started/#upgrade).
+
+## Assets show no company after upgrading
+
+0.14.2 and earlier stored a `company_id` given to `insert_assets` without checking it. After the upgrade such an id is only shown as `unverified_company_id`, so `company_id` queries and `list_companies` counts leave the asset out. Record the asset again with an id that `list_companies` returns.
+
 ## `invalid credential key`
 
 `ARTEX_CREDENTIAL_KEY` is set but is not valid hex or not 32 bytes. Unset it to skip encryption, or generate a valid key with `openssl rand -hex 32`. See [Credential encryption](/docs/configuration/#credential-encryption). The same error naming `ARTEX_CREDENTIAL_KEY_PREVIOUS` means that key is malformed, the same as `ARTEX_CREDENTIAL_KEY`, or set without it.
@@ -143,7 +161,7 @@ From inside the container, `localhost` is the container. Use `host.docker.intern
 
 ## `[artex] WARNING: stale image` at start
 
-The checkout was updated but the `artex` image was not rebuilt, so the container still runs the binary built from the older checkout. `docker-compose.yml` compares the release in the checkout's `docker/image-stamp.env` with the copy baked into the image, and an image built before the stamp existed shows `an unknown version`. An older binary can silently ignore settings the compose file passes, for example `ARTEX_EXEC_EGRESS`, which binaries older than 0.11.0 do not know, so chat agents' commands would run unrestricted. Rebuild the image:
+The checkout was updated but the `artex` image was not rebuilt, so the container still runs the binary built from the older checkout. `docker-compose.yml` compares the release in the checkout's `docker/image-stamp.env` with the copy baked into the image, and an image built before the stamp existed shows `an unknown version`. An older binary can silently ignore settings the compose file passes, for example `ARTEX_EXEC_EGRESS`, which binaries older than 0.11.0 do not know, so chat agents' commands would run unrestricted. [Back up](/docs/getting-started/#upgrade) the database and the data directory, then rebuild the image:
 
 ```sh
 docker compose up --build
