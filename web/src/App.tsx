@@ -7,7 +7,7 @@ import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { Sidebar } from './components/Sidebar'
 import { Header } from './components/layout/Header'
 import { Toaster } from './components/ui/sonner'
-import { usePreferences } from './stores/preferences'
+import { useApplyPreferences, usePreferences } from './stores/preferences'
 import { cn } from './lib/utils'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { useDocumentTitle } from './hooks/useDocumentTitle'
@@ -171,6 +171,8 @@ function AuthGate({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
+  useApplyPreferences()
+
   return (
     <AuthGate>
       <Suspense fallback={<PageLoader />}>
