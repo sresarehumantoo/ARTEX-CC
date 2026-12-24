@@ -60,10 +60,10 @@ export function WrapupHoldCard({ hold, active }: { hold: ChatWrapupHold; active:
       {active ? (
         <>
           <div className="flex flex-wrap gap-2">
-            <Button size="xs" disabled={decide.isPending} onClick={() => decide.mutate('proceed')}>
+            <Button size="sm" className="pointer-coarse:h-10" disabled={decide.isPending} onClick={() => decide.mutate('proceed')}>
               Proceed anyway
             </Button>
-            <Button size="xs" variant="outline" disabled={decide.isPending} onClick={() => decide.mutate('wrapup')}>
+            <Button size="sm" variant="outline" className="pointer-coarse:h-10" disabled={decide.isPending} onClick={() => decide.mutate('wrapup')}>
               Wrap up
             </Button>
           </div>
