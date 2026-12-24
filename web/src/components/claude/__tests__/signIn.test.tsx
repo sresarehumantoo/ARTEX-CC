@@ -48,6 +48,7 @@ function serve({ host, accounts = [], defaultAccount = '', conversation }: Serve
     if (url === '/api/conversations') return json(conversation ? [conv] : [])
     if (url === '/api/conversations/c1' && init?.method === 'PATCH') return json(conv)
     if (url.endsWith('/messages')) return json([])
+    if (url === '/api/approvals') return json([])
     return json({})
   })
   vi.stubGlobal('fetch', fetchMock)
