@@ -3,45 +3,69 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { sendMessage, stopConversation, updateConversation } from '../lib/api/chat'
 import { conversationsKey } from './useConversations'
+import { sendMessageKey } from './useConversationStream'
+
+// Outlives the page, so a draft survives switching conversations and routes.
+const drafts = new Map<string, string>()
+
+function errorToast(title: string) {
+  return (err: unknown) => toast.error(title, { description: err instanceof Error ? err.message : 'Unknown error' })
+}
 
 export function useChatComposer(conversationId: string | null) {
   const qc = useQueryClient()
-  const [text, setText] = useState('')
+  const [, redraw] = useState(0)
   const invalidate = () => qc.invalidateQueries({ queryKey: conversationsKey })
+  const text = (conversationId && drafts.get(conversationId)) || ''
+
+  const setDraft = useCallback((id: string, value: string) => {
+    if (value) drafts.set(id, value)
+    else drafts.delete(id)
+    redraw(n => n + 1)
+  }, [])
+
+  const setText = useCallback(
+    (value: string) => {
+      if (conversationId) setDraft(conversationId, value)
+    },
+    [conversationId, setDraft],
+  )
 
   const send = useMutation({
-    mutationFn: (value: string) => sendMessage(conversationId!, { message: value }),
+    mutationKey: sendMessageKey(conversationId),
+    mutationFn: ({ id, message }: { id: string; message: string }) => sendMessage(id, { message }),
     onSuccess: invalidate,
+    onError: (err, { id, message }) => {
+      const since = drafts.get(id)
+      setDraft(id, since ? `${message}\n\n${since}` : message)
+      errorToast('Message not sent. Your text is back in the box.')(err)
+    },
   })
 
   const stop = useMutation({
     mutationFn: () => stopConversation(conversationId!),
     onSuccess: invalidate,
+    onError: errorToast('Could not stop the conversation'),
   })
 
   const setModel = useMutation({
     mutationFn: (model: string) => updateConversation(conversationId!, { model }),
     onSuccess: invalidate,
+    onError: errorToast('Could not change the model'),
   })
 
   const setAccount = useMutation({
     mutationFn: (account_id: string) => updateConversation(conversationId!, { account_id }),
     onSuccess: invalidate,
+    onError: errorToast('Could not change the Claude account'),
   })
 
   const submit = useCallback(() => {
-    const value = text.trim()
-    if (!conversationId || !value || send.isPending) return
-    setText('')
-    send.mutate(value, {
-      onError: (err) => {
-        setText(value)
-        toast.error('Failed to send message', {
-          description: err instanceof Error ? err.message : 'Unknown error',
-        })
-      },
-    })
-  }, [conversationId, text, send])
+    const message = text.trim()
+    if (!conversationId || !message || send.isPending) return
+    setDraft(conversationId, '')
+    send.mutate({ id: conversationId, message })
+  }, [conversationId, text, send, setDraft])
 
   return { text, setText, submit, send, stop, setModel, setAccount }
 }
