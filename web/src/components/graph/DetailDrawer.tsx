@@ -1,8 +1,9 @@
-import { useState } from 'react'
-import { X, ExternalLink, ArrowRight, RotateCcw } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { X, ExternalLink, RotateCcw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { cn } from '../../lib/utils'
 import { StatusBadge } from '../StatusBadge'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
@@ -10,19 +11,23 @@ import { Textarea } from '../ui/textarea'
 import { reopenNode } from '../../lib/api'
 import { formatLocation } from '../../lib/format'
 import type { FindingLocation, GraphNode, GraphEdge } from '../../lib/types'
+import { KINDS, badgeOf, nodeText, toneOf } from './kinds'
+import { ancestorsOf } from './lineage'
 
-const kindColors: Record<string, string> = {
-  goal: 'bg-emerald-500',
-  intent: 'bg-blue-500',
-  fact: 'bg-amber-500',
-  finding: 'bg-rose-500',
-  hint: 'bg-violet-500',
-}
+const OUTGOING: [GraphEdge['rel'], string][] = [
+  ['spawns', 'Goals set'],
+  ['yields', 'Produced'],
+  ['derived_from', 'Led to'],
+  ['proves', 'Proves'],
+]
 
 interface Props {
   node: GraphNode
   edges: GraphEdge[]
   allNodes: GraphNode[]
+  open?: boolean
+  // Moves focus into the panel, for a node opened from the keyboard or from the panel itself.
+  takeFocus?: boolean
   onClose: () => void
   onSelectNode: (nodeId: number) => void
 }
@@ -32,20 +37,10 @@ function PayloadField({ label, value }: { label: string; value: unknown }) {
   const display = typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
   return (
     <div className="mb-2">
-      <dt className="text-xs font-medium first-letter:uppercase text-muted-foreground mb-0.5">{label}</dt>
+      <dt className="text-xs font-medium first-letter:uppercase text-muted-foreground mb-0.5">{label.replaceAll('_', ' ')}</dt>
       <dd className="text-sm text-foreground whitespace-pre-wrap break-words">{display}</dd>
     </div>
   )
-}
-
-function nodeLabel(node: GraphNode): string {
-  const p = node.payload
-  const raw = p.text ?? p.summary ?? p.name ?? p.title
-  if (raw != null && String(raw).length > 0) {
-    const s = String(raw)
-    return s.length > 60 ? s.slice(0, 57) + '...' : s
-  }
-  return `Node #${node.id}`
 }
 
 function canReopen(node: GraphNode): boolean {
@@ -109,73 +104,87 @@ function ReopenDialog({ node, open, onOpenChange }: { node: GraphNode; open: boo
   )
 }
 
-interface Neighbor {
-  node: GraphNode
-  rel: string
-  direction: 'outgoing' | 'incoming'
+function NodeLink({ node, onSelect }: { node: GraphNode; onSelect: (id: number) => void }) {
+  const { icon: Icon, label } = KINDS[node.kind]
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onSelect(node.id)}
+        className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent @max-xl/graph:py-2.5"
+      >
+        <Icon aria-label={label} className={`tone-${toneOf(node)} mt-0.5 size-4 shrink-0 text-(--tone)`} />
+        <span className="line-clamp-2 min-w-0 flex-1 break-words">{nodeText(node)}</span>
+      </button>
+    </li>
+  )
 }
 
-export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: Props) {
+const pillClass = 'inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent'
+
+export function DetailDrawer({ node, edges, allNodes, open = true, takeFocus = false, onClose, onSelectNode }: Props) {
   const [reopening, setReopening] = useState(false)
+  const panel = useRef<HTMLElement>(null)
+  const body = useRef<HTMLDivElement>(null)
   const payload = node.payload
-  const priorityKeys = ['text', 'summary', 'name', 'title', 'severity', 'evidence', 'description']
-  const shownKeys = new Set(node.kind === 'finding' ? [...priorityKeys, 'location'] : priorityKeys)
+  const priorityKeys = ['name', 'title', 'text', 'summary', 'evidence', 'description']
+  const shownElsewhere = ['severity', 'asset_ids', 'finding_id', 'asset_id', 'superseded_by_reopen']
+  const shownKeys = new Set([...priorityKeys, ...shownElsewhere, ...(node.kind === 'finding' ? ['location'] : [])])
   const otherKeys = Object.keys(payload).filter((k) => !shownKeys.has(k))
 
-  const nodeMap = new Map(allNodes.map((n) => [n.id, n]))
+  useEffect(() => {
+    if (body.current) body.current.scrollTop = 0
+    if (open && takeFocus) panel.current?.focus({ preventScroll: true })
+  }, [node.id, open, takeFocus])
 
-  const neighbors: Neighbor[] = []
-  for (const e of edges) {
-    if (e.from === node.id) {
-      const target = nodeMap.get(e.to)
-      if (target) neighbors.push({ node: target, rel: e.rel, direction: 'outgoing' })
-    } else if (e.to === node.id) {
-      const source = nodeMap.get(e.from)
-      if (source) neighbors.push({ node: source, rel: e.rel, direction: 'incoming' })
+  const { ledHere, cameOfIt } = useMemo(() => {
+    const byId = new Map(allNodes.map((n) => [n.id, n]))
+    const ancestors = ancestorsOf(String(node.id), edges.map((e) => ({ source: String(e.from), target: String(e.to) })))
+    return {
+      ledHere: allNodes.filter((n) => ancestors.has(String(n.id)) && n.state !== 'origin'),
+      cameOfIt: OUTGOING.map(([rel, label]) => ({
+        label,
+        nodes: edges.filter((e) => e.from === node.id && e.rel === rel).flatMap((e) => byId.get(e.to) ?? []),
+      })).filter((group) => group.nodes.length > 0),
     }
-  }
+  }, [node.id, edges, allNodes])
 
-  const groupedByRel = new Map<string, Neighbor[]>()
-  for (const n of neighbors) {
-    const list = groupedByRel.get(n.rel) ?? []
-    list.push(n)
-    groupedByRel.set(n.rel, list)
-  }
-
-  const hasLinks =
-    (node.kind === 'finding' && typeof payload.finding_id === 'number') ||
-    (node.kind === 'fact' && typeof payload.asset_id === 'number')
+  const assetIds = [
+    ...(typeof payload.asset_id === 'number' ? [payload.asset_id] : []),
+    ...(Array.isArray(payload.asset_ids) ? payload.asset_ids.filter((id) => typeof id === 'number') : []),
+  ]
+  const findingId = typeof payload.finding_id === 'number' ? payload.finding_id : null
+  const badge = badgeOf(node)
+  const { icon: Icon, label: kindLabel } = KINDS[node.kind]
 
   return (
-    <div className="drawer-enter absolute top-0 right-0 z-20 h-full w-80 bg-card text-card-foreground shadow-2xl border-l border-border flex flex-col">
-      <div className="flex items-center gap-2 p-3 border-b border-border">
-        <span className={`w-2.5 h-2.5 rounded-full ${kindColors[node.kind] ?? 'bg-slate-400'}`} />
-        <span className="text-sm font-medium text-foreground capitalize">{node.kind}</span>
-        <span className="text-xs text-muted-foreground">#{node.id}</span>
-        <StatusBadge
-          domain={node.kind === 'intent' ? 'intent' : node.kind === 'goal' ? 'goal' : 'node'}
-          value={node.state}
-          className="ml-auto px-1.5 text-xs"
-        />
-        <button
-          onClick={onClose}
-          aria-label="Close detail panel"
-          className="p-1 rounded hover:bg-accent text-muted-foreground"
-        >
-          <X size={16} />
-        </button>
+    <aside
+      ref={panel}
+      tabIndex={-1}
+      aria-label={`${kindLabel} ${node.id}`}
+      className={cn(
+        'absolute z-20 flex flex-col bg-card text-card-foreground shadow-xl duration-200 ease-out outline-none!',
+        'inset-y-0 right-0 w-[360px] border-l border-border',
+        '@max-xl/graph:inset-x-0 @max-xl/graph:top-auto @max-xl/graph:h-[55%] @max-xl/graph:w-full @max-xl/graph:rounded-t-xl @max-xl/graph:border-t @max-xl/graph:border-l-0',
+        open
+          ? 'animate-in fade-in slide-in-from-right-8 @max-xl/graph:slide-in-from-right-0 @max-xl/graph:slide-in-from-bottom-8'
+          : 'pointer-events-none animate-out fade-out slide-out-to-right-8 fill-mode-forwards duration-150 @max-xl/graph:slide-out-to-right-0 @max-xl/graph:slide-out-to-bottom-8',
+      )}
+    >
+      <div className="flex items-center gap-2 border-b border-border py-2 pr-2 pl-4">
+        <Icon className={`tone-${toneOf(node)} size-4 shrink-0 text-(--tone)`} />
+        <h2 className="text-sm font-medium">{kindLabel}</h2>
+        <span className="text-xs text-muted-foreground tabular-nums">#{node.id}</span>
+        {badge && <StatusBadge {...badge} />}
+        <Button variant="ghost" size="icon" className="ml-auto @max-xl/graph:size-10" onClick={onClose} aria-label="Close detail panel">
+          <X />
+        </Button>
       </div>
-      <div className="flex-1 overflow-y-auto p-3">
+      <div ref={body} className="flex-1 overflow-y-auto px-4 py-3">
         {typeof payload.superseded_by_reopen === 'number' && (
-          <p className="mb-3 rounded-md border border-amber-500/20 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-600 dark:text-amber-400">
+          <p className="mb-3 rounded-md border border-amber-500/20 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-400">
             Superseded: intent #{payload.superseded_by_reopen} was reopened for a redo.
           </p>
-        )}
-        {canReopen(node) && (
-          <Button variant="outline" size="sm" className="mb-3" onClick={() => setReopening(true)}>
-            <RotateCcw />
-            Reopen
-          </Button>
         )}
         <dl>
           {priorityKeys.map((key) => (
@@ -186,61 +195,51 @@ export function DetailDrawer({ node, edges, allNodes, onClose, onSelectNode }: P
           )}
           {node.origin && <PayloadField label="origin" value={node.origin} />}
           {otherKeys.map((key) => (
-            <PayloadField key={key} label={key} value={payload[key]} />
+            <PayloadField key={key} label={key === 'vulnclass' ? 'vulnerability class' : key} value={payload[key]} />
           ))}
         </dl>
 
-        {hasLinks && (
-          <div className="mt-3 pt-3 border-t border-border">
-            <h4 className="text-xs font-semibold text-muted-foreground mb-2">Links</h4>
-            {node.kind === 'finding' && typeof payload.finding_id === 'number' && (
-              <Link
-                to={`/findings?id=${payload.finding_id}`}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-muted text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 transition-colors"
-              >
+        {(canReopen(node) || findingId !== null || assetIds.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {canReopen(node) && (
+              <Button variant="outline" size="sm" onClick={() => setReopening(true)}>
+                <RotateCcw />
+                Reopen
+              </Button>
+            )}
+            {findingId !== null && (
+              <Link to={`/findings?id=${findingId}`} className={pillClass}>
                 <ExternalLink size={12} />
-                Finding #{payload.finding_id}
+                Finding #{findingId}
               </Link>
             )}
-            {node.kind === 'fact' && typeof payload.asset_id === 'number' && (
-              <Link
-                to={`/assets?id=${payload.asset_id}`}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-muted text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 transition-colors"
-              >
+            {assetIds.map((id) => (
+              <Link key={id} to={`/assets?id=${id}`} className={pillClass}>
                 <ExternalLink size={12} />
-                Asset #{payload.asset_id}
+                Asset #{id}
               </Link>
-            )}
-          </div>
-        )}
-
-        {neighbors.length > 0 && (
-          <div className="mt-3 pt-3 border-t border-border">
-            <h4 className="text-xs font-semibold text-muted-foreground mb-2">Connections</h4>
-            {[...groupedByRel.entries()].map(([rel, items]) => (
-              <div key={rel} className="mb-2">
-                <span className="text-xs font-medium text-muted-foreground">{rel}</span>
-                <div className="mt-1 space-y-0.5">
-                  {items.map((neighbor) => (
-                    <button
-                      key={`${neighbor.node.id}-${neighbor.direction}`}
-                      onClick={() => onSelectNode(neighbor.node.id)}
-                      className="w-full flex items-center gap-1.5 px-2 py-1 rounded text-left hover:bg-accent transition-colors group"
-                    >
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${kindColors[neighbor.node.kind] ?? 'bg-slate-400'}`} />
-                      <span className="text-xs text-slate-600 dark:text-slate-300 truncate flex-1">
-                        {nodeLabel(neighbor.node)}
-                      </span>
-                      <ArrowRight size={12} className="text-slate-300 dark:text-slate-600 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </button>
-                  ))}
-                </div>
-              </div>
             ))}
           </div>
         )}
+
+        {ledHere.length > 0 && (
+          <section className="mt-4 border-t border-border pt-3">
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">What led here</h3>
+            <ol className="-mx-2">
+              {ledHere.map((n) => <NodeLink key={n.id} node={n} onSelect={onSelectNode} />)}
+            </ol>
+          </section>
+        )}
+        {cameOfIt.map((group) => (
+          <section key={group.label} className="mt-4 border-t border-border pt-3">
+            <h3 className="mb-1 text-xs font-semibold text-muted-foreground">{group.label}</h3>
+            <ul className="-mx-2">
+              {group.nodes.map((n) => <NodeLink key={n.id} node={n} onSelect={onSelectNode} />)}
+            </ul>
+          </section>
+        ))}
       </div>
       <ReopenDialog key={node.id} node={node} open={reopening} onOpenChange={setReopening} />
-    </div>
+    </aside>
   )
 }
