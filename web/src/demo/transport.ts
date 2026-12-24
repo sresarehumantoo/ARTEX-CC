@@ -1,4 +1,5 @@
 import { toast } from 'sonner'
+import type { Approval } from '../lib/api/intercept'
 import type { Activity, Asset, Finding, GraphData, TrafficExchange } from '../lib/types'
 
 const READ_ONLY = 'Demo is read-only'
@@ -152,6 +153,23 @@ function commands(sp: URLSearchParams) {
   return rows.slice(offset, limit > 0 ? offset + limit : undefined)
 }
 
+// The call is always still waiting: when its time runs out in a tab left open,
+// it starts over instead of expiring.
+function approvals(): Approval[] {
+  const now = Date.now()
+  return (fx.routes['/api/approvals'] as (Approval & { expires_at: string })[]).map(a => {
+    const created = Date.parse(a.created_at)
+    const wait = Date.parse(a.expires_at) - created
+    const started = now - ((now - created) % wait)
+    return {
+      ...a,
+      created_at: new Date(started).toISOString(),
+      expires_at: new Date(started + wait).toISOString(),
+      expires_in_ms: started + wait - now,
+    }
+  })
+}
+
 function search(q: string) {
   if (!q) return { results: [] }
   const findings = (fx.routes['/api/findings'] as Finding[])
@@ -200,6 +218,8 @@ function handleGet(url: URL): Response {
       const rows = fx.routes['/api/usage'] as { conversation_id: string }[]
       return json(conv ? rows.filter(r => r.conversation_id === conv) : rows)
     }
+    case '/api/approvals':
+      return json(approvals())
     case '/api/search':
       return json(search(sp.get('q') ?? ''))
     case '/api/workspace': {

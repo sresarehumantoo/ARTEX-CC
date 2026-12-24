@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ChatApproval } from '../../lib/chat-types'
-import { decideApproval, getApprovals, type Approval, type ApprovalStatus } from '../../lib/api/intercept'
+import { approvalPollInterval, decideApproval, getApprovals, type Approval, type ApprovalStatus } from '../../lib/api/intercept'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { StatusBadge } from '../StatusBadge'
+import { ApprovalTimeLeft } from './ApprovalTimeLeft'
 import { CopyButton } from './CopyButton'
 import { formatDuration, useElapsed } from './duration'
 
@@ -25,7 +26,7 @@ export function useApprovals(enabled: boolean) {
     queryKey: approvalsKey,
     queryFn: () => getApprovals(),
     enabled,
-    refetchInterval: q => (!q.state.data || q.state.data.some(a => a.status === 'pending') ? 3000 : false),
+    refetchInterval: q => (!q.state.data || q.state.data.some(a => a.status === 'pending') ? approvalPollInterval(q.state.data, 3000) : false),
   })
 }
 
@@ -89,7 +90,6 @@ export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?
 
   return (
     <div
-      role={pending ? 'alert' : undefined}
       className={cn(
         'space-y-2 rounded-lg border px-3 py-2.5 text-sm',
         !pending && 'border-border bg-muted/40',
@@ -104,16 +104,24 @@ export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?
             !pending ? 'text-muted-foreground' : high ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400',
           )}
         />
-        <span className={cn('font-medium', !pending && 'text-muted-foreground')}>
-          {pending ? `Approve this ${approval.tool_name} call?` : `${approval.tool_name} call needed approval`}
-        </span>
-        {risk && risk.level !== 'low' && (
-          <span className={cn('font-medium', high ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400')}>
-            {risk.level} risk
+        <div role={pending ? 'alert' : undefined} className="flex flex-wrap gap-x-2">
+          <span className={cn('font-medium', !pending && 'text-muted-foreground')}>
+            {pending ? `Approve this ${approval.tool_name} call?` : `${approval.tool_name} call needed approval`}
           </span>
-        )}
+          {risk && risk.level !== 'low' && (
+            <span className={cn('font-medium', high ? 'text-rose-700 dark:text-rose-400' : 'text-amber-700 dark:text-amber-400')}>
+              {risk.level} risk
+            </span>
+          )}
+        </div>
         <span className="ml-auto text-xs text-muted-foreground">
-          {pending ? time && <Waiting since={time} /> : <StatusBadge domain="approval" value={status} />}
+          {!pending ? (
+            <StatusBadge domain="approval" value={status} />
+          ) : found?.deadline !== undefined ? (
+            <ApprovalTimeLeft deadline={found.deadline} toolName={approval.tool_name} />
+          ) : (
+            time && <Waiting since={time} />
+          )}
         </span>
       </div>
 

@@ -54,6 +54,11 @@ type Approval struct {
 	DecidedBy      string          `json:"decided_by"`
 	DecidedAt      string          `json:"decided_at"`
 	CreatedAt      time.Time       `json:"created_at"`
+	ExpiresAt      time.Time       `json:"expires_at,omitzero"`
+	// ExpiresInMS is the wait left when the list was read, on the monotonic
+	// clock the wait's timer uses, so a client can count it down whatever
+	// either side's wall clock says.
+	ExpiresInMS *int64 `json:"expires_in_ms,omitempty"`
 }
 
 func (a *API) registerInterceptRoutes(mux *http.ServeMux) {
@@ -395,9 +400,16 @@ func (a *API) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range list {
-		if list[i].Status == "pending" && !a.approvals.waiting(list[i].ID) {
-			list[i].Status = "expired"
+		if list[i].Status != "pending" {
+			continue
 		}
+		deadline, waiting := a.approvals.deadline(list[i].ID)
+		if !waiting {
+			list[i].Status = "expired"
+			continue
+		}
+		left := max(0, time.Until(deadline).Milliseconds())
+		list[i].ExpiresInMS = &left
 	}
 	if status := r.URL.Query().Get("status"); status != "" {
 		filtered := []Approval{}

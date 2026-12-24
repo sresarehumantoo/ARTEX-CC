@@ -1204,24 +1204,28 @@ const DefaultApprovalTimeout = 5 * time.Minute
 
 // approvalWaiters wakes tool calls waiting on an approval.
 type approvalWaiters struct {
-	mu sync.Mutex
-	ch map[string]chan string
+	mu        sync.Mutex
+	ch        map[string]chan string
+	deadlines map[string]time.Time
 }
 
-func (w *approvalWaiters) add(id string) chan string {
+func (w *approvalWaiters) add(id string, deadline time.Time) chan string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.ch == nil {
 		w.ch = map[string]chan string{}
+		w.deadlines = map[string]time.Time{}
 	}
 	c := make(chan string, 1)
 	w.ch[id] = c
+	w.deadlines[id] = deadline
 	return c
 }
 
 func (w *approvalWaiters) remove(id string) {
 	w.mu.Lock()
 	delete(w.ch, id)
+	delete(w.deadlines, id)
 	w.mu.Unlock()
 }
 
@@ -1229,6 +1233,14 @@ func (w *approvalWaiters) waiting(id string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.ch[id] != nil
+}
+
+// deadline is when the wait for id ends, and whether anything still waits.
+func (w *approvalWaiters) deadline(id string) (time.Time, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	d, ok := w.deadlines[id]
+	return d, ok
 }
 
 func (w *approvalWaiters) notify(id, status string) {
@@ -1496,6 +1508,12 @@ func (a *API) changesState(tool string) bool {
 // the approval ends as unknown.
 func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, rule *InterceptRule, risk *RiskReport) (hookDecision, error) {
 	done := runner.processDone(call.Conversation)
+	timeout := a.approvalTimeout
+	if timeout <= 0 {
+		timeout = DefaultApprovalTimeout
+	}
+	now := time.Now()
+	deadline := now.Add(timeout)
 	ap := Approval{
 		ID:             newInterceptID("a"),
 		ConversationID: call.Conversation,
@@ -1504,9 +1522,10 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		RuleID:         rule.ID,
 		Risk:           risk,
 		Status:         "pending",
-		CreatedAt:      time.Now().UTC(),
+		CreatedAt:      now.UTC(),
+		ExpiresAt:      deadline.UTC(),
 	}
-	wake := a.approvals.add(ap.ID)
+	wake := a.approvals.add(ap.ID, deadline)
 	defer a.approvals.remove(ap.ID)
 	interceptMu.Lock()
 	list, err := a.loadApprovals()
@@ -1529,11 +1548,7 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 			Approval: &ChatApproval{ID: ap.ID, ToolName: call.ToolName, Input: call.ToolInput, Rule: ruleLabel(rule), Risk: risk},
 		})
 	}
-	timeout := a.approvalTimeout
-	if timeout <= 0 {
-		timeout = DefaultApprovalTimeout
-	}
-	t := time.NewTimer(timeout)
+	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
 	stopped := func() (hookDecision, error) {
 		a.closeApproval(ap.ID, "expired", "stopped")

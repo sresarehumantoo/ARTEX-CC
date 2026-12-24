@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -75,5 +75,105 @@ describe('ApprovalCard', () => {
   it('says when the outcome is unknown', async () => {
     renderCard('unknown')
     expect(await screen.findByText('Outcome unknown')).toBeInTheDocument()
+  })
+})
+
+describe('ApprovalCard time left', () => {
+  const START = Date.parse('2026-12-24T12:00:00Z')
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(START)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  // Each tick is armed by a render, and act renders only when it returns.
+  async function pass(ms: number) {
+    const end = Date.now() + ms
+    do await act(() => vi.advanceTimersByTimeAsync(Math.min(100, end - Date.now())))
+    while (Date.now() < end)
+  }
+
+  // A server whose wait ends after waitMs and that marks the approval expired lateMs later.
+  async function renderWaiting(waitMs: number, { lateMs = 0, expiresAt = new Date(START + waitMs).toISOString() } = {}) {
+    const fetchMock = vi.fn(async () => {
+      const left = START + waitMs - Date.now()
+      const approval = { id: 'a1', expires_at: expiresAt }
+      return new Response(JSON.stringify([left > -lateMs ? { ...approval, status: 'pending', expires_in_ms: Math.max(0, left) } : { ...approval, status: 'expired' }]))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ApprovalCard approval={{ id: 'a1', tool_name: 'Bash', input: { command: 'id' }, rule: 'r' }} time={new Date(START).toISOString()} />
+      </QueryClientProvider>,
+    )
+    await pass(0)
+    return fetchMock
+  }
+
+  it('counts down while the call waits', async () => {
+    await renderWaiting(300_000)
+    expect(screen.getByRole('timer')).toHaveTextContent('5m 0s left')
+    await pass(10_100)
+    expect(screen.getByRole('timer')).toHaveTextContent('4m 50s left')
+    expect(screen.queryByText(/^Waiting/)).toBeNull()
+  })
+
+  it('ignores how far the browser clock is from the server clock', async () => {
+    await renderWaiting(300_000, { expiresAt: '2026-12-24T09:05:00Z' })
+    expect(screen.getByRole('timer')).toHaveTextContent('5m 0s left')
+  })
+
+  it('says so in words when little is left, and announces it only once', async () => {
+    await renderWaiting(62_000)
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    await pass(3_100)
+    expect(screen.getByRole('timer')).toHaveTextContent('Only 59s left')
+    expect(status).toHaveTextContent('Less than a minute left to decide on the Bash call.')
+
+    const live = [status, screen.getByRole('alert')]
+    const changes = vi.fn()
+    const observer = new MutationObserver(changes)
+    for (const el of live) observer.observe(el, { childList: true, characterData: true, subtree: true })
+    await pass(20_000)
+    observer.disconnect()
+    expect(screen.getByRole('timer')).toHaveTextContent('Only 39s left')
+    expect(changes).not.toHaveBeenCalled()
+    for (const el of live) expect(el).not.toContainElement(screen.getByRole('timer'))
+  })
+
+  it('asks the server for the outcome as soon as time runs out', async () => {
+    const fetchMock = await renderWaiting(20_000)
+    await pass(20_500)
+    expect(screen.getByText('Expired')).toBeInTheDocument()
+    expect(screen.queryByRole('timer')).toBeNull()
+    const calls = fetchMock.mock.calls.length
+    await pass(30_000)
+    expect(fetchMock.mock.calls.length).toBe(calls)
+  })
+
+  it('does not claim an outcome the server has not confirmed', async () => {
+    await renderWaiting(20_000, { lateMs: 5_000 })
+    await pass(20_000)
+    for (let i = 0; i < 20; i++) {
+      await pass(100)
+      expect(screen.getByRole('timer')).toHaveTextContent('Time is up, checking...')
+    }
+    expect(screen.queryByText('Expired')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
+    await pass(4_500)
+    expect(screen.getByText('Expired')).toBeInTheDocument()
+  })
+
+  it('shows how long a call without a deadline has waited', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify([{ id: 'a1', status: 'pending' }]))))
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ApprovalCard approval={{ id: 'a1', tool_name: 'Bash', rule: 'r' }} time={new Date(START - 90_000).toISOString()} />
+      </QueryClientProvider>,
+    )
+    await pass(0)
+    expect(screen.getByText('Waiting 1m 30s')).toBeInTheDocument()
+    expect(screen.queryByRole('timer')).toBeNull()
   })
 })

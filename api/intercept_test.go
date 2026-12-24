@@ -148,7 +148,7 @@ func TestApprovalsDecide(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wake := a.approvals.add("a1")
+	wake := a.approvals.add("a1", time.Now().Add(time.Minute))
 	_, body := agentsDo(t, srv, "GET", "/api/approvals?status=pending", "")
 	var list []Approval
 	if err := json.Unmarshal(body, &list); err != nil || len(list) != 1 || list[0].ID != "a1" {
@@ -184,6 +184,50 @@ func TestApprovalsDecide(t *testing.T) {
 	}
 	if code, _ = agentsDo(t, srv, "POST", "/api/approvals/nope/decide", `{"action":"deny"}`); code != 404 {
 		t.Fatalf("missing: code=%d", code)
+	}
+}
+
+func TestApprovalsListTimeLeft(t *testing.T) {
+	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()))
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+
+	now := time.Now().UTC()
+	seed := []Approval{
+		{ID: "waiting", Status: "pending", ExpiresAt: now.Add(-time.Hour)},
+		{ID: "due", Status: "pending", ExpiresAt: now},
+		{ID: "orphan", Status: "pending", ExpiresAt: now.Add(time.Hour)},
+		{ID: "decided", Status: "approved", ExpiresAt: now.Add(time.Hour)},
+		{ID: "old", Status: "pending"},
+	}
+	if err := a.files.WriteJSON(approvalsPath, seed); err != nil {
+		t.Fatal(err)
+	}
+	a.approvals.add("waiting", now.Add(time.Minute))
+	a.approvals.add("due", now.Add(-time.Second))
+
+	_, body := agentsDo(t, srv, "GET", "/api/approvals", "")
+	var list []map[string]any
+	if err := json.Unmarshal(body, &list); err != nil || len(list) != len(seed) {
+		t.Fatalf("list: %s", body)
+	}
+	byID := map[string]map[string]any{}
+	for _, ap := range list {
+		byID[ap["id"].(string)] = ap
+	}
+	if left, _ := byID["waiting"]["expires_in_ms"].(float64); left <= 0 || left > 60_000 {
+		t.Errorf("waiting = %v, want the time left until the wait's own deadline", byID["waiting"])
+	}
+	if left, ok := byID["due"]["expires_in_ms"].(float64); !ok || left != 0 {
+		t.Errorf("due = %v, want 0 left", byID["due"])
+	}
+	for id, status := range map[string]string{"orphan": "expired", "decided": "approved", "old": "expired"} {
+		if _, ok := byID[id]["expires_in_ms"]; ok || byID[id]["status"] != status {
+			t.Errorf("%s = %v, want %s with no time left", id, byID[id], status)
+		}
+	}
+	if _, ok := byID["old"]["expires_at"]; ok {
+		t.Errorf("old = %v, want no deadline", byID["old"])
 	}
 }
 

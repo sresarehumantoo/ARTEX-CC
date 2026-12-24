@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 
 export function formatDuration(ms: number) {
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`
@@ -16,4 +16,18 @@ export function useElapsed(since: string) {
     return () => clearInterval(t)
   }, [])
   return Math.max(0, now - Date.parse(since))
+}
+
+// Reads the clock on each render, since a poll can move the deadline between
+// ticks. It ticks just after each second turns over, so a deadline that moves
+// by a few milliseconds does not make the count jump.
+export function useTimeLeft(deadline: number) {
+  const [, tick] = useReducer((n: number) => n + 1, 0)
+  const left = Math.max(0, deadline - Date.now())
+  useEffect(() => {
+    if (left === 0) return
+    const t = setTimeout(tick, (left % 1000) + 100)
+    return () => clearTimeout(t)
+  })
+  return left
 }
