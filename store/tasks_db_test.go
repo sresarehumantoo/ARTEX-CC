@@ -518,3 +518,20 @@ func TestCompleteEngagement_UpdateTaskFails(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeleteEngagementTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	for range 10 {
+		taskID, _ := testEngagement(t, s, "delete-twice")
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- s.DeleteEngagement(context.Background(), taskID) }()
+		}
+		for range 2 {
+			if err := <-errs; err != nil && err.Error() != fmt.Sprintf("task %d not found", taskID) {
+				t.Errorf("DeleteEngagement = %v", err)
+			}
+		}
+	}
+}
