@@ -189,6 +189,7 @@
   flex-direction: column;
   min-width: 0;
   padding: 7px 10px;
+  content-visibility: auto;
 }
 
 .graph-card-meta {
