@@ -278,7 +278,7 @@ function StreamPanel({ stream, direction, mode, className }: { stream: TCPStream
   }
 
   return (
-    <section aria-label={label} className={cn('flex min-h-52 min-w-0 shrink-0 flex-col md:min-h-0 md:flex-1', className)}>
+    <section aria-label={label} className={cn('flex min-w-0 shrink-0 flex-col md:min-h-0 md:flex-1', className)}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1 text-xs text-muted-foreground">
         <span className="font-medium">{label}</span>
         <span className="tabular-nums">{formatBytes(total)}</span>
