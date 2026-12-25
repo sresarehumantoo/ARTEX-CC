@@ -3795,7 +3795,7 @@ func (s *hostScan) lineVars(cmd string, segs []segment, parent *varScope) *shell
 				switch a := rest[j]; {
 				case a == "-o" || a == "+o":
 					j++
-				case a[0] != '-' && a[0] != '+':
+				case a == "" || a[0] != '-' && a[0] != '+':
 					v.bad["@"] = true
 				}
 			}
@@ -4519,7 +4519,7 @@ func (s *hostScan) hostArg(w string, nmap bool, apply func(string)) {
 	if _, rest, ok := strings.Cut(w, "://"); ok {
 		host = authority(rest)
 	}
-	if !strings.Contains(host, "$") && (!isGlob(host) || nmap && nmapPattern.MatchString(host) && s.wordFlag(w)&wordGlobs == 0) {
+	if !strings.ContainsAny(host, "$`") && (!isGlob(host) || nmap && nmapPattern.MatchString(host) && s.wordFlag(w)&wordGlobs == 0) {
 		apply(w)
 		return
 	}

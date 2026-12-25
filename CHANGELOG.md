@@ -6,7 +6,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
-- Agents and operators can see the raw TCP streams the SOCKS5 listener records, and findings can cite them (#668). `traffic_search` with `kind: "tcp"` lists a host's streams by port, tag label and start time, `traffic_get` reads one by byte range, and `traffic_hosts` and `traffic_search` count them in `tcp_streams`. Bytes that are not readable text, and characters that are invisible or change the text direction, come back in hex as `\x{00 1F}`. `bind_finding_traffic` takes a stream's id, and a stream bound as `proof` or `verification` backs a scanner lead; one the target sent nothing in is refused in those roles. `bind_fact_traffic` does not take streams. The web UI's Traffic page has a **TCP streams** view with text and hex, and a finding's detail describes the streams bound to it. See [SOCKS5 listener](https://artex-cc.com/docs/configuration/#socks5-listener).
 - The web UI asks you to sign in to Claude when no account is signed in. Chat and the Dashboard say so and open the sign-in form in one click, and you return to Chat when it is done. A conversation whose turn fails on its credentials says why and offers another signed-in account.
 - **Settings > Claude accounts** shows whether the server's own `claude` login works, with a **Check** button, and any account can be made the default for new conversations. `GET /api/claude/accounts/host` returns that status and `POST /api/claude/accounts/host/refresh` checks it again. Each Settings tab has its own address, such as `/settings?tab=accounts`.
 - Chat: messages can be sent while Claude works, a **Jump to latest** button returns to the end of the transcript, tool calls show their state and duration, and code and results have copy buttons.
@@ -15,8 +14,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The shortcuts help lists the graph keys, and the login and setup forms can show the password.
 
 ### Changed
-- `traffic_clear`, `ARTEX_TRAFFIC_RETENTION` and `artex-cc traffic purge` keep raw TCP streams that a finding or other engagement text cites, as they keep exchanges, and a bind that lands meanwhile either keeps its stream or fails (#668). Streams nothing cites are deleted as before. The kept ones are counted in `kept_tcp_streams` in the `traffic_clear` result, on the `TCP streams` line of `traffic purge`, and in the new `artex.traffic.kept_tcp_streams` audit field; the audit schema is now `1.2`.
-- The first start on an existing data directory replaces one index of the raw TCP streams before `serve` answers anything. That takes a few seconds with 200,000 streams.
 - The sidebar is denser, becomes a drawer on phones and no longer takes width there. The header shows when the connection to the server drops, and pages reload their data when it returns.
 - Data pages share one header, table layout and loading, empty and error states, fit phones, and mark values and rows that change while you watch.
 - Chat on phones shows either the conversation list or the conversation, with a way back.
@@ -29,7 +26,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Dashboard's Finding Timeline, which covered only the activity it had loaded. Findings keeps its timeline.
 
 ### Fixed
-- Dismissing a finding that alone proved a goal now also sets an engagement marked `achieved` back to `open` (#796). The goal reopened, but `engagement_status`, `graph_overview`, `list_engagements` and the web UI task badge kept showing the engagement as achieved. The same applies when merging a finding leaves a goal without proof. An engagement already in this state is not changed by the upgrade. Dismissing or merging findings and reopening nodes also no longer fail with a deadlock error when the engagement is updated, completed or deleted at the same moment.
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.
 - A message sent while Claude was working now shows the conversation as running during its own turn. It showed as idle, so a wrap-up did not count it as busy.
@@ -41,6 +37,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Links to a finding or an asset open it even when it is not on the loaded page or the page is already open.
 - Leaving a filtered page quickly no longer sends you back to it.
 - Failed requests for a finding's or an exchange's details show an error with a retry instead of loading forever.
+
+## [0.15.1] - 2026-12-25
+
+### Upgrade notes
+- Coming from 0.14.2 or earlier, follow the upgrade notes of 0.15.0 below first.
+
+### Security
+- A shell command from a chat agent can no longer crash the server (GHSA-v4x5-g6cg-9f24). A host containing a quoted backtick, as in ``curl '`id`'``, sent the scope check on chat shell and `capture_command_output` commands into endless recursion, which ended `serve`. The check now blocks such a command. An empty argument to `set`, as in `set ''`, no longer makes the check panic. Affects 0.14.1 to 0.15.0.
+
+### Added
+- Agents and operators can see the raw TCP streams the SOCKS5 listener records, and findings can cite them (#668). `traffic_search` with `kind: "tcp"` lists a host's streams by port, tag label and start time, `traffic_get` reads one by byte range, and `traffic_hosts` and `traffic_search` count them in `tcp_streams`. Bytes that are not readable text, and characters that are invisible or change the text direction, come back in hex as `\x{00 1F}`. `bind_finding_traffic` takes a stream's id, and a stream bound as `proof` or `verification` backs a scanner lead; one the target sent nothing in is refused in those roles. `bind_fact_traffic` does not take streams. The web UI's Traffic page has a **TCP streams** view with text and hex, and a finding's detail describes the streams bound to it. See [SOCKS5 listener](https://artex-cc.com/docs/configuration/#socks5-listener).
+
+### Changed
+- `traffic_clear`, `ARTEX_TRAFFIC_RETENTION` and `artex-cc traffic purge` keep raw TCP streams that a finding or other engagement text cites, as they keep exchanges, and a bind that lands meanwhile either keeps its stream or fails (#668). Streams nothing cites are deleted as before. The kept ones are counted in `kept_tcp_streams` in the `traffic_clear` result, on the `TCP streams` line of `traffic purge`, and in the new `artex.traffic.kept_tcp_streams` audit field; the audit schema is now `1.2`.
+- The first start on an existing data directory replaces one index of the raw TCP streams before `serve` answers anything. That takes a few seconds with 200,000 streams.
+
+### Fixed
+- Dismissing a finding that alone proved a goal now also sets an engagement marked `achieved` back to `open` (#796). The goal reopened, but `engagement_status`, `graph_overview`, `list_engagements` and the web UI task badge kept showing the engagement as achieved. The same applies when merging a finding leaves a goal without proof. An engagement already in this state is not changed by the upgrade. Dismissing or merging findings and reopening nodes also no longer fail with a deadlock error when the engagement is updated, completed or deleted at the same moment.
 
 ## [0.15.0] - 2026-12-24
 
@@ -781,7 +795,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.0...v0.14.1

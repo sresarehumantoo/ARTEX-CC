@@ -4542,6 +4542,24 @@ func TestShellGateParsing(t *testing.T) {
 	}
 }
 
+func TestShellGateOddWords(t *testing.T) {
+	t.Parallel()
+	for cmd, blocked := range map[string]bool{
+		"curl '`id`'":                            true,
+		"curl -x '`a' http://box.example/":       true,
+		"ALL_PROXY='`' curl http://box.example/": true,
+		"ssh '`a'":                               true,
+		"curl -d '`x`' http://box.example/":      false,
+		"set ''; curl http://box.example/":       false,
+		"X='$X'; curl $X":                        true,
+	} {
+		sc := newShellCommand(t.Context(), cmd, Workspace{})
+		if sc.err != nil || (sc.denial() != "") != blocked {
+			t.Errorf("%s: %v, denial %q, want blocked %v", cmd, sc.err, sc.denial(), blocked)
+		}
+	}
+}
+
 func TestShellGateURLs(t *testing.T) {
 	for _, c := range []struct {
 		cmd  string
