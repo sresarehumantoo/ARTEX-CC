@@ -1122,7 +1122,12 @@ func cmdServe(args []string) {
 			Egress:       egress,
 		})
 		errCh := make(chan error, 1)
-		go func() { errCh <- httpServer.ListenAndServe() }()
+		if ln, err := net.Listen("tcp", *listen); err != nil {
+			errCh <- err
+		} else {
+			runner.SettleInterrupted()
+			go func() { errCh <- httpServer.Serve(ln) }()
+		}
 
 		slog.Info("serving", "addr", *listen, "web", true, "allowed_hosts", hosts)
 		select {

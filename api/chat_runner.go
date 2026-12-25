@@ -751,14 +751,7 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 		}
 		r.emit(id, ChatEvent{Kind: ChatKindError, Text: msg, IsError: true})
 	}
-	if _, err := r.store.Update(id, func(c *Conversation) {
-		if c.Health != nil {
-			clearStaleHealth(c.Health, time.Now())
-		}
-	}); err != nil && !errors.Is(err, ErrConversationNotFound) {
-		slog.Error("clearing conversation health", "conversation", id, "err", err)
-	}
-	r.setStatus(id, ChatStatusIdle)
+	r.settle(id)
 
 	r.mu.Lock()
 	if r.processes[id] == rc {
@@ -914,6 +907,34 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 func authFailure(res *ChatEvent) bool {
 	return res.APIError == "no_credential" || res.APIError == "token_revoked" ||
 		res.APIErrorStatus == http.StatusUnauthorized || res.APIErrorType == "authentication_error"
+}
+
+// settle records that conversation id has no process.
+func (r *Runner) settle(id string) {
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if c.Health != nil {
+			clearStaleHealth(c.Health, time.Now())
+		}
+	}); err != nil && !errors.Is(err, ErrConversationNotFound) {
+		slog.Error("clearing conversation health", "conversation", id, "err", err)
+	}
+	r.setStatus(id, ChatStatusIdle)
+}
+
+// SettleInterrupted settles the conversations a serve that crashed left
+// running. Call it once this serve holds its listen address, so that one
+// started by mistake does not touch those of the serve already there.
+func (r *Runner) SettleInterrupted() {
+	convs, err := r.store.List()
+	if err != nil {
+		slog.Error("listing interrupted conversations", "err", err)
+		return
+	}
+	for _, c := range convs {
+		if c.Status == ChatStatusRunning {
+			r.settle(c.ID)
+		}
+	}
 }
 
 // clearStaleHealth drops signals that describe a process or limit window that

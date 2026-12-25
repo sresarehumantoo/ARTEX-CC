@@ -495,6 +495,44 @@ func waitFor(t *testing.T, cond func() bool) {
 	t.Fatal("condition not met in time")
 }
 
+func TestSettleInterrupted(t *testing.T) {
+	dir := t.TempDir()
+	store := NewChatStore(NewFileStore(dir))
+	r := NewRunner("", "", dir, 0)
+	r.Bind(store, NewHub())
+	ids := map[string]string{}
+	for _, status := range []string{ChatStatusRunning, ChatStatusIdle, ChatStatusLimited, ChatStatusHeld} {
+		c, err := store.Create(CreateConversationRequest{Title: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Update(c.ID, func(c *Conversation) {
+			c.Status = status
+			c.HeldMessage = "scan"
+			c.Health = &ChatHealth{APIRetries: 2, LastRetryError: "overloaded"}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ids[status] = c.ID
+	}
+
+	r.SettleInterrupted()
+
+	for was, id := range ids {
+		c, err := store.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, retries := was, 2
+		if was == ChatStatusRunning {
+			want, retries = ChatStatusIdle, 0
+		}
+		if c.Status != want || c.Health.APIRetries != retries || c.HeldMessage != "scan" {
+			t.Errorf("%s became %s with %d retries and held message %q, want %s with %d", was, c.Status, c.Health.APIRetries, c.HeldMessage, want, retries)
+		}
+	}
+}
+
 func TestRunnerStreamsFixture(t *testing.T) {
 	fixturePath, err := filepath.Abs("testdata/claude_stream.jsonl")
 	if err != nil {

@@ -31,6 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A message sent while Claude was working now shows the conversation as running during its own turn. It showed as idle, so a wrap-up did not count it as busy.
 - An approval given just as its time runs out lets the call run. The call was refused but recorded as approved. One given as the conversation stops no longer reads as allowed to run.
 - An expired approval in chat says whether time ran out, the conversation was stopped or the server stopped waiting. It always said nobody had decided in time.
+- A conversation Claude was working in when `serve` crashed shows as idle after the next start. It stayed **Live** until its next message, and `claude-account` refused to remove its account.
 - The graph no longer stutters when zooming changes how much detail the cards show, and zooming is smoother while intents are running.
 - The Traffic detail pane can be closed, and filters in the page address apply on first load.
 - Links to a finding or an asset open it even when it is not on the loaded page or the page is already open.
