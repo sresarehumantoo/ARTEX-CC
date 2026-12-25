@@ -119,6 +119,49 @@ func TestFixturesCoverSchema(t *testing.T) {
 	}
 }
 
+// The field mappings page names every schema field in the section of each
+// target schema, or among the fields no target covers.
+func TestFieldMappingsCoverSchema(t *testing.T) {
+	raw, err := os.ReadFile(schematest.SchemaPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile("../site/src/content/docs/docs/integrations/field-mappings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "audit schema version `" + audit.SchemaVersion + "`"; !strings.Contains(string(page), want) {
+		t.Errorf("field-mappings.md does not say %q", want)
+	}
+	sections := map[string]string{}
+	for _, s := range strings.Split(string(page), "\n## ")[1:] {
+		title, text, _ := strings.Cut(s, "\n")
+		sections[title] = text
+	}
+	uncovered, ok := sections["No counterpart in any schema"]
+	if !ok {
+		t.Fatal("field-mappings.md has no section for fields without a counterpart")
+	}
+	for _, target := range []string{"Elastic Common Schema (ECS)", "Splunk CIM", "OCSF", "CrowdStrike CPS", "Google SecOps UDM"} {
+		text, ok := sections[target]
+		if !ok {
+			t.Errorf("field-mappings.md has no %s section", target)
+			continue
+		}
+		for field := range schema.Properties {
+			if !strings.Contains(text+uncovered, "`"+field+"`") {
+				t.Errorf("field-mappings.md: %s does not cover %s", target, field)
+			}
+		}
+	}
+}
+
 func TestSchemaRejectsDrift(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(schematest.FixtureDir(), "artex.alert.audit.tamper.jsonl"))
 	if err != nil {
