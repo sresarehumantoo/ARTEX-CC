@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-25
+
+### Upgrade notes
+- Coming from 0.14.2 or earlier, follow the upgrade notes of 0.15.0 below first.
+
 ### Security
 - A shell command from a chat agent can no longer crash the server (GHSA-v4x5-g6cg-9f24). A host containing a quoted backtick, as in ``curl '`id`'``, sent the scope check on chat shell and `capture_command_output` commands into endless recursion, which ended `serve`. The check now blocks such a command. An empty argument to `set`, as in `set ''`, no longer makes the check panic. Affects 0.14.1 to 0.15.0.
 
@@ -757,7 +762,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.0...v0.14.1
