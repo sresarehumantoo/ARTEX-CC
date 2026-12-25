@@ -19,7 +19,7 @@ Every record carries these fields:
 | `body` | string | Short summary; for an alert, the reason. Never request or response content |
 | `log.record.uid` | string | ULID, unique per record, for deduplication when a shipper delivers twice |
 | `artex.seq` | integer | Sequence number, see [Gap detection](#gap-detection) |
-| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.1` |
+| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.2` |
 | `artex.stream` | string | `target`, `agent` or `anthropic` |
 | `service.name` | string | `artex-cc` |
 | `service.version` | string | The ARTEX release that wrote the record |
