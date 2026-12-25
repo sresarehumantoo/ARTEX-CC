@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { TrafficDetail, TrafficPage } from '../lib/types'
+import type { TCPStreamDetail, TCPStreamPage, TrafficDetail, TrafficPage } from '../lib/types'
 
 async function fetchJSON<T>(url: string): Promise<T> {
   const res = await fetch(url)
@@ -52,5 +52,54 @@ export function useTrafficDetail(id: string | null) {
     queryFn: () => fetchJSON<TrafficDetail>(`/api/traffic/${id}`),
     enabled: id !== null,
     staleTime: 60_000,
+  })
+}
+
+export interface TCPStreamFilters {
+  host: string
+  port: string
+  identity: string
+  tag: string
+  page: number
+  size: number
+}
+
+export function useTCPStreams(filters: TCPStreamFilters) {
+  const params = new URLSearchParams()
+  if (filters.host) params.set('host', filters.host)
+  if (filters.port) params.set('port', filters.port)
+  if (filters.identity) params.set('identity', filters.identity)
+  if (filters.tag) params.set('tag', filters.tag)
+  params.set('page', String(filters.page))
+  params.set('size', String(filters.size))
+
+  return useQuery({
+    queryKey: ['traffic', 'streams', filters],
+    queryFn: () => fetchJSON<TCPStreamPage>(`/api/traffic/streams?${params}`),
+    staleTime: 10_000,
+  })
+}
+
+export function useTCPStream(id: string | null) {
+  return useQuery({
+    queryKey: ['traffic', 'stream', id],
+    queryFn: () => fetchJSON<TCPStreamDetail>(`/api/traffic/streams/${id}`),
+    enabled: id !== null,
+    staleTime: 60_000,
+  })
+}
+
+export type StreamDirection = 'c2s' | 's2c'
+
+export function useTCPStreamData(id: string, direction: StreamDirection, offset: number, limit: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ['tcp-stream-data', id, direction, offset, limit],
+    queryFn: async () => {
+      const res = await fetch(`/api/traffic/streams/${id}/data?direction=${direction}&offset=${offset}&limit=${limit}`)
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+      return new Uint8Array(await res.arrayBuffer())
+    },
+    enabled,
+    staleTime: Infinity,
   })
 }

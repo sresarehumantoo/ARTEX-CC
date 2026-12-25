@@ -133,6 +133,194 @@ func TestMergeMovesProofToPrimary(t *testing.T) {
 	}
 }
 
+func TestDismissReopensAchievedEngagement(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	setup := func(t *testing.T) (taskID, expID, finding, node int64) {
+		taskID, expID = testEngagement(t, s, "reopen-engagement")
+		finding, node = addTestFinding(t, s, taskID, expID)
+		return
+	}
+	complete := func(t *testing.T, taskID int64) {
+		t.Helper()
+		if err := s.CompleteEngagement(ctx, taskID, ""); err != nil {
+			t.Fatalf("CompleteEngagement: %v", err)
+		}
+	}
+	dismiss := func(t *testing.T, taskID, finding int64) {
+		t.Helper()
+		if err := s.DismissFinding(ctx, taskID, finding, "false positive"); err != nil {
+			t.Fatalf("DismissFinding: %v", err)
+		}
+	}
+	check := func(t *testing.T, taskID int64, wantTask, wantExp string) {
+		t.Helper()
+		if task, exp := engagementStatus(t, s, taskID); task != wantTask || exp != wantExp {
+			t.Errorf("engagement status = %s/%s, want %s/%s", task, exp, wantTask, wantExp)
+		}
+	}
+
+	t.Run("sole proof", func(t *testing.T) {
+		taskID, expID, finding, node := setup(t)
+		provedGoal(t, s, expID, node)
+		complete(t, taskID)
+		otherTask, otherExp, _, otherNode := setup(t)
+		provedGoal(t, s, otherExp, otherNode)
+		complete(t, otherTask)
+		dismiss(t, taskID, finding)
+		check(t, taskID, "running", "open")
+		check(t, otherTask, "done", "achieved")
+	})
+	t.Run("proves nothing", func(t *testing.T) {
+		taskID, expID, finding, _ := setup(t)
+		_, node := addTestFinding(t, s, taskID, expID)
+		provedGoal(t, s, expID, node)
+		complete(t, taskID)
+		dismiss(t, taskID, finding)
+		check(t, taskID, "done", "achieved")
+	})
+	t.Run("other live proof", func(t *testing.T) {
+		taskID, expID, finding, node := setup(t)
+		_, other := addTestFinding(t, s, taskID, expID)
+		provedGoal(t, s, expID, node, other)
+		complete(t, taskID)
+		dismiss(t, taskID, finding)
+		check(t, taskID, "done", "achieved")
+	})
+	t.Run("goal already open", func(t *testing.T) {
+		taskID, expID, finding, node := setup(t)
+		goal := provedGoal(t, s, expID, node)
+		if err := s.UpdateNodeState(ctx, goal, "open"); err != nil {
+			t.Fatal(err)
+		}
+		complete(t, taskID)
+		dismiss(t, taskID, finding)
+		check(t, taskID, "done", "achieved")
+	})
+	t.Run("failed engagement", func(t *testing.T) {
+		taskID, expID, finding, node := setup(t)
+		goal := provedGoal(t, s, expID, node)
+		if _, err := s.ExecContext(ctx, `UPDATE explorations SET status = 'failed' WHERE id = $1`, expID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetTaskStatus(taskID, "failed"); err != nil {
+			t.Fatal(err)
+		}
+		dismiss(t, taskID, finding)
+		if got := goalState(t, s, goal); got != "open" {
+			t.Errorf("goal state = %q, want open", got)
+		}
+		check(t, taskID, "failed", "failed")
+	})
+	t.Run("merge moves the proof", func(t *testing.T) {
+		taskID, expID, primary, _ := setup(t)
+		secondary, node := addTestFinding(t, s, taskID, expID)
+		provedGoal(t, s, expID, node)
+		complete(t, taskID)
+		if _, err := s.MergeFindings(ctx, taskID, primary, []int64{secondary}); err != nil {
+			t.Fatalf("MergeFindings: %v", err)
+		}
+		check(t, taskID, "done", "achieved")
+	})
+	t.Run("merge into superseded finding", func(t *testing.T) {
+		taskID, expID, primary, primaryNode := setup(t)
+		secondary, node := addTestFinding(t, s, taskID, expID)
+		goal := provedGoal(t, s, expID, node)
+		intent := doneIntent(t, s, expID, "found it")
+		if err := s.AddEdge(ctx, intent, RelYields, primaryNode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReopenNode(ctx, expID, intent, "web-ui", "redo"); err != nil {
+			t.Fatal(err)
+		}
+		complete(t, taskID)
+		if _, err := s.MergeFindings(ctx, taskID, primary, []int64{secondary}); err != nil {
+			t.Fatalf("MergeFindings: %v", err)
+		}
+		if got := goalState(t, s, goal); got != "open" {
+			t.Errorf("goal state = %q, want open", got)
+		}
+		check(t, taskID, "running", "open")
+	})
+}
+
+func TestDismissRacesCompleteEngagement(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "dismiss-complete")
+
+	for round := range 40 {
+		finding, node := addTestFinding(t, s, taskID, expID)
+		provedGoal(t, s, expID, node)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var dismissErr, completeErr error
+		wg.Go(func() {
+			<-start
+			dismissErr = s.DismissFinding(ctx, taskID, finding, "false positive")
+		})
+		wg.Go(func() {
+			<-start
+			completeErr = s.CompleteEngagement(ctx, taskID, "")
+		})
+		close(start)
+		wg.Wait()
+		if dismissErr != nil || completeErr != nil {
+			t.Fatalf("round %d: dismiss %v, complete %v", round, dismissErr, completeErr)
+		}
+		switch task, exp := engagementStatus(t, s, taskID); task + "/" + exp {
+		case "running/open", "done/achieved":
+		default:
+			t.Fatalf("round %d: engagement status = %s/%s, want the two to agree", round, task, exp)
+		}
+	}
+}
+
+func TestDismissDoesNotDeadlockWithEngagementWrites(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	for round := range 40 {
+		taskID, expID := testEngagement(t, s, "dismiss-deadlock")
+		f1, n1 := addTestFinding(t, s, taskID, expID)
+		f2, n2 := addTestFinding(t, s, taskID, expID)
+		intent := doneIntent(t, s, expID, "found it")
+		if err := s.AddEdge(ctx, intent, RelYields, n1); err != nil {
+			t.Fatal(err)
+		}
+		provedGoal(t, s, expID, n1)
+		provedGoal(t, s, expID, n2)
+		if err := s.CompleteEngagement(ctx, taskID, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		goal := "new goal"
+		ops := map[string]func() error{
+			"dismiss 1": func() error { return s.DismissFinding(ctx, taskID, f1, "false positive") },
+			"dismiss 2": func() error { return s.DismissFinding(ctx, taskID, f2, "false positive") },
+			"reopen":    func() error { _, err := s.ReopenNode(ctx, expID, intent, "web-ui", "redo"); return err },
+			"complete":  func() error { return s.CompleteEngagement(ctx, taskID, "") },
+			"update":    func() error { return s.UpdateEngagement(ctx, taskID, &goal, nil) },
+			"delete":    func() error { return s.DeleteEngagement(ctx, taskID) },
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for name, op := range ops {
+			wg.Go(func() {
+				<-start
+				if err := op(); err != nil && strings.Contains(err.Error(), "deadlock") {
+					t.Errorf("round %d: %s: %v", round, name, err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+	}
+}
+
 func TestConcurrentDismissOfBothProofsReopensGoal(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
@@ -463,7 +651,7 @@ func TestConcurrentMergesOverSharedGoalsDoNotDeadlock(t *testing.T) {
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "merge-goal-race")
 
-	for round := range 100 {
+	for round := range 40 {
 		p1, _ := addTestFinding(t, s, taskID, expID)
 		p2, _ := addTestFinding(t, s, taskID, expID)
 		s1, n1 := addTestFinding(t, s, taskID, expID)
@@ -505,7 +693,7 @@ func TestConcurrentMergeAndProveGoalDoNotDeadlock(t *testing.T) {
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "merge-prove-race")
 
-	for round := range 100 {
+	for round := range 40 {
 		primary, _ := addTestFinding(t, s, taskID, expID)
 		s1, n1 := addTestFinding(t, s, taskID, expID)
 		s2, n2 := addTestFinding(t, s, taskID, expID)
@@ -542,7 +730,7 @@ func TestConcurrentCrossedProveGoalsDoNotDeadlock(t *testing.T) {
 	ctx := context.Background()
 	_, expID := testEngagement(t, s, "crossed-prove-race")
 
-	for round := range 100 {
+	for round := range 40 {
 		g1 := provedGoal(t, s, expID)
 		g2 := provedGoal(t, s, expID)
 

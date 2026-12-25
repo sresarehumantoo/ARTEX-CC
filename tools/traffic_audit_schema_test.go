@@ -10,6 +10,7 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit/schematest"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 func TestTamperAlertMatchesSchema(t *testing.T) {
@@ -24,9 +25,9 @@ func TestTamperAlertMatchesSchema(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 
-	auditTrafficClear(WithIdentity(context.Background(), "chat/7f3a"), log, "*.example.test", 12, 3, 2, nil)
-	auditTrafficClear(context.Background(), log, "*", 0, 0, 0, errors.New("database is locked"))
-	auditTrafficClear(WithIdentity(context.Background(), "chat/7f3a"), log, "api.example.test", 4, 0, 0, nil)
+	auditTrafficClear(WithIdentity(context.Background(), "chat/7f3a"), log, "*.example.test", traffic.HostDeletion{Exchanges: 12, Kept: 3, TCPStreams: 2, KeptTCPStreams: 1}, nil)
+	auditTrafficClear(context.Background(), log, "*", traffic.HostDeletion{}, errors.New("database is locked"))
+	auditTrafficClear(WithIdentity(context.Background(), "chat/7f3a"), log, "api.example.test", traffic.HostDeletion{Exchanges: 4}, nil)
 
 	lines := schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 3)
 	schematest.Check(t, audit.EventAlert+".audit.tamper", lines)
@@ -41,8 +42,8 @@ func TestTamperAlertsAreNotDeduplicated(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 	ctx := WithIdentity(context.Background(), "chat/7f3a")
-	auditTrafficClear(ctx, log, "*.example.test", 12, 3, 0, nil)
-	auditTrafficClear(ctx, log, "api.example.test", 4, 0, 0, nil)
+	auditTrafficClear(ctx, log, "*.example.test", traffic.HostDeletion{Exchanges: 12, Kept: 3}, nil)
+	auditTrafficClear(ctx, log, "api.example.test", traffic.HostDeletion{Exchanges: 4}, nil)
 
 	lines := schematest.ReadLines(t, filepath.Join(dir, "agent.jsonl"), 2)
 	for i, want := range []struct {

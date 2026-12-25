@@ -128,13 +128,14 @@ func TestCompleteEngagement_Success(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(taskCols).
 			AddRow(int64(1), "t1", "d1", "g1", int64(10), "open", nil, now, now))
 
-	mock.ExpectExec("UPDATE tasks SET status = 'done' WHERE id").
-		WithArgs(int64(1)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
+	mock.ExpectBegin()
 	mock.ExpectExec("UPDATE explorations SET status = 'achieved' WHERE id").
 		WithArgs(int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE tasks SET status = 'done' WHERE id").
+		WithArgs(int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	mock.ExpectExec("INSERT INTO activity").
 		WithArgs(int64(10), "done summary").
@@ -159,13 +160,14 @@ func TestCompleteEngagement_NoSummary(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(taskCols).
 			AddRow(int64(1), "t1", "d1", "g1", int64(10), "open", nil, now, now))
 
-	mock.ExpectExec("UPDATE tasks SET status = 'done' WHERE id").
-		WithArgs(int64(1)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-
+	mock.ExpectBegin()
 	mock.ExpectExec("UPDATE explorations SET status = 'achieved' WHERE id").
 		WithArgs(int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE tasks SET status = 'done' WHERE id").
+		WithArgs(int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	if err := s.CompleteEngagement(ctx, 1, ""); err != nil {
 		t.Fatalf("CompleteEngagement: %v", err)
@@ -259,6 +261,9 @@ func TestUpdateEngagement_Goal(t *testing.T) {
 			AddRow(int64(1), "t1", "d1", "g1", int64(10), "open", nil, now, now))
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM explorations .+ FOR NO KEY UPDATE").
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
 	mock.ExpectExec("UPDATE tasks SET goal .+ WHERE id").
 		WithArgs("new goal", int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -288,6 +293,9 @@ func TestUpdateEngagement_Description(t *testing.T) {
 			AddRow(int64(1), "t1", "d1", "g1", int64(10), "open", nil, now, now))
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM explorations .+ FOR NO KEY UPDATE").
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
 	mock.ExpectExec("UPDATE tasks SET description .+ WHERE id").
 		WithArgs("new desc", int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -336,6 +344,9 @@ func TestDeleteEngagement_Success(t *testing.T) {
 			AddRow(int64(1), "t1", "d1", "g1", int64(10), "open", nil, now, now))
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM explorations .+ FOR NO KEY UPDATE").
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
 	mock.ExpectExec("DELETE FROM findings WHERE task_id").
 		WithArgs(int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
@@ -490,9 +501,14 @@ func TestCompleteEngagement_UpdateTaskFails(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(taskCols).
 			AddRow(int64(1), "t1", "d1", "g1", int64(10), "open", nil, now, now))
 
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE explorations SET status = 'achieved' WHERE id").
+		WithArgs(int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE tasks SET status = 'done' WHERE id").
 		WithArgs(int64(1)).
 		WillReturnError(fmt.Errorf("db write error"))
+	mock.ExpectRollback()
 
 	err := s.CompleteEngagement(ctx, 1, "summary")
 	if err == nil {
@@ -500,5 +516,22 @@ func TestCompleteEngagement_UpdateTaskFails(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeleteEngagementTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	for range 10 {
+		taskID, _ := testEngagement(t, s, "delete-twice")
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() { errs <- s.DeleteEngagement(context.Background(), taskID) }()
+		}
+		for range 2 {
+			if err := <-errs; err != nil && err.Error() != fmt.Sprintf("task %d not found", taskID) {
+				t.Errorf("DeleteEngagement = %v", err)
+			}
+		}
 	}
 }

@@ -42,9 +42,11 @@ Attribution fields come in pairs, `artex.attribution.<field>_source` (where the 
 | `artex.claude_login` | `agent` | `artex.claude_login.outcome`, `.label` | `artex.claude_login.method`, `.mode`, `.account_id`, `.kind`, `artex.duration_ns`, `error.message` |
 | `artex.heartbeat` | any | `artex.heartbeat.interval_s`, `.uptime_s`, `.events_total`, `.dropped_total`, `.write_errors_total` | |
 | `artex.audit_config` | any | `artex.audit_config.hash`, `.retention_s`, `.max_bytes` | |
-| `artex.audit_pruned` | any | `artex.audit_pruned.files`, `.bytes` | `artex.audit_pruned.oldest_kept`; for a recorded traffic store, `artex.audit_pruned.store` (`traffic` or `anthropic`), `.before`, and `.records` or `.body_files`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams` |
+| `artex.audit_pruned` | any | `artex.audit_pruned.files`, `.bytes` | `artex.audit_pruned.oldest_kept`; for a recorded traffic store, `artex.audit_pruned.store` (`traffic` or `anthropic`), `.before`, and `.records` or `.body_files`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams`, `artex.traffic.kept_tcp_streams` |
 
 Without `artex.audit_pruned.store`, an `artex.audit_pruned` record is about rotated audit files. With it, the record is about [recorded traffic](/docs/configuration/#traffic-retention) older than `artex.audit_pruned.before`: `traffic` counts exchanges and TCP streams, with `body_files` and `bytes` for the large bodies stored in files of their own, often 0, and no `files`; `anthropic` counts `records` in `files` daily files. New in `1.1`.
+
+`artex.traffic.deleted` and `artex.traffic.kept` count exchanges only. `artex.traffic.deleted_tcp_streams` and `artex.traffic.kept_tcp_streams` count raw TCP streams, and each is absent when it would be 0. `kept_tcp_streams`, new in `1.2`, counts the streams that were left because something cites them; before `1.2` none was ever kept.
 
 "Often present" lists the fields the schema does not require, even where every current emitter sets them: `artex.http`, `artex.tunnel` and `artex.tool_call` records always carry `artex.attribution.identity_trust` today, as do `artex.tcp` records.
 
@@ -70,7 +72,7 @@ The detectors today:
 
 | `security_rule.name` | Severity | Fields |
 |----------------------|----------|--------|
-| `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams` when streams were deleted, `artex.identity`, `artex.attribution.identity_trust`, `error.type` and `error.message` on failure |
+| `audit.tamper` | `high` | `gen_ai.tool.name`, `artex.traffic.host`, `artex.traffic.deleted`, `artex.traffic.kept`, `artex.traffic.deleted_tcp_streams` and `artex.traffic.kept_tcp_streams` when streams were deleted or kept, `artex.identity`, `artex.attribution.identity_trust`, `error.type` and `error.message` on failure |
 | `egress.scope_dns_moved` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.pinned_addresses`, `artex.egress.action` |
 | `egress.scope_internal_address` | `warning` | `server.address`, `artex.registered_domain`, `artex.scope_rule`, `artex.scope_rule_kind`, `artex.egress.address`, `artex.egress.reason`, `artex.egress.action` (`dropped`) |
 | `egress.proxy_refused` | `high` | `server.address`, `server.port`, `artex.egress.address`, `artex.egress.reason`, `artex.egress.action` (`refused`), `artex.egress.occurrences`, `client.address`, `artex.identity` and its `artex.attribution.*` fields; at most one a minute per reason, address and attribution |
@@ -89,7 +91,7 @@ On `artex.http`, `artex.tunnel` and `artex.tcp` records, `artex.in_scope` says w
 
 `artex.schema_version` is `MAJOR.MINOR`. `audit/schema/v1.json` always describes the latest 1.x minor version and accepts every earlier 1.x record, so validate against it whatever the minor version.
 
-A **minor** version (`1.0` to `1.1`) only adds:
+A **minor** version (`1.1` to `1.2`) only adds:
 
 - new optional fields on existing events,
 - new events,

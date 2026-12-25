@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -93,11 +94,20 @@ func (s *Store) CompleteEngagement(ctx context.Context, taskID int64, summary st
 		return fmt.Errorf("task %d not found", taskID)
 	}
 
-	if _, err := s.ExecContext(ctx, `UPDATE tasks SET status = 'done' WHERE id = $1`, taskID); err != nil {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	if _, err := tx.ExecContext(ctx, `UPDATE explorations SET status = 'achieved' WHERE id = $1`, t.ExplorationID); err != nil {
+		return fmt.Errorf("update exploration status: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = 'done' WHERE id = $1`, taskID); err != nil {
 		return fmt.Errorf("update task status: %w", err)
 	}
-	if _, err := s.ExecContext(ctx, `UPDATE explorations SET status = 'achieved' WHERE id = $1`, t.ExplorationID); err != nil {
-		return fmt.Errorf("update exploration status: %w", err)
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 
 	if summary != "" {
@@ -157,6 +167,11 @@ func (s *Store) UpdateEngagement(ctx context.Context, taskID int64, goal, descri
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	if err := lockExploration(ctx, tx, t.ExplorationID); errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %d not found", taskID) // deleted meanwhile
+	} else if err != nil {
+		return err
+	}
 	if goal != nil {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET goal = $1, name = $1 WHERE id = $2`, *goal, taskID); err != nil {
 			return fmt.Errorf("update task goal: %w", err)
@@ -192,6 +207,11 @@ func (s *Store) DeleteEngagement(ctx context.Context, taskID int64) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	if err := lockExploration(ctx, tx, t.ExplorationID); errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %d not found", taskID) // deleted meanwhile
+	} else if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE task_id = $1`, taskID); err != nil {
 		return fmt.Errorf("delete findings: %w", err)
 	}

@@ -644,10 +644,12 @@ func TestListFindingsOmitsZeroEvidenceCount(t *testing.T) {
 
 func snapshotFound(_ string, record func() error) error { return record() }
 
+func noStream(string) (*traffic.RawTCPStream, error) { return nil, nil }
+
 func TestBindFindingTrafficUnknownSnapshot(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, 1, func(string, func() error) error { return traffic.ErrNotRecorded })
+	tool := makeBindFindingTraffic(ms, 1, func(string, func() error) error { return traffic.ErrNotRecorded }, noStream)
 
 	r, err := tool.Run(context.Background(), json.RawMessage(`{"finding_id": 7, "snapshot_id": "does-not-exist"}`))
 	if err != nil {
@@ -664,7 +666,7 @@ func TestBindFindingTrafficUnknownSnapshot(t *testing.T) {
 func TestBindFindingTrafficHappyPath(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{trafficList: []TrafficBinding{{ID: 1}}}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
@@ -689,7 +691,7 @@ func TestBindFindingTrafficHappyPath(t *testing.T) {
 func TestBindFindingTrafficDefaultRole(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": "snap-def456"
@@ -708,7 +710,7 @@ func TestBindFindingTrafficDefaultRole(t *testing.T) {
 func TestBindFindingTrafficMissingFindingID(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"snapshot_id": "snap-123"
 	}`))
@@ -726,7 +728,7 @@ func TestBindFindingTrafficMissingFindingID(t *testing.T) {
 func TestBindFindingTrafficMissingSnapshotID(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": ""
@@ -745,7 +747,7 @@ func TestBindFindingTrafficMissingSnapshotID(t *testing.T) {
 func TestBindFindingTrafficInvalidRole(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": "snap-123",
@@ -765,7 +767,7 @@ func TestBindFindingTrafficInvalidRole(t *testing.T) {
 func TestBindFindingTrafficStoreError(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{bindErr: fmt.Errorf("foreign key")}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 	r, err := tool.Run(context.Background(), json.RawMessage(`{
 		"finding_id": 7,
 		"snapshot_id": "snap-123",
@@ -785,7 +787,7 @@ func TestBindFindingTrafficStoreError(t *testing.T) {
 func TestBindFindingTrafficInvalidJSON(t *testing.T) {
 	t.Parallel()
 	ms := &findingMockStore{}
-	tool := makeBindFindingTraffic(ms, 1, snapshotFound)
+	tool := makeBindFindingTraffic(ms, 1, snapshotFound, noStream)
 	r, err := tool.Run(context.Background(), json.RawMessage(`not json`))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

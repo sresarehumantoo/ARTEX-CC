@@ -459,16 +459,51 @@ func TestDeleteHostExceptHoldsOffCite(t *testing.T) {
 	t.Parallel()
 	tr := openTestTraffic(t)
 	seedExchange(t, tr, "x", "api.example.com", "GET", "/", "https://api.example.com/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
-	cited := make(chan error, 1)
-	if _, _, _, err := tr.DeleteHostExcept(t.Context(), "example.com", func(context.Context) ([]string, error) {
-		go func() { cited <- tr.Cite("x", func() error { return nil }) }()
+	stream, err := tr.RecordRawTCPStream(RawTCPCapture{Host: "api.example.com", Port: 22}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cited := make(chan error, 2)
+	if _, err := tr.DeleteHostExcept(t.Context(), "example.com", func(context.Context) ([]string, error) {
+		for _, id := range []string{"x", stream} {
+			go func() { cited <- tr.Cite(id, func() error { return nil }) }()
+		}
 		time.Sleep(100 * time.Millisecond)
 		return nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-cited; !errors.Is(err, ErrNotRecorded) {
-		t.Errorf("Cite = %v; want ErrNotRecorded for the exchange just deleted", err)
+	for range 2 {
+		if err := <-cited; !errors.Is(err, ErrNotRecorded) {
+			t.Errorf("Cite = %v; want ErrNotRecorded for what was just deleted", err)
+		}
+	}
+}
+
+func TestDeleteHostExceptKeepsCitedTCPStreams(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	content := bytes.Repeat([]byte("x"), 100)
+	ids := map[string]string{}
+	for name, host := range map[string]string{"cited": "db.example.com", "drop": "db.example.com", "other host": "other.test"} {
+		id, err := tr.RecordRawTCPStream(RawTCPCapture{Host: host, Port: 6379, S2CData: content}, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = id
+	}
+	d, err := tr.DeleteHostExcept(t.Context(), "example.com", cites(ids["cited"], ids["other host"]))
+	if want := (HostDeletion{TCPStreams: 1, KeptTCPStreams: 1}); err != nil || d != want {
+		t.Fatalf("DeleteHostExcept = %+v, %v; want %+v", d, err, want)
+	}
+	assertRecorded(t, tr, true, ids["cited"], ids["other host"])
+	assertRecorded(t, tr, false, ids["drop"])
+	s, err := tr.GetRawTCPStream(ids["cited"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := tr.RawTCPRange(s, RawTCPServerToClient, 0, 0); err != nil || !bytes.Equal(got, content) {
+		t.Errorf("cited content changed: %q, %v", got, err)
 	}
 }
 
@@ -484,12 +519,12 @@ func TestDeleteHostExceptKeepsListedExchanges(t *testing.T) {
 		seedExchange(t, tr, e.id, e.host, "GET", "/", "https://"+e.host+"/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
 	}
 
-	deleted, kept, _, err := tr.DeleteHostExcept(t.Context(), "example.com", cites("keep-1", "other-1"))
+	d, err := tr.DeleteHostExcept(t.Context(), "example.com", cites("keep-1", "other-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deleted != 2 || kept != 1 {
-		t.Fatalf("deleted, kept = %d, %d; want 2, 1", deleted, kept)
+	if d.Exchanges != 2 || d.Kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 2, 1", d.Exchanges, d.Kept)
 	}
 	for id, want := range map[string]bool{"keep-1": true, "drop-1": false, "drop-2": false, "other-1": true} {
 		if got, err := tr.Exists(id); err != nil || got != want {
@@ -514,12 +549,12 @@ func TestDeleteHostExceptRemovesLegacyTreeBesideKeptDBExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deleted, kept, _, err := tr.DeleteHostExcept(t.Context(), "example.com", cites("bound"))
+	d, err := tr.DeleteHostExcept(t.Context(), "example.com", cites("bound"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deleted != 1 || kept != 1 {
-		t.Fatalf("deleted, kept = %d, %d; want 1, 1", deleted, kept)
+	if d.Exchanges != 1 || d.Kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 1, 1", d.Exchanges, d.Kept)
 	}
 	if _, err := os.Stat(filepath.Join(tr.dir, "api.example.com")); !os.IsNotExist(err) {
 		t.Fatalf("legacy tree survived: %v", err)
@@ -545,7 +580,7 @@ func TestDeleteHostExceptKeepsLegacyTreeOfKeptExchange(t *testing.T) {
 	}
 	seedExchange(t, tr, "drop", "api.example.com", "GET", "/x", "https://api.example.com/x", 200, "text/html", 0, 2, "GET /x", nil, "HTTP 200", []byte("ok"))
 
-	if _, _, _, err := tr.DeleteHostExcept(t.Context(), "example.com", cites("bound")); err != nil {
+	if _, err := tr.DeleteHostExcept(t.Context(), "example.com", cites("bound")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(tr.dir, rel, "response.http")); err != nil {
@@ -564,11 +599,11 @@ func TestDeleteHostExceptManyKeptIDs(t *testing.T) {
 	}
 	keep = append(keep, "keep-1")
 
-	deleted, kept, _, err := tr.DeleteHostExcept(t.Context(), "example.com", cites(keep...))
+	d, err := tr.DeleteHostExcept(t.Context(), "example.com", cites(keep...))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deleted != 1 || kept != 1 {
-		t.Fatalf("deleted, kept = %d, %d; want 1, 1", deleted, kept)
+	if d.Exchanges != 1 || d.Kept != 1 {
+		t.Fatalf("deleted, kept = %d, %d; want 1, 1", d.Exchanges, d.Kept)
 	}
 }

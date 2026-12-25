@@ -222,20 +222,23 @@ func makeListFindings(store Store, explorationID int64) Tool {
 	}
 }
 
-// citeFunc is traffic.Cite: it runs record while the exchange cannot be deleted.
+// citeFunc is traffic.Cite: it runs record while the exchange or TCP stream
+// cannot be deleted.
 type citeFunc func(id string, record func() error) error
 
-func makeBindFindingTraffic(store Store, taskID int64, cite citeFunc) Tool {
+var errStreamNoAnswer = errors.New("holds no bytes from the target, so it demonstrates nothing; bind it as baseline or supporting, or bind the stream the target answered in")
+
+func makeBindFindingTraffic(store Store, taskID int64, cite citeFunc, stream func(id string) (*traffic.RawTCPStream, error)) Tool {
 	return Tool{
 		Name:     "bind_finding_traffic",
 		Category: CategoryFindings,
-		Description: "Link a traffic exchange (snapshot) to a finding as evidence. " +
+		Description: "Link a traffic exchange (snapshot) or a raw TCP stream to a finding as evidence. " +
 			"Use traffic_search to find the snapshot_id, read it with traffic_get, then bind it here with a role describing how it supports the finding: " +
 			"proof for the exchange that demonstrates the issue, verification for a repeat of it, baseline for the normal behavior it differs from, supporting for context. " +
-			"An id that was never recorded is refused, but whether the exchange shows the issue is for you to check.",
+			"An id that was never recorded is refused, and so is a stream the target sent nothing in as proof or verification, but whether the traffic shows the issue is for you to check.",
 		Schema: obj(map[string]any{
 			"finding_id":  intp("finding id"),
-			"snapshot_id": str("traffic snapshot id from traffic_search/traffic_get"),
+			"snapshot_id": str("exchange or TCP stream id from traffic_search/traffic_get"),
 			"role":        enm([]string{"baseline", "proof", "verification", "supporting"}, "how this traffic supports the finding (default: supporting)"),
 			"note":        str("optional note about this traffic evidence"),
 		}, "finding_id", "snapshot_id"),
@@ -265,7 +268,18 @@ func makeBindFindingTraffic(store Store, taskID int64, cite citeFunc) Tool {
 			if !validRoles[role] {
 				return errResult(fmt.Sprintf("role %q is not valid (use baseline/proof/verification/supporting)", a.Role)), nil
 			}
+			truncated := false
 			err := cite(snapshotID, func() error {
+				s, err := stream(snapshotID)
+				if err != nil {
+					return err
+				}
+				if s != nil {
+					if len(s.S2CPreview) == 0 && (role == "proof" || role == "verification") {
+						return errStreamNoAnswer
+					}
+					truncated = s.Truncated
+				}
 				existing, err := store.ListFindingTraffic(ctx, findingID)
 				if err != nil {
 					return err
@@ -275,10 +289,17 @@ func makeBindFindingTraffic(store Store, taskID int64, cite citeFunc) Tool {
 			if errors.Is(err, traffic.ErrNotRecorded) {
 				return errResult(fmt.Sprintf("snapshot %q not found in captured traffic; use traffic_search to find a valid id", snapshotID)), nil
 			}
+			if errors.Is(err, errStreamNoAnswer) {
+				return errResult(fmt.Sprintf("TCP stream %s %s", snapshotID, err)), nil
+			}
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
-			return textResult(fmt.Sprintf("traffic %s bound to finding %d as %s", snapshotID, findingID, role)), nil
+			msg := fmt.Sprintf("traffic %s bound to finding %d as %s", snapshotID, findingID, role)
+			if truncated {
+				msg += "; the stream is truncated, so check that the part recorded shows what you cite it for"
+			}
+			return textResult(msg), nil
 		},
 	}
 }

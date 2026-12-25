@@ -41,7 +41,7 @@ func TestSetDatabaseUnconfirmedUntilTheRunEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { tr.Close() })
-		if n, _ := tr.CountRawTCPStreams(""); n == 0 {
+		if n, _ := tr.CountRawTCPStreams(RawTCPFilter{}); n == 0 {
 			if _, err := tr.RecordRawTCPStream(RawTCPCapture{Host: "h", Port: 22}, 0); err != nil {
 				t.Fatal(err)
 			}

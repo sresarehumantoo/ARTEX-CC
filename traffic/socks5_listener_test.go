@@ -140,6 +140,13 @@ func waitStreams(t *testing.T, tr *Traffic, n int) []RawTCPStream {
 			t.Fatal(err)
 		}
 		if len(rows) >= n {
+			for i := range rows {
+				s, err := tr.GetRawTCPStream(rows[i].ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows[i] = *s
+			}
 			return rows
 		}
 		if time.Now().After(deadline) {
@@ -330,7 +337,7 @@ func TestSOCKS5StreamsDeletedWithTraffic(t *testing.T) {
 	if _, _, err := tr.DeleteAll(); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := tr.CountRawTCPStreams(""); n != 0 {
+	if n, _ := tr.CountRawTCPStreams(RawTCPFilter{}); n != 0 {
 		t.Fatalf("%d streams left after DeleteAll", n)
 	}
 	var refs int

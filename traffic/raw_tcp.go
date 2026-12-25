@@ -32,17 +32,70 @@ type RawTCPStream struct {
 	Attribution
 }
 
-// RawTCPFilter narrows ListRawTCPStreams queries.
+// RawTCPIDPrefix starts the id of every raw TCP stream, and of no exchange.
+const RawTCPIDPrefix = "tcp-"
+
+const (
+	RawTCPClientToServer = "c2s"
+	RawTCPServerToClient = "s2c"
+)
+
+// RawTCPFilter narrows ListRawTCPStreams queries. Every filter is combined
+// with AND, and a zero value skips it.
 type RawTCPFilter struct {
-	Host   string
-	Port   int
-	Limit  int
-	Offset int
+	Host     string // as PageQuery.Host
+	Port     int
+	Identity string // as PageQuery.Identity
+	Tag      string // as PageQuery.Tag
+	// Since and Until bound when the stream started; Until is exclusive.
+	Since, Until time.Time
+	Limit        int
+	Offset       int
+}
+
+// where returns the SQL condition of f, empty when it filters nothing.
+func (f RawTCPFilter) where() (string, []any) {
+	var conds []string
+	var args []any
+	add := func(cond string, vs ...any) {
+		conds = append(conds, cond)
+		args = append(args, vs...)
+	}
+	if h := strings.TrimSpace(f.Host); h != "" {
+		host, port, err := normalizeSearchHost(h)
+		if err == nil && (port != "" || strings.Contains(h, "://")) {
+			add("host = ?", host)
+			if port != "" {
+				add("port = ?", port)
+			}
+		} else {
+			add("host LIKE ?", "%"+h+"%")
+		}
+	}
+	if f.Port > 0 {
+		add("port = ?", f.Port)
+	}
+	if id := strings.TrimSpace(f.Identity); id != "" {
+		add("identity LIKE ?", "%"+id+"%")
+	}
+	if cond, ok := tagFilterSQL(f.Tag); ok {
+		add(cond)
+	}
+	if !f.Since.IsZero() {
+		add("started_at >= ?", f.Since.UnixMilli())
+	}
+	if !f.Until.IsZero() {
+		add("started_at < ?", f.Until.UnixMilli())
+	}
+	if len(conds) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
 func (t *Traffic) newRawTCPStreamID(started time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf("tcp-%d-%04d", started.UnixMilli(), n%10000)
+	return fmt.Sprintf(RawTCPIDPrefix+"%d-%04d", started.UnixMilli(), n%10000)
 }
 
 // spillRawDir stores one direction's captured bytes: up to previewCap stays
@@ -220,30 +273,40 @@ FROM raw_tcp_streams WHERE id = ?`, id).Scan(
 	return &s, nil
 }
 
-// ListRawTCPStreams returns raw TCP streams newest-first along with the total
-// count matching the filter.
+// RawTCPRange reads at most length bytes of what was kept of one direction of s
+// from offset, and reports how many were kept. When the file holding them is
+// gone, only the preview in the index is left.
+func (t *Traffic) RawTCPRange(s *RawTCPStream, direction string, offset, length int64) (data []byte, kept int64, err error) {
+	preview, blob := s.C2SPreview, s.C2SBlob
+	switch direction {
+	case RawTCPClientToServer:
+	case RawTCPServerToClient:
+		preview, blob = s.S2CPreview, s.S2CBlob
+	default:
+		return nil, 0, fmt.Errorf("direction %q is not valid (use c2s or s2c)", direction)
+	}
+	if blob != "" {
+		if _, err := t.blobPath(blob); err == nil {
+			return t.BlobRange(blob, offset, length)
+		}
+	}
+	kept = int64(len(preview))
+	offset, length, empty := clampBlobRange(offset, length, kept)
+	if empty {
+		return nil, kept, nil
+	}
+	return preview[offset : offset+length], kept, nil
+}
+
+// ListRawTCPStreams returns raw TCP streams newest-first, without their
+// content, along with the total count matching the filter.
 func (t *Traffic) ListRawTCPStreams(f RawTCPFilter) ([]RawTCPStream, int, error) {
 	if t == nil || t.db == nil {
 		return nil, 0, fmt.Errorf("traffic store unavailable")
 	}
-	var conds []string
-	var args []any
-	if h := strings.ToLower(strings.TrimSpace(f.Host)); h != "" {
-		conds = append(conds, "host = ?")
-		args = append(args, h)
-	}
-	if f.Port > 0 {
-		conds = append(conds, "port = ?")
-		args = append(args, f.Port)
-	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
-	}
-
-	var total int
-	if err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	total, err := t.CountRawTCPStreams(f)
+	if err != nil || total == 0 {
+		return []RawTCPStream{}, 0, err
 	}
 
 	limit := f.Limit
@@ -258,14 +321,13 @@ func (t *Traffic) ListRawTCPStreams(f RawTCPFilter) ([]RawTCPStream, int, error)
 		offset = 0
 	}
 
-	qArgs := append(append([]any{}, args...), limit, offset)
+	where, args := f.where()
 	rows, err := t.db.Query(`
 SELECT id, protocol, host, port, started_at, ended_at, duration_ms,
-       c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob,
-       identity, tag_valid, client_addr
+       c2s_bytes, s2c_bytes, truncated, identity, tag_valid, client_addr
 FROM raw_tcp_streams`+where+`
 ORDER BY started_at DESC, id DESC
-LIMIT ? OFFSET ?`, qArgs...)
+LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -274,38 +336,29 @@ LIMIT ? OFFSET ?`, qArgs...)
 	out := []RawTCPStream{}
 	for rows.Next() {
 		var s RawTCPStream
-		var trunc int
-		var c2sBlob, s2cBlob, identity, client sql.NullString
+		var identity, client sql.NullString
 		var tagValid sql.NullBool
 		if err := rows.Scan(
 			&s.ID, &s.Protocol, &s.Host, &s.Port, &s.StartedAt, &s.EndedAt, &s.DurationMs,
-			&s.C2SBytes, &s.S2CBytes, &trunc, &s.C2SPreview, &c2sBlob, &s.S2CPreview, &s2cBlob,
-			&identity, &tagValid, &client,
+			&s.C2SBytes, &s.S2CBytes, &s.Truncated, &identity, &tagValid, &client,
 		); err != nil {
 			return nil, 0, err
 		}
-		s.Truncated = trunc != 0
-		s.C2SBlob = c2sBlob.String
-		s.S2CBlob = s2cBlob.String
 		s.Attribution = scanAttribution(identity, client, tagValid)
 		out = append(out, s)
 	}
 	return out, total, rows.Err()
 }
 
-// CountRawTCPStreams returns the number of recorded raw TCP streams (all hosts
-// when host is empty, or filtered to one exact host).
-func (t *Traffic) CountRawTCPStreams(host string) (int, error) {
+// CountRawTCPStreams returns the number of recorded raw TCP streams matching the
+// filter.
+func (t *Traffic) CountRawTCPStreams(f RawTCPFilter) (int, error) {
 	if t == nil || t.db == nil {
 		return 0, fmt.Errorf("traffic store unavailable")
 	}
+	where, args := f.where()
 	var n int
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
-		err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`).Scan(&n)
-		return n, err
-	}
-	err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams WHERE host = ?`, h).Scan(&n)
+	err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`+where, args...).Scan(&n)
 	return n, err
 }
 

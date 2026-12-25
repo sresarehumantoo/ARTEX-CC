@@ -30,7 +30,7 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 	reg.Register(makeTrafficTimeline(t))
 	reg.Register(makeTrafficPatterns(t))
 	reg.Register(makeTrafficClear(t, store, explorationID, auditor))
-	reg.Register(makeBindFindingTraffic(store, taskID, t.Cite))
+	reg.Register(makeBindFindingTraffic(store, taskID, t.Cite, t.GetRawTCPStream))
 	reg.Register(makeBindFactTraffic(store, explorationID, func(id string) (string, error) { return exchangeText(t, id) }, t.Cite))
 }
 
@@ -86,6 +86,9 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			"query":         str("URL/metadata substring filter (optional)"),
 			"body_contains": str("full-text body search (min 3 chars; optional)"),
 			"identity":      str("proxy attribution tag label substring, e.g. chat/ (optional; tags are claimed by the client)"),
+			"kind":          enm([]string{"http", "tcp"}, "http for exchanges (default) or tcp for raw TCP streams"),
+			"since":         str("only streams started at or after this RFC 3339 time (optional; kind tcp only)"),
+			"until":         str("only streams started before this RFC 3339 time (optional; kind tcp only)"),
 			"limit":         intp("results per page, default 3, max 10"),
 			"page":          intp("0-based page number for pagination"),
 		}, "host"),
@@ -95,6 +98,9 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 				Query        string `json:"query"`
 				BodyContains string `json:"body_contains"`
 				Identity     string `json:"identity"`
+				Kind         string `json:"kind"`
+				Since        string `json:"since"`
+				Until        string `json:"until"`
 				Limit        int    `json:"limit"`
 				Page         int    `json:"page"`
 			}
@@ -109,6 +115,30 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			}
 			if a.Limit > 10 {
 				a.Limit = 10
+			}
+			switch a.Kind {
+			case "tcp":
+				if a.Query != "" || a.BodyContains != "" {
+					return errResult("query and body_contains search exchanges; find a TCP stream by host, identity, since and until, then read it with traffic_get"), nil
+				}
+				since, err := parseStreamTime("since", a.Since)
+				if err != nil {
+					return errResult(err.Error()), nil
+				}
+				until, err := parseStreamTime("until", a.Until)
+				if err != nil {
+					return errResult(err.Error()), nil
+				}
+				return searchTCPStreams(t, traffic.RawTCPFilter{
+					Host: a.Host, Identity: a.Identity, Since: since, Until: until,
+					Limit: a.Limit, Offset: max(a.Page, 0) * a.Limit,
+				})
+			case "", "http":
+				if a.Since != "" || a.Until != "" {
+					return errResult("since and until filter TCP streams; pass kind tcp with them"), nil
+				}
+			default:
+				return errResult(fmt.Sprintf("kind %q is not valid (use http or tcp)", a.Kind)), nil
 			}
 			results, _, err := t.Page(traffic.PageQuery{
 				Host:     a.Host,
@@ -133,7 +163,15 @@ func makeTrafficSearch(t *traffic.Traffic) Tool {
 			for i, m := range results {
 				out[i] = row{ID: m.ID, Method: m.Method, URL: m.URL, Status: m.Status, RespLen: m.RespLen, Attribution: m.Attribution}
 			}
-			return jsonResult(map[string]any{"count": len(out), "results": out})
+			res := map[string]any{"count": len(out), "results": out}
+			streams, err := t.CountRawTCPStreams(traffic.RawTCPFilter{Host: a.Host})
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+			if streams > 0 {
+				res["tcp_streams"] = streams
+			}
+			return jsonResult(res)
 		},
 	}
 }
@@ -145,17 +183,33 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 		Description: traffic.TrafficGetDescription,
 		ReadOnly:    true,
 		Schema: obj(map[string]any{
-			"id": str("exchange id from traffic_search"),
+			"id":        str("exchange or TCP stream id from traffic_search"),
+			"direction": enm([]string{traffic.RawTCPClientToServer, traffic.RawTCPServerToClient}, "TCP stream only: read just what the client sent (c2s) or the server sent (s2c); default both"),
+			"offset":    intp("TCP stream only: byte offset to start reading each direction at (default 0)"),
+			"limit":     intp("TCP stream only: bytes to read of each direction, max 8192 (default 8192)"),
 		}, "id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
-				ID string `json:"id"`
+				ID        string `json:"id"`
+				Direction string `json:"direction"`
+				Offset    int64  `json:"offset"`
+				Limit     int64  `json:"limit"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
 			}
 			if strings.TrimSpace(a.ID) == "" {
 				return errResult("id is required"), nil
+			}
+			stream, err := t.GetRawTCPStream(strings.TrimSpace(a.ID))
+			if err != nil {
+				return errResult(err.Error()), nil
+			}
+			if stream != nil {
+				return readTCPStream(t, stream, a.Direction, a.Offset, a.Limit)
+			}
+			if a.Direction != "" || a.Offset != 0 || a.Limit != 0 {
+				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction, offset and limit read only those; read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
 			}
 
 			rewritten, ruleIDs, _ := t.RewriteInfo(a.ID)
@@ -416,7 +470,7 @@ func makeTrafficHosts(t *traffic.Traffic) Tool {
 	return Tool{
 		Name:        "traffic_hosts",
 		Category:    CategoryTraffic,
-		Description: "List all recorded target hosts with their exchange counts, most recent activity first.",
+		Description: "List all recorded target hosts with their exchange counts (count) and raw TCP stream counts (tcp_streams, when there are any), most recent activity first.",
 		ReadOnly:    true,
 		Schema:      obj(map[string]any{}),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
@@ -565,9 +619,9 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 	return Tool{
 		Name:     "traffic_clear",
 		Category: CategoryTraffic,
-		Description: "Delete captured traffic for a given host substring: exchanges and raw TCP streams the SOCKS5 listener recorded. Exchanges cited as evidence are kept: those bound to a finding (bind_finding_traffic) or a fact (bind_fact_traffic), and those whose id a coverage entry, finding, graph node, target change, credential note, scope reason or constraint names, in any engagement. " +
+		Description: "Delete captured traffic for a given host substring: exchanges and raw TCP streams the SOCKS5 listener recorded. Traffic cited as evidence is kept: exchanges and streams bound to a finding (bind_finding_traffic), exchanges bound to a fact (bind_fact_traffic), and those whose id a coverage entry, finding, graph node, target change, credential note, scope reason or constraint names, in any engagement. " +
 			"Every call is recorded in the activity log and emits an audit.tamper alert to the agent audit stream, with the host pattern, what was deleted and kept, and the caller identity, whether or not it succeeds. " +
-			"Returns the number of deleted and kept exchanges and of deleted TCP streams.",
+			"Returns the number of deleted and kept exchanges, and of deleted and kept TCP streams.",
 		Schema: obj(map[string]any{
 			"host": str("host substring to match for deletion"),
 		}, "host"),
@@ -582,7 +636,7 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 			if host == "" {
 				return errResult("host is required"), nil
 			}
-			n, kept, streams, err := t.DeleteHostExcept(ctx, host, func(ctx context.Context) ([]string, error) {
+			d, err := t.DeleteHostExcept(ctx, host, func(ctx context.Context) ([]string, error) {
 				id, err := store.DatabaseID(ctx)
 				if err != nil {
 					return nil, err
@@ -592,16 +646,17 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 				}
 				return store.CitedTraffic(ctx)
 			})
-			logTrafficClear(ctx, store, explorationID, host, n, kept, streams, err)
-			auditTrafficClear(ctx, auditor, host, n, kept, streams, err)
+			logTrafficClear(ctx, store, explorationID, host, d, err)
+			auditTrafficClear(ctx, auditor, host, d, err)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
 			return jsonResult(map[string]any{
-				"deleted":             n,
-				"deleted_tcp_streams": streams,
+				"deleted":             d.Exchanges,
+				"deleted_tcp_streams": d.TCPStreams,
 				"host":                host,
-				"kept_as_evidence":    kept,
+				"kept_as_evidence":    d.Kept,
+				"kept_tcp_streams":    d.KeptTCPStreams,
 			})
 		},
 	}
@@ -609,9 +664,9 @@ func makeTrafficClear(t *traffic.Traffic, store Store, explorationID int64, audi
 
 // logTrafficClear records a traffic_clear call. A failure to log is reported
 // but does not change the result: the deletion has already happened.
-func logTrafficClear(ctx context.Context, store Store, explorationID int64, host string, deleted, kept, streams int64, clearErr error) {
-	summary := fmt.Sprintf("traffic_clear %q: deleted %d exchanges%s, kept %d cited as evidence", host, deleted, streamsDeleted(streams), kept)
-	detail := fmt.Sprintf("host pattern %q; deleted %d; deleted %d TCP streams; kept %d exchanges cited as evidence", host, deleted, streams, kept)
+func logTrafficClear(ctx context.Context, store Store, explorationID int64, host string, d traffic.HostDeletion, clearErr error) {
+	summary := clearSummary(host, d)
+	detail := fmt.Sprintf("host pattern %q; deleted %d; deleted %d TCP streams; kept %d exchanges and %d TCP streams cited as evidence", host, d.Exchanges, d.TCPStreams, d.Kept, d.KeptTCPStreams)
 	if clearErr != nil {
 		summary = fmt.Sprintf("traffic_clear %q failed", host)
 		detail += "; error: " + clearErr.Error()
@@ -627,20 +682,24 @@ func logTrafficClear(ctx context.Context, store Store, explorationID int64, host
 	}
 }
 
-// streamsDeleted is the clause a traffic_clear summary gives deleted TCP
-// streams, empty when there were none.
-func streamsDeleted(n int64) string {
+func clearSummary(host string, d traffic.HostDeletion) string {
+	return fmt.Sprintf("traffic_clear %q: deleted %d exchanges%s, kept %d%s cited as evidence", host, d.Exchanges, andStreams(d.TCPStreams), d.Kept, andStreams(d.KeptTCPStreams))
+}
+
+// andStreams is the clause a traffic_clear summary gives TCP streams, empty
+// when there were none.
+func andStreams(n int64) string {
 	if n == 0 {
 		return ""
 	}
 	return fmt.Sprintf(" and %d TCP streams", n)
 }
 
-func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, deleted, kept, streams int64, clearErr error) {
+func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d traffic.HostDeletion, clearErr error) {
 	if auditor == nil {
 		return
 	}
-	body := fmt.Sprintf("traffic_clear %q: deleted %d exchanges%s, kept %d cited as evidence", host, deleted, streamsDeleted(streams), kept)
+	body := clearSummary(host, d)
 	a := audit.Alert{
 		Rule:     audit.Rule{Name: "audit.tamper", Description: "Tool call removed recorded traffic", Category: "audit"},
 		Severity: audit.AlertHigh,
@@ -650,12 +709,15 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 	attrs := map[string]any{
 		"gen_ai.tool.name":                 "traffic_clear",
 		"artex.traffic.host":               host,
-		"artex.traffic.deleted":            deleted,
-		"artex.traffic.kept":               kept,
+		"artex.traffic.deleted":            d.Exchanges,
+		"artex.traffic.kept":               d.Kept,
 		"artex.attribution.identity_trust": "none",
 	}
-	if streams > 0 {
-		attrs["artex.traffic.deleted_tcp_streams"] = streams
+	if d.TCPStreams > 0 {
+		attrs["artex.traffic.deleted_tcp_streams"] = d.TCPStreams
+	}
+	if d.KeptTCPStreams > 0 {
+		attrs["artex.traffic.kept_tcp_streams"] = d.KeptTCPStreams
 	}
 	if a.Identity != "" {
 		attrs["artex.attribution.identity_trust"] = "verified"

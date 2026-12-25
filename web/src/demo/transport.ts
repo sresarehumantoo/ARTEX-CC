@@ -207,6 +207,8 @@ function handleGet(url: URL): Response {
       return json(assetsPage(sp))
     case '/api/traffic':
       return json(trafficPage(sp))
+    case '/api/traffic/streams':
+      return json({ rows: [], total: 0 })
     case '/api/activity':
       return json(activity(sp))
     case '/api/logs':

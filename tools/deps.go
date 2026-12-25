@@ -90,8 +90,8 @@ type Store interface {
 	// ListFindingTrafficByFinding returns the bindings of each of findingIDs
 	// in one query, keyed by finding id; a finding with none has no key.
 	ListFindingTrafficByFinding(ctx context.Context, findingIDs []int64) (map[int64][]TrafficBinding, error)
-	// CitedTraffic returns the id of every recorded exchange that a finding,
-	// fact or other record in any engagement relies on. Whatever deletes
+	// CitedTraffic returns the id of every recorded exchange and raw TCP stream
+	// that a finding, fact or other record in any engagement relies on. Whatever deletes
 	// traffic must keep these.
 	CitedTraffic(ctx context.Context) ([]string, error)
 	// DatabaseID returns the random id of the database.
@@ -628,7 +628,8 @@ type ReportFinding struct {
 	Location FindingLocation `json:"location,omitzero"`
 }
 
-// TrafficBinding links a finding to a captured traffic exchange used as evidence.
+// TrafficBinding links a finding to a captured exchange or raw TCP stream used
+// as evidence.
 type TrafficBinding struct {
 	ID         int64  `json:"id"`
 	FindingID  int64  `json:"finding_id"`

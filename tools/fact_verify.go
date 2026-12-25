@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 // FactVerifiedTraffic is the fact payload key bind_fact_traffic sets to the
@@ -91,7 +93,8 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 			"On a match the fact is marked verified, and a tool_output or target_response fact with no confidence becomes observed; " +
 			"prove_goal accepts a fact only when it is verified this way or with bind_fact_evidence, " +
 			"or when it is operator_input whose summary an operator hint contains. " +
-			"Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id.",
+			"Quote the exchange exactly in record_fact's evidence, then call this with the traffic_search id. " +
+			"A raw TCP stream (tcp- id) cannot verify a fact: run the session with capture_command_output and use bind_fact_evidence, or report a finding and bind the stream to it.",
 		Schema: obj(map[string]any{
 			"fact_id":    intp("fact node id"),
 			"traffic_id": str("exchange id from traffic_search/traffic_get whose request or response contains the fact's evidence"),
@@ -108,6 +111,9 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 			trafficID := strings.TrimSpace(a.TrafficID)
 			if factID <= 0 || trafficID == "" {
 				return errResult("fact_id and traffic_id are required"), nil
+			}
+			if strings.HasPrefix(trafficID, traffic.RawTCPIDPrefix) {
+				return errResult(fmt.Sprintf("%s is a raw TCP stream, which cannot verify a fact: a service such as a shell sends back what the client typed. Run the session with capture_command_output and verify the fact with bind_fact_evidence, or report a finding and bind the stream to it with bind_finding_traffic", trafficID)), nil
 			}
 			node, err := store.ExplorationNode(ctx, explorationID, factID)
 			if err != nil || node == nil || node.Kind != KindFact {
