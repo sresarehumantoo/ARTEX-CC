@@ -75,7 +75,7 @@ func (h *hostClaudeCache) get(ctx context.Context, force bool, check func(contex
 		if c == nil || (isClosed(c.done) && !c.usable(asked, force)) {
 			c = &hostClaudeCheck{started: time.Now(), done: make(chan struct{})}
 			h.cur = c
-			go c.run(check)
+			go c.run(context.WithoutCancel(ctx), check)
 		}
 		h.mu.Unlock()
 		select {
@@ -89,10 +89,10 @@ func (h *hostClaudeCache) get(ctx context.Context, force bool, check func(contex
 	}
 }
 
-// run does not use the context of the request that started it, since others
-// may be waiting for the result too.
-func (c *hostClaudeCheck) run(check func(context.Context) HostClaudeStatus) {
-	ctx, cancel := context.WithTimeout(context.Background(), claudeStatusTimeout)
+// run must not be canceled with the request that started it, since others may
+// be waiting for the result too.
+func (c *hostClaudeCheck) run(ctx context.Context, check func(context.Context) HostClaudeStatus) {
+	ctx, cancel := context.WithTimeout(ctx, claudeStatusTimeout)
 	defer cancel()
 	c.status = check(ctx)
 	c.finished = time.Now()
