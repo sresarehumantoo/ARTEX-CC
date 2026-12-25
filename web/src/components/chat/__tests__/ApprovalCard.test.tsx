@@ -9,11 +9,11 @@ const { ApprovalCard } = await import('../ApprovalCard')
 
 afterEach(() => vi.unstubAllGlobals())
 
-function renderCard(status: string, level: 'low' | 'high' = 'low') {
+function renderCard(status: string, level: 'low' | 'high' = 'low', decidedBy = '') {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (init?.method === 'POST') return Promise.resolve(new Response(JSON.stringify({ id: 'a1', status: 'approved' }), { status: 200 }))
-    if (url.startsWith('/api/approvals')) return Promise.resolve(new Response(JSON.stringify([{ id: 'a1', status }]), { status: 200 }))
+    if (url.startsWith('/api/approvals')) return Promise.resolve(new Response(JSON.stringify([{ id: 'a1', status, decided_by: decidedBy }]), { status: 200 }))
     return Promise.resolve(new Response('{}', { status: 200 }))
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -70,6 +70,15 @@ describe('ApprovalCard', () => {
     renderCard('expired')
     expect(await screen.findByText('Expired')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
+  it.each([
+    ['timeout', /^Nobody decided in time/],
+    ['stopped', /^The conversation was stopped/],
+    ['', /^ARTEX stopped waiting/],
+  ])('says why an approval expired (%s)', async (decidedBy, text) => {
+    renderCard('expired', 'low', decidedBy)
+    expect(await screen.findByText(text)).toHaveTextContent(/did not run\.$/)
   })
 
   it('says when the outcome is unknown', async () => {

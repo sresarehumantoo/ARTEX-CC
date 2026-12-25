@@ -17,7 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The sidebar is denser, becomes a drawer on phones and no longer takes width there. The header shows when the connection to the server drops, and pages reload their data when it returns.
 - Data pages share one header, table layout and loading, empty and error states, fit phones, and mark values and rows that change while you watch.
 - Chat on phones shows either the conversation list or the conversation, with a way back.
-- Approving a high-risk command in chat takes a second click.
+- Approving a high-risk call takes a second click, in chat and on the Intercept page, which shows the whole call first.
 - The graph keeps its layout and your view when nodes change, and opens fitted to the window.
 - Notifications appear at the top of the window, clear of the chat composer.
 - Animations follow the system's reduced motion setting, and the saved theme applies before the first paint.
@@ -29,6 +29,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.
 - A message sent while Claude was working now shows the conversation as running during its own turn. It showed as idle, so a wrap-up did not count it as busy.
+- An approval given just as its time runs out lets the call run. The call was refused but recorded as approved. One given as the conversation stops no longer reads as allowed to run.
+- An expired approval in chat says whether time ran out, the conversation was stopped or the server stopped waiting. It always said nobody had decided in time.
 - The graph no longer stutters when zooming changes how much detail the cards show, and zooming is smoother while intents are running.
 - The Traffic detail pane can be closed, and filters in the page address apply on first load.
 - Links to a finding or an asset open it even when it is not on the loaded page or the page is already open.

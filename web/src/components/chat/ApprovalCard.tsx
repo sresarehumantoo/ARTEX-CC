@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ChatApproval } from '../../lib/chat-types'
-import { approvalPollInterval, decideApproval, getApprovals, type Approval, type ApprovalStatus } from '../../lib/api/intercept'
+import { approvalPollInterval, decideApproval, getApprovals, type Approval } from '../../lib/api/intercept'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { StatusBadge } from '../StatusBadge'
@@ -14,11 +14,19 @@ import { formatDuration, useElapsed } from './duration'
 const approvalsKey = ['approvals']
 const TOUCH = 'pointer-coarse:h-10 pointer-coarse:px-4'
 
-const OUTCOMES: Partial<Record<ApprovalStatus, string>> = {
-  approved: 'This call was allowed to run.',
-  denied: 'This call did not run.',
-  expired: 'Nobody decided in time, so this call did not run.',
-  unknown: 'ARTEX lost track of this request, so check whether the call ran.',
+function outcome(approval: Approval | undefined) {
+  switch (approval?.status) {
+    case 'approved':
+      return 'This call was allowed to run.'
+    case 'denied':
+      return 'This call did not run.'
+    case 'expired':
+      if (approval.decided_by === 'timeout') return 'Nobody decided in time, so this call did not run.'
+      if (approval.decided_by === 'stopped') return 'The conversation was stopped while this call waited, so it did not run.'
+      return 'ARTEX stopped waiting for a decision, for example because it restarted, so this call did not run.'
+    default:
+      return 'ARTEX lost track of this request, so check whether the call ran.'
+  }
 }
 
 export function useApprovals(enabled: boolean) {
@@ -34,8 +42,8 @@ function Waiting({ since }: { since: string }) {
   return <span className="tabular-nums">Waiting {formatDuration(Math.max(1000, useElapsed(since)))}</span>
 }
 
-function Request({ approval }: { approval: ChatApproval }) {
-  const input = approval.input ?? {}
+export function ApprovalRequest({ input: given }: { input?: Record<string, unknown> | null }) {
+  const input = given ?? {}
   const command = typeof input.command === 'string' ? input.command : undefined
   const description = typeof input.description === 'string' ? input.description : undefined
   const text = command ?? JSON.stringify(input, null, 2)
@@ -125,7 +133,7 @@ export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?
         </span>
       </div>
 
-      <Request approval={approval} />
+      <ApprovalRequest input={approval.input} />
 
       {pending ? (
         <>
@@ -175,7 +183,7 @@ export function ApprovalCard({ approval, time }: { approval: ChatApproval; time?
           </div>
         </>
       ) : (
-        <p className="text-xs text-muted-foreground">{OUTCOMES[status]}</p>
+        <p className="text-xs text-muted-foreground">{outcome(found)}</p>
       )}
     </div>
   )

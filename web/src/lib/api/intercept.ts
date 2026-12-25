@@ -24,7 +24,7 @@ export interface Approval {
   id: string
   conversation_id: string
   tool_name: string
-  tool_input: unknown
+  tool_input: Record<string, unknown> | null
   rule_id: string
   risk?: RiskReport
   status: ApprovalStatus

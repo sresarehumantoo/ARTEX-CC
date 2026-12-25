@@ -19,6 +19,7 @@ import {
 import { toneClasses, type Tone } from '../lib/status'
 import { truncate } from '../lib/format'
 import { cn } from '../lib/utils'
+import { ApprovalRequest } from '../components/chat/ApprovalCard'
 import { ApprovalTimeLeft } from '../components/chat/ApprovalTimeLeft'
 import { EmptyState, ErrorNotice } from '../components/DataStates'
 import { Page, PageHeader } from '../components/layout/PageHeader'
@@ -376,7 +377,7 @@ function ApprovalRow({
               className="bg-emerald-700 text-white hover:bg-emerald-700/90"
               onClick={() => onDecide?.(approval.id, 'approve')}
             >
-              Approve
+              {approval.risk?.level === 'high' ? 'Approve...' : 'Approve'}
             </Button>
             <Button size="sm" variant="destructive" disabled={busy} onClick={() => onDecide?.(approval.id, 'deny')}>
               Deny
@@ -395,6 +396,7 @@ function ApprovalRow({
 function ApprovalsTab() {
   const queryClient = useQueryClient()
   const [filter, setFilter] = useState<ApprovalFilter>('all')
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['approvals'],
     queryFn: () => getApprovals(),
@@ -413,6 +415,7 @@ function ApprovalsTab() {
   const byNewest = (a: Approval, b: Approval) => b.created_at.localeCompare(a.created_at)
   const pending = (data ?? []).filter(a => a.status === 'pending').sort(byNewest)
   const decided = (data ?? []).filter(a => a.status !== 'pending').sort(byNewest)
+  const confirming = pending.find(a => a.id === confirmingId)
   const rows = filter === 'pending' ? pending : filter === 'decided' ? decided : [...pending, ...decided]
 
   return (
@@ -464,12 +467,37 @@ function ApprovalsTab() {
                   key={a.id}
                   approval={a}
                   busy={decide.isPending}
-                  onDecide={(id, action) => decide.mutate({ id, action })}
+                  onDecide={(id, action) =>
+                    action === 'approve' && a.risk?.level === 'high' ? setConfirmingId(id) : decide.mutate({ id, action })
+                  }
                 />
               ))}
             </TableBody>
           </Table>
         </ScrollTable>
+      )}
+
+      {confirming && (
+        <AlertDialog open onOpenChange={open => !open && setConfirmingId(null)}>
+          <AlertDialogContent className="data-[size=default]:sm:max-w-lg">
+            <AlertDialogHeader>
+              <AlertDialogTitle>Run this high-risk {confirming.tool_name} call?</AlertDialogTitle>
+              <AlertDialogDescription>{confirming.risk?.reasons?.join('; ')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <div className="min-w-0 text-sm">
+              <ApprovalRequest input={confirming.tool_input} />
+            </div>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Go back</AlertDialogCancel>
+              <AlertDialogAction
+                className="bg-rose-700 text-white hover:bg-rose-800"
+                onClick={() => decide.mutate({ id: confirming.id, action: 'approve' })}
+              >
+                Run this high-risk call
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
     </div>
   )
