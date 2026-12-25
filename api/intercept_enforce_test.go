@@ -210,6 +210,72 @@ func TestApprovalEndsWhenTheHookGoesAway(t *testing.T) {
 	}
 }
 
+func TestApprovalDecidedAsTheWaitEnds(t *testing.T) {
+	for _, c := range []struct {
+		name, end, decision, want, status, by string
+	}{
+		{"approved at the timeout", "timeout", "approved", "allow", "approved", "web-ui"},
+		{"denied at the timeout", "timeout", "denied", "deny", "denied", "web-ui"},
+		{"approved at a stop", "stop", "approved", "deny", "expired", "stopped"},
+		{"denied at a stop", "stop", "denied", "deny", "denied", "web-ui"},
+		{"approved as the hook goes away", "disconnect", "approved", "deny", "unknown", "disconnected"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			timeout := time.Hour
+			if c.end == "timeout" {
+				timeout = time.Second
+			}
+			h := newHookHarness(t, WithApprovalTimeout(timeout))
+			rules := []InterceptRule{{ID: "r1", Pattern: "Write", Scope: "tool_name", Action: "ask", Enabled: true}}
+			if err := h.a.files.WriteJSON(interceptRulesPath, rules); err != nil {
+				t.Fatal(err)
+			}
+			id := h.startBusy(t)
+			h.rc(id).stopping.Store(c.end == "stop")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/runner/pretooluse", strings.NewReader(`{"tool_name":"Write","tool_input":{}}`))
+			req.Header.Set(scopeTokenHdr, h.r.HookToken(id))
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				h.a.RunnerHookHandler().ServeHTTP(rec, req)
+				close(done)
+			}()
+			waitFor(t, func() bool {
+				list, _ := h.a.loadApprovals()
+				return len(list) == 1
+			})
+
+			// Holding the lock keeps the ended wait from closing the approval
+			// until the decision is recorded, as when the two land together.
+			interceptMu.Lock()
+			list, _ := h.a.loadApprovals()
+			if c.end != "timeout" {
+				cancel()
+			}
+			time.Sleep(time.Until(list[0].CreatedAt.Add(1300 * time.Millisecond)))
+			list[0].Status, list[0].DecidedBy = c.decision, "web-ui"
+			err := h.a.files.WriteJSON(approvalsPath, list)
+			h.a.approvals.notify(list[0].ID, c.decision)
+			interceptMu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-done
+
+			var d hookDecision
+			if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil || d.Decision != c.want {
+				t.Errorf("%d %s, want decision %s", rec.Code, rec.Body.String(), c.want)
+			}
+			list, _ = h.a.loadApprovals()
+			if list[0].Status != c.status || list[0].DecidedBy != c.by {
+				t.Errorf("approval = %s by %s, want %s by %s", list[0].Status, list[0].DecidedBy, c.status, c.by)
+			}
+		})
+	}
+}
+
 func TestUsageGateCoversWebAndStateChangingArtexTools(t *testing.T) {
 	h := newHookHarness(t, WithToolList([]tools.Tool{{Name: "start_intent"}, {Name: "graph_overview", ReadOnly: true}}),
 		WithGateTools([]tools.Tool{{Name: "list_sessions", ReadOnly: true}, {Name: "switch_engagement"}}))

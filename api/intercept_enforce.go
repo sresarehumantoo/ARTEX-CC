@@ -1550,18 +1550,27 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 	}
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
-	stopped := func() (hookDecision, error) {
-		a.closeApproval(ap.ID, "expired", "stopped")
-		return deny("The conversation was stopped while this " + call.ToolName + " call waited for approval."), nil
-	}
-	select {
-	case status := <-wake:
+	decided := func(status string) (hookDecision, error) {
 		if status == "approved" {
 			return hookDecision{Decision: "allow"}, nil
 		}
 		return deny("The operator denied this " + call.ToolName + " call."), nil
+	}
+	stopped := func() (hookDecision, error) {
+		a.closeApproval(ap.ID, "expired", "stopped", "pending", "approved")
+		return deny("The conversation was stopped while this " + call.ToolName + " call waited for approval."), nil
+	}
+	select {
+	case status := <-wake:
+		return decided(status)
 	case <-t.C:
-		a.closeApproval(ap.ID, "expired", "timeout")
+		a.closeApproval(ap.ID, "expired", "timeout", "pending")
+		// A decision recorded before the close has already been sent to wake.
+		select {
+		case status := <-wake:
+			return decided(status)
+		default:
+		}
 		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. Ask the operator before trying it again.", timeout, call.ToolName)), nil
 	case <-done:
 		return stopped()
@@ -1569,12 +1578,14 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		if runner.stopping(call.Conversation) {
 			return stopped()
 		}
-		a.closeApproval(ap.ID, "unknown", "disconnected")
+		a.closeApproval(ap.ID, "unknown", "disconnected", "pending", "approved")
 		return deny("The approval request was abandoned."), nil
 	}
 }
 
-func (a *API) closeApproval(id, status, by string) {
+// closeApproval ends an approval whose status is one of from. A call that can no
+// longer run replaces "approved" too, so the record never says it was allowed.
+func (a *API) closeApproval(id, status, by string, from ...string) {
 	interceptMu.Lock()
 	defer interceptMu.Unlock()
 	list, err := a.loadApprovals()
@@ -1582,7 +1593,7 @@ func (a *API) closeApproval(id, status, by string) {
 		return
 	}
 	for i := range list {
-		if list[i].ID == id && list[i].Status == "pending" {
+		if list[i].ID == id && slices.Contains(from, list[i].Status) {
 			list[i].Status = status
 			list[i].DecidedBy = by
 			list[i].DecidedAt = time.Now().UTC().Format(time.RFC3339)
