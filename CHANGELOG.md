@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The web UI asks you to sign in to Claude when no account is signed in. Chat and the Dashboard say so and open the sign-in form in one click, and you return to Chat when it is done. A conversation whose turn fails on its credentials says why and offers another signed-in account.
 - **Settings > Claude accounts** shows whether the server's own `claude` login works, with a **Check** button, and any account can be made the default for new conversations. `GET /api/claude/accounts/host` returns that status and `POST /api/claude/accounts/host/refresh` checks it again. Each Settings tab has its own address, such as `/settings?tab=accounts`.
 - Chat: messages can be sent while Claude works, a **Jump to latest** button returns to the end of the transcript, tool calls show their state and duration, and code and results have copy buttons.
+- Chat: a button in the header ends the `claude` process of an idle conversation; the next message resumes its session. Conversations return `process_running`.
 - Pending approvals show the time left to decide, in chat and on the Intercept page's Approvals tab, and stand out in the last minute. `GET /api/approvals` returns `expires_at`, and `expires_in_ms` while a call waits.
 - Graph: search, filters by kind and state, arrow keys to move between nodes, and the path that led to a selected node. The asset graph links services and endpoints to their hosts.
 - The shortcuts help lists the graph keys, and the login and setup forms can show the password.
@@ -32,6 +33,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Deleting conversations in the web UI works again. The per-conversation menu and multi-select both send one `DELETE /api/conversations` request, which had no route and failed silently; the route now removes each id and returns 204.
+- Picking another model in a chat takes effect with the next message once the current turn is over: the conversation's `claude` process restarts on it and resumes the session. The pick was ignored while the process lived, though the header showed the new model. The composer now says when the new model takes over.
+- A chat message sent while the conversation's process was stopping no longer gets lost, and a held conversation that cannot be resumed says so in its transcript.
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.
 - A message sent while Claude was working now shows the conversation as running during its own turn. It showed as idle, so a wrap-up did not count it as busy.

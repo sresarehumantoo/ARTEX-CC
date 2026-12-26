@@ -59,6 +59,12 @@ type Runner struct {
 	hub       *Hub
 	mu        sync.Mutex
 	processes map[string]*runningConv
+	// restarting holds the conversations between their old process and the
+	// next one, which keep their place under the limit.
+	restarting map[string]bool
+	// sending has a *sync.Mutex per conversation, held from Start to the end
+	// of Send, so no other send restarts the process in between.
+	sending   sync.Map
 	afterExit func(id string)
 	release   func(ctx context.Context, holder string) (int64, error)
 	onAlert   func(Alert)
@@ -95,6 +101,16 @@ type runningConv struct {
 	stderr    *limitedBuffer
 	started   time.Time
 	lastCost  float64
+	// pickedModel and pickedAgent are what Start was called with.
+	pickedModel string
+	pickedAgent string
+	// keepClaims is set when the process is replaced at once, by one with
+	// the same identity.
+	keepClaims atomic.Bool
+	// turnEnded is when the last turn ended, in Unix nanoseconds, and
+	// overlapped whether a message was sent during a turn.
+	turnEnded  atomic.Int64
+	overlapped atomic.Bool
 	// readUsage is set once the runner has acted on the process's first
 	// rate limit reading.
 	readUsage atomic.Bool
@@ -138,12 +154,13 @@ func NewRunner(claudeBin, mcpConfig, dataDir string, maxConversations int) *Runn
 		dataDir = abs
 	}
 	return &Runner{
-		claudeBin: claudeBin,
-		mcpConfig: mcpConfig,
-		dataDir:   dataDir,
-		maxConvs:  maxConversations,
-		processes: make(map[string]*runningConv),
-		now:       time.Now,
+		claudeBin:  claudeBin,
+		mcpConfig:  mcpConfig,
+		dataDir:    dataDir,
+		maxConvs:   maxConversations,
+		processes:  make(map[string]*runningConv),
+		restarting: make(map[string]bool),
+		now:        time.Now,
 	}
 }
 
@@ -426,12 +443,76 @@ func (r *Runner) stopping(id string) bool {
 	return rc == nil || rc.stopping.Load()
 }
 
+// lockSend makes the caller the only one sending to the conversation until it
+// calls the returned func.
+func (r *Runner) lockSend(id string) func() {
+	mu := r.sendLock(id)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (r *Runner) sendLock(id string) *sync.Mutex {
+	mu, _ := r.sending.LoadOrStore(id, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
+// queuedTurnGrace is how long after a turn's end claude may still be about to
+// start one for a message sent during it.
+const queuedTurnGrace = 3 * time.Second
+
+// queuedTurnWait is how long to wait before the process counts as idle.
+func (rc *runningConv) queuedTurnWait() time.Duration {
+	if !rc.overlapped.Load() {
+		return 0
+	}
+	return time.Until(time.Unix(0, rc.turnEnded.Load()).Add(queuedTurnGrace))
+}
+
+// Start makes sure the conversation has a process. One started with another
+// model or agent is replaced by one that resumes the session, unless it is in
+// a turn, which would be lost.
 func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt string) error {
+	replaced, err := r.start(ctx, id, model, agent, systemPrompt)
+	if err != nil && replaced {
+		r.releaseClaims(id, ReleaseExited)
+	}
+	return err
+}
+
+func (r *Runner) start(ctx context.Context, id, model, agent, systemPrompt string) (replaced bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	pickedModel, pickedAgent := model, agent
+	notice := ""
 	for old := r.processes[id]; old != nil; old = r.processes[id] {
-		if !old.exited.Load() {
-			return nil
+		if !old.exited.Load() && !old.stopping.Load() {
+			if old.pickedModel == model && old.pickedAgent == agent {
+				return false, nil
+			}
+			conv, err := r.store.Get(id)
+			if err != nil {
+				return false, err
+			}
+			if conv.Status == ChatStatusRunning {
+				return false, nil
+			}
+			if wait := old.queuedTurnWait(); wait > 0 {
+				r.mu.Unlock()
+				select {
+				case <-old.done:
+				case <-time.After(min(wait, 100*time.Millisecond)):
+				}
+				r.mu.Lock()
+				continue
+			}
+			replaced, notice = true, restartNotice(old, model, agent, conv.Health)
+			r.restarting[id] = true
+			defer delete(r.restarting, id)
+			old.keepClaims.Store(true)
+			r.mu.Unlock()
+			r.stopProcess(id)
+			r.mu.Lock()
+			continue
 		}
 		// Wait out the old pump's final writes so they cannot overwrite the new process's status.
 		r.mu.Unlock()
@@ -439,7 +520,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		r.mu.Lock()
 	}
 	if r.shuttingDown.Load() {
-		return ErrShuttingDown
+		return replaced, ErrShuttingDown
 	}
 	var settings LLMSettings
 	if r.settings != nil {
@@ -449,20 +530,20 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	if settings.MaxConversations > 0 {
 		maxConvs = settings.MaxConversations
 	}
-	if len(r.processes) >= maxConvs {
-		return ErrRunnerAtCapacity
+	if !replaced && r.slotsTaken() >= maxConvs {
+		return replaced, ErrRunnerAtCapacity
 	}
 	conv, err := r.store.Get(id)
 	if err != nil {
-		return err
+		return replaced, err
 	}
 	baseEnv := os.Environ()
 	if conv.AccountID != "" {
 		if r.accounts == nil {
-			return fmt.Errorf("claude account %s: %w", conv.AccountID, ErrClaudeAccountNotFound)
+			return replaced, fmt.Errorf("claude account %s: %w", conv.AccountID, ErrClaudeAccountNotFound)
 		}
 		if baseEnv, err = r.accounts.Environ(baseEnv, conv.AccountID); err != nil {
-			return fmt.Errorf("claude account %s: %w", conv.AccountID, err)
+			return replaced, fmt.Errorf("claude account %s: %w", conv.AccountID, err)
 		}
 	}
 
@@ -478,14 +559,14 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	}
 	workDir, err := r.workspace(id)
 	if err != nil {
-		return fmt.Errorf("create conversation workspace: %w", err)
+		return replaced, fmt.Errorf("create conversation workspace: %w", err)
 	}
 	if err := r.prepareShell(id); err != nil {
-		return fmt.Errorf("write conversation shell: %w", err)
+		return replaced, fmt.Errorf("write conversation shell: %w", err)
 	}
 	settingsFile, err := r.writeWorkspaceSettings(id)
 	if err != nil {
-		return fmt.Errorf("write conversation settings: %w", err)
+		return replaced, fmt.Errorf("write conversation settings: %w", err)
 	}
 	mcpConfig := r.mcpConfig
 	started := false
@@ -499,7 +580,7 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	}()
 	if r.signer != nil {
 		if mcpConfig, err = r.conversationMCPConfig(id); err != nil {
-			return fmt.Errorf("write conversation mcp config: %w", err)
+			return replaced, fmt.Errorf("write conversation mcp config: %w", err)
 		}
 	}
 
@@ -580,16 +661,16 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
-		return err
+		return replaced, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
-		return err
+		return replaced, err
 	}
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return fmt.Errorf("start claude: %w", err)
+		return replaced, fmt.Errorf("start claude: %w", err)
 	}
 	started = true
 	if _, err := r.store.Update(id, func(c *Conversation) {
@@ -612,11 +693,46 @@ func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt strin
 		done:      make(chan struct{}),
 		stderr:    stderr,
 		started:   r.now(),
+
+		pickedModel: pickedModel,
+		pickedAgent: pickedAgent,
 	}
 	r.processes[id] = rc
+	if replaced {
+		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: notice})
+	}
 	go r.pump(id, rc, stdout)
 	r.publishStatus(id, "started")
-	return nil
+	return replaced, nil
+}
+
+// slotsTaken counts the conversations with a process and those being
+// restarted. r.mu must be held.
+func (r *Runner) slotsTaken() int {
+	n := len(r.processes)
+	for id := range r.restarting {
+		if r.processes[id] == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func restartNotice(old *runningConv, model, agent string, h *ChatHealth) string {
+	describe := func(model, agent string) string {
+		if model == "" {
+			model = "the default model"
+		}
+		if agent != "" {
+			model += " (agent " + agent + ")"
+		}
+		return model
+	}
+	text := fmt.Sprintf("Claude restarted on %s, as you picked. It ran on %s before.", describe(model, agent), describe(old.pickedModel, old.pickedAgent))
+	if h != nil && h.BackgroundTasks > 0 {
+		text += fmt.Sprintf(" Background tasks stopped with the earlier process: %d.", h.BackgroundTasks)
+	}
+	return text
 }
 
 func (r *Runner) Send(id, message string) error {
@@ -635,6 +751,9 @@ func (r *Runner) Send(id, message string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if c, err := r.store.Get(id); err == nil {
+		rc.overlapped.Store(c.Status == ChatStatusRunning || rc.queuedTurnWait() > 0)
 	}
 	// Set running first: a fast result written back before this returns
 	// would otherwise have its idle or limited status overwritten.
@@ -733,7 +852,9 @@ func (r *Runner) pump(id string, rc *runningConv, stdout io.Reader) {
 	}
 	err := rc.cmd.Wait()
 	rc.exited.Store(true)
-	r.releaseClaims(id, ReleaseExited)
+	if !rc.keepClaims.Load() {
+		r.releaseClaims(id, ReleaseExited)
+	}
 	r.forgetActivity(id)
 	if r.afterExit != nil {
 		r.afterExit(id)
@@ -790,6 +911,9 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 		rc.lastCost = res.Usage.CostUSD
 		res.Usage.TurnCostUSD = &turn
 	}
+	if parsed.result != nil {
+		rc.turnEnded.Store(time.Now().UnixNano())
+	}
 	rateLimitChanged, stuck := r.observe(id, parsed)
 	if rateLimitChanged {
 		r.emit(id, ChatEvent{Kind: ChatKindRateLimit, RateLimit: parsed.rateLimit})
@@ -824,7 +948,7 @@ const stuckErrorResults = 3
 // health and, at the end of a turn, its status. It reports whether the rate
 // limit status changed and whether the conversation is now stuck.
 func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool) {
-	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.fallback == nil && p.result == nil {
+	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.fallback == nil && p.background == nil && p.result == nil {
 		return false, false
 	}
 	var status string
@@ -851,6 +975,9 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		if rl := p.rateLimit; rl != nil {
 			rateLimitChanged = h.RateLimit == nil || h.RateLimit.Status != rl.Status || h.RateLimit.RateLimitType != rl.RateLimitType
 			h.RateLimit = rl
+		}
+		if p.background != nil {
+			h.BackgroundTasks = *p.background
 		}
 		if p.retry != nil {
 			h.APIRetries++
@@ -938,10 +1065,11 @@ func (r *Runner) SettleInterrupted() {
 }
 
 // clearStaleHealth drops signals that describe a process or limit window that
-// is over: retries of a turn that no longer runs, and a rate limit whose reset
-// time has passed.
+// is over: retries of a turn that no longer runs, background tasks, and a rate
+// limit whose reset time has passed.
 func clearStaleHealth(h *ChatHealth, now time.Time) {
 	h.APIRetries, h.LastRetryError = 0, ""
+	h.BackgroundTasks = 0
 	if h.RateLimit != nil && h.RateLimit.ResetsAt > 0 && h.RateLimit.ResetsAt <= now.Unix() {
 		h.RateLimit = nil
 	}
@@ -1028,8 +1156,10 @@ type parsedLine struct {
 	rateLimit *ChatRateLimit
 	retry     *ChatEvent
 	refusal   string
-	result    *ChatEvent
-	events    []ChatEvent
+	// background is how many background tasks claude reports running.
+	background *int
+	result     *ChatEvent
+	events     []ChatEvent
 }
 
 type claudeLine struct {
@@ -1101,6 +1231,8 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			if out.fallback != nil {
 				out.events = append(out.events, ChatEvent{Kind: ChatKindModelFallback, Text: out.fallback.Reason, Fallback: out.fallback})
 			}
+		case "background_tasks_changed":
+			out.background = parseBackgroundTasks(line)
 		case "informational":
 			var n struct {
 				Content json.RawMessage `json:"content"`
@@ -1225,6 +1357,26 @@ func parseAPIRetry(line []byte) *ChatEvent {
 		APIError:       rawString(r.Error),
 		APIErrorStatus: rawInt(r.ErrorStatus),
 	}
+}
+
+// parseBackgroundTasks counts the tasks of a background_tasks_changed event,
+// which lists every one still running. Ambient ones are claude's own.
+func parseBackgroundTasks(line []byte) *int {
+	var b struct {
+		Tasks []struct {
+			Ambient bool `json:"ambient"`
+		} `json:"tasks"`
+	}
+	if json.Unmarshal(line, &b) != nil {
+		return nil
+	}
+	n := 0
+	for _, t := range b.Tasks {
+		if !t.Ambient {
+			n++
+		}
+	}
+	return &n
 }
 
 func parseModelFallback(line []byte) *ChatModelFallback {

@@ -27,6 +27,7 @@ export interface ChatHealth {
   model?: string
   model_mismatch?: boolean
   rate_limit?: ChatRateLimit
+  background_tasks?: number
   api_retries?: number
   last_retry_error?: string
   terminal_reason?: string
@@ -47,6 +48,7 @@ export interface Conversation {
   account_id?: string
   status: ConversationStatus
   health?: ChatHealth
+  process_running?: boolean
   created_at: string
   updated_at: string
 }

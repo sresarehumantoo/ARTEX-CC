@@ -47,8 +47,11 @@ type Conversation struct {
 	// HeldMessage is what the operator sent while the conversation was
 	// held over a wrap-up threshold, sent once they proceed.
 	HeldMessage string `json:"held_message,omitempty"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	// ProcessRunning says the conversation has a claude process, also between
+	// turns. Only responses carry it.
+	ProcessRunning bool   `json:"process_running,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // ChatHealth holds the degraded-agent signals the runner reads from
@@ -58,11 +61,14 @@ type ChatHealth struct {
 	Model          string         `json:"model,omitempty"`
 	ModelMismatch  bool           `json:"model_mismatch,omitempty"`
 	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
-	APIRetries     int            `json:"api_retries,omitempty"`
-	LastRetryError string         `json:"last_retry_error,omitempty"`
-	TerminalReason string         `json:"terminal_reason,omitempty"`
-	APIError       string         `json:"api_error,omitempty"`
-	ErrorResults   int            `json:"error_results,omitempty"`
+	// BackgroundTasks is how many background commands and subagents the
+	// process still runs; they end with it.
+	BackgroundTasks int    `json:"background_tasks,omitempty"`
+	APIRetries      int    `json:"api_retries,omitempty"`
+	LastRetryError  string `json:"last_retry_error,omitempty"`
+	TerminalReason  string `json:"terminal_reason,omitempty"`
+	APIError        string `json:"api_error,omitempty"`
+	ErrorResults    int    `json:"error_results,omitempty"`
 	// AuthFailed says the last turn failed because claude had no credential
 	// or Anthropic rejected it.
 	AuthFailed bool   `json:"auth_failed,omitempty"`

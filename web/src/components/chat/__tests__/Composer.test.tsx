@@ -41,6 +41,11 @@ describe('Composer', () => {
     expect(screen.queryByRole('combobox', { name: 'Claude account' })).toBeNull()
   })
 
+  it('announces a picked model that is not running yet', () => {
+    render(<Composer {...base} modelNote="Your next message restarts Claude on Opus." />)
+    expect(screen.getByRole('status')).toHaveTextContent('restarts Claude on Opus')
+  })
+
   it('sends with Enter, also while Claude works', async () => {
     const onSubmit = vi.fn()
     render(<Composer {...base} text="also check port 8443" status="running" onSubmit={onSubmit} />)

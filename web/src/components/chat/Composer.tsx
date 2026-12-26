@@ -26,6 +26,7 @@ interface ComposerProps {
   models: ModelOption[]
   model: string
   onModelChange: (model: string) => void
+  modelNote?: string
   accounts?: { id: string; label: string }[]
   account?: string
   onAccountChange?: (account: string) => void
@@ -42,6 +43,7 @@ export function Composer({
   models,
   model,
   onModelChange,
+  modelNote,
   accounts,
   account,
   onAccountChange,
@@ -93,6 +95,11 @@ export function Composer({
 
   return (
     <div className="border-t border-border p-3">
+      {modelNote && (
+        <p role="status" className="mb-2 text-xs text-amber-700 dark:text-amber-400">
+          {modelNote}
+        </p>
+      )}
       <div className="relative flex items-end gap-2">
         {open && <MentionPopover results={results} active={active} onSelect={insert} onHover={setActive} />}
         <Textarea

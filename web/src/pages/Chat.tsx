@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, MessageSquare, Square } from 'lucide-react'
+import { ArrowLeft, MessageSquare, Power, Square } from 'lucide-react'
 import { ConversationSignInNotice } from '../components/claude/ConversationSignInNotice'
 import { NoBinaryPanel, SignInPanel } from '../components/claude/SignInPanel'
 import { Composer } from '../components/chat/Composer'
@@ -10,6 +10,7 @@ import { ConversationList, RunningDot } from '../components/chat/ConversationLis
 import { UsageBar } from '../components/chat/UsageBar'
 import { HealthBar } from '../components/chat/HealthBar'
 import { Transcript } from '../components/chat/Transcript'
+import { modelSwitchNote, staleModel, stopProcessTitle } from '../components/chat/model-switch'
 import { WrapupGateDialog, useWrapupGate } from '../components/chat/WrapupPrompt'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -110,7 +111,7 @@ export default function Chat() {
             </Button>
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
             <div className="flex min-w-0 items-center gap-2 max-lg:order-last max-lg:w-full">
-              <Badge className="px-1.5 py-0 text-xs">{conversation.model}</Badge>
+              <Badge className="px-1.5 py-0 text-xs">{staleModel(conversation) ?? conversation.model}</Badge>
               {(conversation.account_id || accounts.length > 0) && (
                 <Badge variant="outline" className="px-1.5 py-0 text-xs" title="Claude account">
                   {signIn.labelOf(conversation.account_id || HOST_ACCOUNT)}
@@ -137,6 +138,19 @@ export default function Chat() {
                 </Button>
               </>
             )}
+            {status === 'idle' && conversation.process_running && (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="text-muted-foreground pointer-coarse:size-10"
+                onClick={() => composer.stop.mutate()}
+                disabled={composer.stop.isPending || composer.send.isPending}
+                aria-label="Stop Claude's process"
+                title={stopProcessTitle(conversation)}
+              >
+                <Power />
+              </Button>
+            )}
           </div>
           {stream.error && <div className="px-3 py-1 text-xs text-muted-foreground">{stream.error}</div>}
           <Transcript key={conversation.id} events={stream.events} status={status} loading={stream.loading} />
@@ -156,6 +170,7 @@ export default function Chat() {
             models={models}
             model={conversation.model ?? 'sonnet'}
             onModelChange={m => composer.setModel.mutate(m)}
+            modelNote={modelSwitchNote(conversation, status)}
             {...(accounts.length > 0 && !conversation.session_id && status !== 'running'
               ? {
                   accounts: [{ id: HOST_ACCOUNT, label: 'Host login' }, ...accounts],

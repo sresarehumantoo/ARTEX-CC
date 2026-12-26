@@ -573,6 +573,41 @@ func TestRunnerHoldsASessionStartingOverThreshold(t *testing.T) {
 	}
 }
 
+func TestProceedResumesOnThePickedModelOrSaysItFailed(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	h.r.wrapupRateLimit("", weekly(0.95, h.clock.Now().Add(72*time.Hour)))
+	hold := func(text string) {
+		t.Helper()
+		if _, err := h.chat.Update(id, func(c *Conversation) {
+			c.Status, c.HeldMessage, c.Model = ChatStatusHeld, text, "claude-opus-4-8"
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold("scan the held host")
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("scan the held host") == 1 })
+	if c, _ := h.chat.Get(id); c.Health.RequestedModel != "claude-opus-4-8" {
+		t.Errorf("proceed resumed on %s", c.Health.RequestedModel)
+	}
+
+	h.r.stopProcess(id)
+	hold("scan another host")
+	if _, err := h.chat.Update(id, func(c *Conversation) { c.AccountID = "gone" }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := h.chat.Events(id, 0)
+	if last := evs[len(evs)-1]; last.Kind != ChatKindError || !strings.Contains(last.Text, "did not get your last message; send it again") {
+		t.Errorf("last event after a failed resume = %+v", last)
+	}
+}
+
 func TestRunnerWrapUpDecisionSendsTheChecklistOnce(t *testing.T) {
 	h := newWrapupHarness(t)
 	id := h.startBusy(t)
