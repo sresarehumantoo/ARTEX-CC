@@ -1028,8 +1028,8 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 				h.Fallback = nil
 			}
 		}
-		if p.initModel {
-			h.Refusal = ""
+		if p.initModel && h.Refusal != "" {
+			h.Refusal, h.TerminalReason, h.APIError = "", "", ""
 		}
 		if p.fallback != nil && p.fallback.Scope != localScope {
 			// The other model answers the request this one refused.

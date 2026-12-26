@@ -93,7 +93,10 @@ func TestRefusalEndsWithItsTurn(t *testing.T) {
 	if got := h.feed(initLine, refusalLine, noFallbackLine, refusedLine); got.Refusal != "cyber" {
 		t.Fatalf("refusal after the refused turn = %q", got.Refusal)
 	}
-	if got := h.feed(initLine, leadLine, maxTurnsLine); got.Refusal != "" || got.TerminalReason != "max_turns" {
+	if got := h.feed(initLine, leadLine); got.Refusal != "" || got.TerminalReason != "" {
+		t.Errorf("health during the next turn = %+v", got)
+	}
+	if got := h.feed(maxTurnsLine); got.Refusal != "" || got.TerminalReason != "max_turns" {
 		t.Errorf("health after a later turn hit max_turns = %+v", got)
 	}
 }
