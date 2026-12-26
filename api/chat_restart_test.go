@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -590,5 +591,57 @@ func TestForgetStopsAProcessStartedDuringTheDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.store.files.root, "conversations", id)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the conversation's directory: %v", err)
+	}
+}
+
+// Without the send lock, claude gets messages in another order than the
+// transcript shows, or not at all.
+func TestConcurrentSendsKeepTheirOrder(t *testing.T) {
+	h := newRestartHarness(t)
+	id := h.create("claude-opus-5-5")
+	h.send(id, "first")
+	h.waitIdle(id, 1)
+	const n = 24
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if i%4 == 0 {
+				h.pick(id, []string{"claude-opus-4-8", "claude-opus-5-5"}[i/4%2])
+			}
+			if code := h.send(id, fmt.Sprintf("m%02d", i)); code != http.StatusAccepted {
+				t.Errorf("send %d = %d", i, code)
+			}
+		}()
+	}
+	wg.Wait()
+	h.waitIdle(id, n+1)
+	if got, want := h.received(), h.userTexts(id); got != want {
+		t.Errorf("claude got    %s\ntranscript has %s", got, want)
+	}
+}
+
+func TestARestartKeepsItsPlaceUnderTheLimit(t *testing.T) {
+	h := newRestartHarness(t)
+	h.send(h.create("claude-opus-5-5"), "one")
+	restarting, third := h.create("claude-opus-5-5"), h.create("claude-opus-5-5")
+	mark := func(on bool) {
+		h.r.mu.Lock()
+		defer h.r.mu.Unlock()
+		if on {
+			h.r.restarting[restarting] = true
+		} else {
+			delete(h.r.restarting, restarting)
+		}
+	}
+	// The old process is gone and the next one not started yet.
+	mark(true)
+	if err := h.r.Start(context.Background(), third, "", "", ""); !errors.Is(err, ErrRunnerAtCapacity) {
+		t.Errorf("a start took the place of a restarting conversation: %v", err)
+	}
+	mark(false)
+	if err := h.r.Start(context.Background(), third, "", "", ""); err != nil {
+		t.Errorf("a start below the limit = %v", err)
 	}
 }
