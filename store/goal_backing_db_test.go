@@ -487,6 +487,52 @@ func TestAddGoalsReopensAchievedEngagement(t *testing.T) {
 	}
 }
 
+func TestParallelWeakerRebindsKeepOneProof(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "weaken-both")
+
+	for round := range 40 {
+		goal := openGoal(t, s, expID, fmt.Sprintf("goal %d", round))
+		var leads [2]int64
+		for i := range leads {
+			lead, node := addTestLead(t, s, taskID, expID)
+			bindAll(t, s, taskID, lead, boundTraffic{snapshot: "ex-1", role: "proof"})
+			proveGoal(t, s, expID, goal, node)
+			leads[i] = lead
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var errs [2]error
+		for i, lead := range leads {
+			wg.Go(func() {
+				<-start
+				errs[i] = s.BindFindingTraffic(ctx, taskID, lead, "ex-1", "supporting", "", 0)
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		refused, backed := 0, 0
+		for i, lead := range leads {
+			if errs[i] != nil {
+				if !strings.Contains(errs[i].Error(), "met goal") {
+					t.Fatalf("round %d: %v", round, errs[i])
+				}
+				refused++
+			}
+			if findingBindings(t, s, lead)[0].role == "proof" {
+				backed++
+			}
+		}
+		if state := goalState(t, s, goal); refused != 1 || backed != 1 || state != "met" {
+			t.Fatalf("round %d: %d refused, %d leads backed, goal %s; want 1, 1 and met", round, refused, backed, state)
+		}
+	}
+}
+
 // txPID begins a transaction that holds locks other calls will wait on, and
 // returns it with its backend's pid.
 func txPID(t *testing.T, s *Store) (*sql.Tx, int) {
@@ -561,5 +607,64 @@ func TestProofBindDoesNotWaitForTheEngagement(t *testing.T) {
 			t.Errorf("bind as %s while the engagement is locked: %v", role, err)
 		}
 		cancel()
+	}
+}
+
+func TestBindsRaceGoalChanges(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	for round := range 60 {
+		taskID, expID := testEngagement(t, s, "bind-race")
+		l1, n1 := addTestLead(t, s, taskID, expID)
+		l2, n2 := addTestLead(t, s, taskID, expID)
+		reported, n3 := addTestFinding(t, s, taskID, expID)
+		bindAll(t, s, taskID, l1, boundTraffic{snapshot: "ex-1", role: "supporting"})
+		bindAll(t, s, taskID, l2, boundTraffic{snapshot: "ex-1", role: "proof"})
+		goal := openGoal(t, s, expID, "own the box")
+		proveGoal(t, s, expID, goal, n2)
+		if round%2 == 0 {
+			proveGoal(t, s, expID, goal, n3)
+		}
+
+		bind := func(lead int64, role string) func() error {
+			return func() error { return s.BindFindingTraffic(ctx, taskID, lead, "ex-1", role, "", 0) }
+		}
+		ops := []func() error{
+			bind(l1, "proof"), bind(l1, "supporting"), bind(l1, "baseline"),
+			bind(l2, "supporting"), bind(l2, "verification"), bind(l2, "supporting"),
+			func() error { return s.ProveGoal(ctx, expID, goal, n1) },
+			func() error { return s.ProveGoal(ctx, expID, goal, n2) },
+			func() error { return s.DismissFinding(ctx, taskID, reported, "false positive") },
+		}
+		if round%3 == 0 {
+			ops = append(ops, func() error { _, err := s.MergeFindings(ctx, taskID, l1, []int64{l2}); return err })
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, op := range ops {
+			wg.Go(func() {
+				<-start
+				if err := op(); err != nil && strings.Contains(err.Error(), "deadlock") {
+					t.Errorf("round %d: %v", round, err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		if goalState(t, s, goal) != "met" {
+			continue
+		}
+		var live bool
+		if err := s.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM exploration_edges pe JOIN exploration_nodes src ON src.id = pe.src_id
+			WHERE pe.dst_id = $1 AND pe.rel = 'proves' AND `+liveProofSource+`)`, goal).Scan(&live); err != nil {
+			t.Fatal(err)
+		}
+		if !live {
+			t.Fatalf("round %d: the goal is met without a live proof", round)
+		}
 	}
 }
