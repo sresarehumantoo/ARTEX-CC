@@ -25,7 +25,7 @@ type wrapupResponse struct {
 func (a *API) newWrapupResponse(w *tools.Wrapup) wrapupResponse {
 	out := wrapupResponse{Wrapup: w, Automatic: tools.WrapupAutomatic}
 	if w.Active() {
-		out.Checklist = tools.WrapupChecklist
+		out.Checklist = w.Checklist()
 		if r, ok := a.runner.(*Runner); ok {
 			out.Decided = r.WrapupDecided()
 		}

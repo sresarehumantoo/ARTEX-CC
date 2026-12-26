@@ -23,6 +23,7 @@ describe('pendingAutomaticWrapup', () => {
     expect(pendingAutomaticWrapup(weekly)).toBe(weekly)
     expect(pendingAutomaticWrapup({ ...weekly, decided: true })).toBeUndefined()
     expect(pendingAutomaticWrapup({ level: 'none', automatic: true })).toBeUndefined()
+    expect(pendingAutomaticWrapup({ ...weekly, paused_until: '2026-12-01T14:05:00Z' })).toBeUndefined()
     expect(pendingAutomaticWrapup({ ...weekly, windows: [...weekly.windows!, { window: 'manual', level: 'soft' }] })).toBeUndefined()
   })
 })

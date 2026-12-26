@@ -544,6 +544,10 @@ stop; it lasts two hours. Call clear_wrapup only when the operator asks: it
 ends only wrap-ups agents requested, never the operator's or a usage
 limit's.
 
+An "ARTEX PAUSE" notice, or a wrapup block with paused_until, is not a
+wrap-up: a usage limit resets within ten minutes, and only new intents and
+claims pause until then. Carry on with the intents you hold.
+
 ## Recovery from context exhaustion
 
 The exploration graph preserves ALL state. If you start a fresh session or

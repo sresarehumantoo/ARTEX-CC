@@ -44,9 +44,11 @@ export function WrapupControl() {
     const others = (w.windows ?? []).filter((x) => x.window !== w.window)
     return (
       <div className="flex flex-wrap items-center gap-2" aria-label="Wrap-up state">
-        <Badge variant={w.level === 'hard' ? 'critical' : 'medium'}>
+        <Badge variant={w.level === 'hard' && !w.paused_until ? 'critical' : 'medium'}>
           <Hourglass className="mr-1 h-3 w-3" />
-          Wrapping up ({w.level})
+          {w.paused_until
+            ? `New claims paused until ${new Date(w.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+            : `Wrapping up (${w.level})`}
         </Badge>
         {w.reason && <span className="text-xs text-muted-foreground">{w.reason}</span>}
         {w.window && w.window !== 'manual' && <span className="font-mono text-xs text-muted-foreground">{w.window}</span>}

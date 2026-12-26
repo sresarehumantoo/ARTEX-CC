@@ -217,8 +217,8 @@ func shortToolName(name string) string {
 	return name
 }
 
-// resultText joins a tool result's text blocks, leaving out a wrap-up
-// notice, and reports whether one was there. The notice is its own block,
+// resultText joins a tool result's text blocks, leaving out a wrap-up or
+// pause notice, and reports whether there was one of a wrap-up. The notice is its own block,
 // but a client may have joined it onto the tool's text.
 func resultText(raw json.RawMessage) (string, bool) {
 	var s string
@@ -233,7 +233,8 @@ func resultText(raw json.RawMessage) (string, bool) {
 	var texts []string
 	notice := false
 	for _, p := range parts {
-		if p.Type != "text" {
+		// A pause is no wrap-up, so its notice goes without counting as one.
+		if p.Type != "text" || strings.HasPrefix(p.Text, tools.PauseNoticeMark) {
 			continue
 		}
 		text, found := stripNotice(p.Text)
@@ -252,6 +253,7 @@ func stripNotice(s string) (string, bool) {
 	if i := strings.Index(s, "\n"+tools.WrapupNoticeMark); i >= 0 {
 		return s[:i], true
 	}
+	s, _, _ = strings.Cut(s, "\n"+tools.PauseNoticeMark)
 	return s, false
 }
 

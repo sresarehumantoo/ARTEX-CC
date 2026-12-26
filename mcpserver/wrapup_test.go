@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ type wrapupStore struct {
 	tools.Store
 	mu    sync.Mutex
 	level string
+	row   *tools.WrapupRow
 	err   error
 	reads int
 }
@@ -30,6 +32,9 @@ func (s *wrapupStore) GetWrapup(ctx context.Context, _ int64) (*tools.WrapupRows
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if s.row != nil {
+		return &tools.WrapupRows{Now: time.Now(), Rows: []tools.WrapupRow{*s.row}}, nil
 	}
 	return &tools.WrapupRows{Now: time.Now(), Rows: []tools.WrapupRow{{Window: tools.WindowManual, Level: s.level, Reason: "near"}}}, nil
 }
@@ -133,7 +138,7 @@ func TestWrapupCacheRefreshesAfterTTL(t *testing.T) {
 	cache.current(ctx)
 	st.set(tools.WrapupSoft)
 	for range 5 {
-		if got := cache.current(ctx); got != tools.WrapupNone {
+		if got := cache.current(ctx).Level; got != tools.WrapupNone {
 			t.Fatalf("within the TTL the cache read %s", got)
 		}
 	}
@@ -141,17 +146,17 @@ func TestWrapupCacheRefreshesAfterTTL(t *testing.T) {
 		t.Errorf("%d reads within the TTL, want 1", n)
 	}
 	clock = clock.Add(wrapupTTL - time.Millisecond)
-	if got := cache.current(ctx); got != tools.WrapupNone {
+	if got := cache.current(ctx).Level; got != tools.WrapupNone {
 		t.Errorf("just before the TTL = %s", got)
 	}
 	clock = clock.Add(time.Millisecond)
-	if got := cache.current(ctx); got != tools.WrapupSoft {
+	if got := cache.current(ctx).Level; got != tools.WrapupSoft {
 		t.Errorf("after the TTL = %s", got)
 	}
 
 	st.set(tools.WrapupHard)
 	cache.invalidate()
-	if got := cache.current(ctx); got != tools.WrapupHard {
+	if got := cache.current(ctx).Level; got != tools.WrapupHard {
 		t.Errorf("after invalidate = %s", got)
 	}
 	reads := st.readCount()
@@ -161,7 +166,7 @@ func TestWrapupCacheRefreshesAfterTTL(t *testing.T) {
 		t.Error("switching engagement did not refetch")
 	}
 	explorationID = 0
-	if got := cache.current(ctx); got != tools.WrapupNone {
+	if got := cache.current(ctx).Level; got != tools.WrapupNone {
 		t.Errorf("without an engagement = %s", got)
 	}
 }
@@ -215,13 +220,13 @@ func TestWrapupCacheDoesNotCacheReadErrors(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := cache.current(canceled); got != tools.WrapupSoft {
+	if got := cache.current(canceled).Level; got != tools.WrapupSoft {
 		t.Fatalf("a canceled request read %s, want the stored level", got)
 	}
 
 	st.fail(errors.New("db down"))
 	clock = clock.Add(wrapupTTL)
-	if got := cache.current(context.Background()); got != tools.WrapupSoft {
+	if got := cache.current(context.Background()).Level; got != tools.WrapupSoft {
 		t.Errorf("a failed read = %s, want the last level kept", got)
 	}
 	reads := st.readCount()
@@ -231,11 +236,27 @@ func TestWrapupCacheDoesNotCacheReadErrors(t *testing.T) {
 	}
 
 	fresh := newWrapupCache(st, func() int64 { return 1 })
-	if got := fresh.current(context.Background()); got != tools.WrapupNone {
+	if got := fresh.current(context.Background()).Level; got != tools.WrapupNone {
 		t.Errorf("a failed first read = %s, want none", got)
 	}
 	st.fail(nil)
-	if got := fresh.current(context.Background()); got != tools.WrapupSoft {
+	if got := fresh.current(context.Background()).Level; got != tools.WrapupSoft {
 		t.Errorf("after the database recovers = %s", got)
+	}
+}
+
+func TestHandlerSaysAPauseIsNotAWrapup(t *testing.T) {
+	t.Parallel()
+	soon := time.Now().Add(5 * time.Minute)
+	st := &wrapupStore{level: tools.WrapupHard, row: &tools.WrapupRow{Window: tools.WindowFiveHour, Level: tools.WrapupHard, Reason: "near", ResetsAt: &soon, ExpiresAt: &soon}}
+	h := makeHandlerWithNotifier(tools.Tool{Name: "ping", Run: func(context.Context, json.RawMessage) (tools.Result, error) {
+		return tools.Result{Content: "pong"}, nil
+	}}, nil, newWrapupCache(st, func() int64 { return 1 }), nil)
+	res, err := h(context.Background(), mcp.CallToolRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resultTexts(t, res); len(got) != 2 || !strings.HasPrefix(got[1], tools.PauseNoticeMark) {
+		t.Errorf("result during a pause = %q", got)
 	}
 }

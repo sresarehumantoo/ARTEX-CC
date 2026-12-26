@@ -55,6 +55,16 @@ const AgentWrapupTTL = 2 * time.Hour
 // operator's clear of such a window suppresses its source.
 const WrapupStaleAfter = 30 * time.Minute
 
+// WrapupNearReset is how close a usage window's reset must be for the window
+// only to pause new claims: waiting then costs less than winding down.
+const WrapupNearReset = 10 * time.Minute
+
+// UsageWindow reports whether window is a usage limit, which ends by itself
+// when it resets.
+func UsageWindow(window string) bool {
+	return window == WindowFiveHour || window == WindowSevenDay
+}
+
 // WrapupSignal sets or, with Level none, clears wrap-up state. Window manual
 // is a request from a person or agent (ByAgent); any other window is an
 // automatic source and touches only its own window's row. Utilization is a
@@ -110,6 +120,11 @@ func (r WrapupRow) Counts(now time.Time) bool {
 	return r.ActiveAt(now) && (r.Window == WindowManual || WrapupAutomatic)
 }
 
+// PausesAt reports whether the row only pauses new claims at now.
+func (r WrapupRow) PausesAt(now time.Time) bool {
+	return UsageWindow(r.Window) && r.ResetsAt != nil && r.ResetsAt.Sub(now) < WrapupNearReset
+}
+
 func levelRank(level string) int {
 	switch level {
 	case WrapupHard:
@@ -123,7 +138,8 @@ func levelRank(level string) int {
 // Wrapup is the effective state: the highest level among the rows that
 // count, described by the row that set it, with every counting row in
 // Windows. Last describes the most recent state that ended within
-// RecentWrapup, when none counts.
+// RecentWrapup, when none counts. PausedUntil is set while every counting row
+// only pauses new claims, to when the last of them resets.
 type Wrapup struct {
 	Level       string      `json:"level"`
 	Reason      string      `json:"reason,omitempty"`
@@ -133,6 +149,7 @@ type Wrapup struct {
 	ResetsAt    *time.Time  `json:"resets_at,omitempty"`
 	ExpiresAt   *time.Time  `json:"expires_at,omitempty"`
 	SetAt       *time.Time  `json:"set_at,omitempty"`
+	PausedUntil *time.Time  `json:"paused_until,omitempty"`
 	Windows     []WrapupRow `json:"windows,omitempty"`
 	Last        *LastWrapup `json:"last,omitempty"`
 }
@@ -379,6 +396,9 @@ func ResolveWrapup(rows *WrapupRows) *Wrapup {
 	if best != nil {
 		w.Level, w.Reason, w.Window, w.Source = best.Level, best.Reason, best.Window, best.Source
 		w.Utilization, w.ResetsAt, w.ExpiresAt, w.SetAt = best.Utilization, best.ResetsAt, best.ExpiresAt, best.SetAt
+		if !slices.ContainsFunc(w.Windows, func(r WrapupRow) bool { return !r.PausesAt(now) }) {
+			w.PausedUntil = lastReset(w.Windows).ResetsAt
+		}
 		return w
 	}
 	for _, r := range rows.Rows {
@@ -402,6 +422,11 @@ func ResolveWrapup(rows *WrapupRows) *Wrapup {
 	return w
 }
 
+// lastReset is the row that resets last. Every row must have a ResetsAt.
+func lastReset(rows []WrapupRow) WrapupRow {
+	return slices.MaxFunc(rows, func(a, b WrapupRow) int { return a.ResetsAt.Compare(*b.ResetsAt) })
+}
+
 // WrapupChecklist is what an agent does once wrap-up starts, in order.
 var WrapupChecklist = []string{
 	"stop starting work: no new intents or claims",
@@ -412,8 +437,57 @@ var WrapupChecklist = []string{
 	"stop",
 }
 
-// WrapupNotice is appended to every tool result while wrap-up is active.
-// It is constant per level and short, since it repeats on every call.
+// PauseChecklist replaces WrapupChecklist while new claims only pause.
+var PauseChecklist = []string{
+	"start no new intents or claims until paused_until",
+	"carry on with the intents you hold, and record results as usual",
+	"do not release them or stop: this is not a wrap-up",
+}
+
+// Checklist is what agents do in the state w.
+func (w *Wrapup) Checklist() []string {
+	if w.PausedUntil != nil {
+		return PauseChecklist
+	}
+	return WrapupChecklist
+}
+
+// Notice is appended to every tool result while w is active, so it is short.
+func (w *Wrapup) Notice() string {
+	if w.PausedUntil != nil {
+		return PauseNoticeMark + " (not a wrap-up): " + w.pauseReason() +
+			". Start no new intents or claims until then; carry on with the intents you hold and record results as usual. " +
+			"If you hold none, claim again after that."
+	}
+	return WrapupNotice(w.Level) + w.usageReason()
+}
+
+func usageLimitName(window string) string {
+	if window == WindowSevenDay {
+		return "the weekly usage limit"
+	}
+	return "the five-hour usage limit"
+}
+
+func (w *Wrapup) pauseReason() string {
+	r := lastReset(w.Windows)
+	return usageLimitName(r.Window) + " resets at " + r.ResetsAt.UTC().Format("15:04 UTC")
+}
+
+// usageReason says which usage limit drives a wrap-up and when it ends. It is
+// empty once an operator, an agent or a budget also asks for the wrap-up.
+func (w *Wrapup) usageReason() string {
+	if slices.ContainsFunc(w.Windows, func(r WrapupRow) bool { return !UsageWindow(r.Window) }) {
+		return ""
+	}
+	text := " Reason: " + usageLimitName(w.Window)
+	if w.ResetsAt != nil {
+		text += ", which resets " + w.ResetsAt.UTC().Format("Jan 2 at 15:04 UTC")
+	}
+	return text + "."
+}
+
+// WrapupNotice is the notice at level, which Notice may add a reason to.
 func WrapupNotice(level string) string {
 	head := "ARTEX WRAP-UP (soft)"
 	if level == WrapupHard {
@@ -427,7 +501,11 @@ func WrapupNotice(level string) string {
 // tell it from the tool's own result.
 const WrapupNoticeMark = "ARTEX WRAP-UP"
 
-// WrapupRefusal is what start_intent and add_intent return at hard.
+// PauseNoticeMark starts the notice of a pause.
+const PauseNoticeMark = "ARTEX PAUSE"
+
+// WrapupRefusal is how start_intent and add_intent refuse at hard, unless new
+// claims only pause.
 const WrapupRefusal = "refused: this engagement is wrapping up (hard), so no new intents or claims, and no claim renewals either; " +
 	"recording results against an intent you hold still keeps your claim. " +
 	"Follow the wrap-up checklist: persist results, restore target changes, complete, cancel or release the intents you hold, log_activity action wrapup, then stop."
@@ -439,7 +517,12 @@ func refuseAtHard(ctx context.Context, store Store, explorationID int64) (Result
 	if err != nil || w.Level != WrapupHard {
 		return Result{}, false
 	}
-	return errResult(WrapupRefusal), true
+	if w.PausedUntil != nil {
+		return errResult("refused for now: " + w.pauseReason() + ", and new intents and claims, renewals included, pause until then. " +
+			"This is not a wrap-up: carry on with the intents you hold, where recording results keeps your claim, do not release them or stop, " +
+			"and call this again after that time."), true
+	}
+	return errResult(WrapupRefusal + w.usageReason()), true
 }
 
 // WrapupView is the wrap-up block of graph_overview.
@@ -451,6 +534,7 @@ type WrapupView struct {
 	ResetsAt    *time.Time  `json:"resets_at,omitempty"`
 	ExpiresAt   *time.Time  `json:"expires_at,omitempty"`
 	SetAt       *time.Time  `json:"set_at,omitempty"`
+	PausedUntil *time.Time  `json:"paused_until,omitempty"`
 	Windows     []WrapupRow `json:"windows"`
 	Checklist   []string    `json:"checklist"`
 }
@@ -472,7 +556,8 @@ func WrapupViews(w *Wrapup) (*WrapupView, *LastWrapup) {
 		ResetsAt:    w.ResetsAt,
 		ExpiresAt:   w.ExpiresAt,
 		SetAt:       w.SetAt,
+		PausedUntil: w.PausedUntil,
 		Windows:     w.Windows,
-		Checklist:   WrapupChecklist,
+		Checklist:   w.Checklist(),
 	}, nil
 }

@@ -179,6 +179,120 @@ func TestWrapupNoticeIsShortAndComplete(t *testing.T) {
 	}
 }
 
+func TestAWindowNearItsResetOnlyPauses(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 2, 14, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+	five := WrapupRow{Window: WindowFiveHour, Level: WrapupHard, Reason: "near", ResetsAt: at(5 * time.Minute), ExpiresAt: at(5 * time.Minute)}
+	week := WrapupRow{Window: WindowSevenDay, Level: WrapupSoft, Reason: "near", ResetsAt: at(8 * time.Minute), ExpiresAt: at(8 * time.Minute)}
+	far := WrapupRow{Window: WindowSevenDay, Level: WrapupSoft, Reason: "near", ResetsAt: at(10 * time.Minute), ExpiresAt: at(10 * time.Minute)}
+	for name, tc := range map[string]struct {
+		rows []WrapupRow
+		want *time.Time
+	}{
+		"one window":             {[]WrapupRow{five}, five.ResetsAt},
+		"both, to the later":     {[]WrapupRow{five, week}, week.ResetsAt},
+		"another window further": {[]WrapupRow{five, far}, nil},
+		"operator":               {[]WrapupRow{five, {Window: WindowManual, Level: WrapupSoft, Reason: "stop"}}, nil},
+		"operator, timed":        {[]WrapupRow{{Window: WindowManual, Level: WrapupHard, Reason: "stop", ResetsAt: at(time.Minute)}}, nil},
+		"agent":                  {[]WrapupRow{five, {Window: WindowManual, Level: WrapupSoft, Reason: "stop", ByAgent: true, ExpiresAt: at(time.Hour)}}, nil},
+		"budget":                 {[]WrapupRow{five, {Window: WindowBudget, Level: WrapupSoft, Reason: "spent", ExpiresAt: at(time.Hour)}}, nil},
+		"spend with a reset":     {[]WrapupRow{{Window: WindowSpend, Level: WrapupHard, Reason: "spent", ResetsAt: at(time.Minute)}}, nil},
+		"no reset time":          {[]WrapupRow{{Window: WindowFiveHour, Level: WrapupHard, Reason: "near", ExpiresAt: at(time.Hour)}}, nil},
+		"a window that is over":  {[]WrapupRow{five, {Window: WindowSevenDay, Level: WrapupHard, Reason: "near", ResetsAt: at(-time.Minute), ExpiresAt: at(-time.Minute)}}, five.ResetsAt},
+		"nothing":                {nil, nil},
+	} {
+		w := ResolveWrapup(&WrapupRows{Rows: tc.rows, Now: now})
+		if (w.PausedUntil == nil) != (tc.want == nil) || tc.want != nil && !w.PausedUntil.Equal(*tc.want) {
+			t.Errorf("%s: paused until %v, want %v", name, w.PausedUntil, tc.want)
+		}
+	}
+
+	w := ResolveWrapup(&WrapupRows{Rows: []WrapupRow{five, week}, Now: now})
+	n := w.Notice()
+	if !strings.HasPrefix(n, PauseNoticeMark) || strings.HasPrefix(n, WrapupNoticeMark) || utf8.RuneCountInString(n) >= 300 {
+		t.Errorf("pause notice = %q", n)
+	}
+	for _, want := range []string{"not a wrap-up", "the weekly usage limit resets at 14:08 UTC", "carry on with the intents you hold"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("the pause notice lacks %q: %s", want, n)
+		}
+	}
+	if view, _ := WrapupViews(w); view.PausedUntil == nil || !slices.Equal(view.Checklist, PauseChecklist) {
+		t.Errorf("graph_overview during a pause = %+v", view)
+	}
+}
+
+func TestOnlyAUsageWrapupNamesItsLimit(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 2, 14, 0, 0, 0, time.UTC)
+	reset := now.Add(2 * time.Hour)
+	five := WrapupRow{Window: WindowFiveHour, Level: WrapupHard, Reason: "near", ResetsAt: &reset, ExpiresAt: &reset}
+	notice := func(rows ...WrapupRow) string {
+		return ResolveWrapup(&WrapupRows{Rows: rows, Now: now}).Notice()
+	}
+	if got, want := notice(five), WrapupNotice(WrapupHard)+" Reason: the five-hour usage limit, which resets Jan 2 at 16:00 UTC."; got != want {
+		t.Errorf("usage notice = %q, want %q", got, want)
+	}
+	if got, want := notice(WrapupRow{Window: WindowSevenDay, Level: WrapupSoft, Reason: "near"}), WrapupNotice(WrapupSoft)+" Reason: the weekly usage limit."; got != want {
+		t.Errorf("usage notice without a reset = %q, want %q", got, want)
+	}
+	for name, row := range map[string]WrapupRow{
+		"operator": {Window: WindowManual, Level: WrapupSoft, Reason: "stop"},
+		"agent":    {Window: WindowManual, Level: WrapupSoft, Reason: "stop", ByAgent: true},
+		"budget":   {Window: WindowBudget, Level: WrapupSoft, Reason: "spent"},
+	} {
+		if got := notice(row); got != WrapupNotice(WrapupSoft) {
+			t.Errorf("%s notice = %q", name, got)
+		}
+		if got := notice(five, row); got != WrapupNotice(WrapupHard) {
+			t.Errorf("%s with a usage window, notice = %q", name, got)
+		}
+	}
+}
+
+func TestPauseRefusesNewClaimsWithoutAskingToStop(t *testing.T) {
+	t.Parallel()
+	m := newWrapupMockStore()
+	for id := int64(10); id <= 11; id++ {
+		m.nodes[id] = &Node{ID: id, Kind: KindIntent, State: "open"}
+	}
+	reg := wrapupRegistry(m)
+	ctx := WithSessionID(context.Background(), "sess-a")
+	if r := run(t, reg, ctx, "start_intent", `{"node_id": 10}`); r.IsError {
+		t.Fatal(r.Content)
+	}
+	soon, later := time.Now().Add(5*time.Minute), time.Now().Add(2*time.Hour)
+	refuse := func() []string {
+		t.Helper()
+		var out []string
+		for name, in := range map[string]string{"start_intent": `{"node_id": 11}`, "add_intent": `{"summary": "test the search form"}`} {
+			r := run(t, reg, ctx, name, in)
+			if !r.IsError || !strings.HasPrefix(r.Content, "refused") {
+				t.Errorf("%s = %q", name, r.Content)
+			}
+			out = append(out, r.Content)
+		}
+		return out
+	}
+	m.rows = []WrapupRow{{Window: WindowFiveHour, Level: WrapupHard, Reason: "near", ResetsAt: &soon, ExpiresAt: &soon}}
+	for _, got := range refuse() {
+		if strings.HasPrefix(got, WrapupRefusal) || strings.Contains(got, "then stop") ||
+			!strings.Contains(got, "resets at "+soon.UTC().Format("15:04 UTC")) || !strings.Contains(got, "carry on with the intents you hold") {
+			t.Errorf("refusal during a pause = %q", got)
+		}
+	}
+	if r := run(t, reg, ctx, "record_fact", `{"facts": [{"summary": "login has no rate limit"}], "intent_id": 10}`); r.IsError {
+		t.Errorf("recording against a held intent during a pause: %s", r.Content)
+	}
+	m.rows[0].ResetsAt, m.rows[0].ExpiresAt = &later, &later
+	for _, got := range refuse() {
+		if !strings.HasPrefix(got, WrapupRefusal) || !strings.Contains(got, "the five-hour usage limit") {
+			t.Errorf("refusal at a real hard = %q", got)
+		}
+	}
+}
+
 func TestWrapupWindowsDoNotClobberEachOther(t *testing.T) {
 	t.Parallel()
 	p := newPlanner(t)
@@ -520,14 +634,14 @@ func TestHardWrapupRefusesNewWorkOnly(t *testing.T) {
 		"start_intent": `{"node_id": 13}`,
 		"add_intent":   `{"summary": "test the search form"}`,
 	} {
-		if r := run(t, reg, ctx, name, in); !r.IsError || r.Content != WrapupRefusal {
+		if r := run(t, reg, ctx, name, in); !r.IsError || !strings.HasPrefix(r.Content, WrapupRefusal) {
 			t.Errorf("%s at hard = %q, want the wrap-up refusal", name, r.Content)
 		}
 	}
-	if r := run(t, reg, ctx, "start_intent", `{"node_id": 10}`); r.Content != WrapupRefusal {
+	if r := run(t, reg, ctx, "start_intent", `{"node_id": 10}`); !strings.HasPrefix(r.Content, WrapupRefusal) {
 		t.Errorf("renewing a held claim at hard = %q", r.Content)
 	}
-	if r := run(t, reg, ctx, "add_intent", `{"intents": [{"summary": "a"}, {"summary": "b"}]}`); r.Content != WrapupRefusal {
+	if r := run(t, reg, ctx, "add_intent", `{"intents": [{"summary": "a"}, {"summary": "b"}]}`); !strings.HasPrefix(r.Content, WrapupRefusal) {
 		t.Errorf("batch add_intent at hard = %q", r.Content)
 	}
 
@@ -543,7 +657,7 @@ func TestHardWrapupRefusesNewWorkOnly(t *testing.T) {
 		"list_changes":          `{"since": "2026-01-01T00:00:00Z"}`,
 		"graph_overview":        `{}`,
 	} {
-		if r := run(t, reg, ctx, name, in); r.Content == WrapupRefusal {
+		if r := run(t, reg, ctx, name, in); strings.HasPrefix(r.Content, WrapupRefusal) {
 			t.Errorf("%s was refused at hard", name)
 		}
 	}

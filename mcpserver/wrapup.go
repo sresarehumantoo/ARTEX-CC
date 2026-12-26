@@ -16,7 +16,7 @@ const wrapupTTL = 5 * time.Second
 // wrapupReadTimeout bounds the read a tool result waits on.
 const wrapupReadTimeout = 2 * time.Second
 
-// wrapupCache holds the active engagement's wrap-up level for wrapupTTL, so
+// wrapupCache holds the active engagement's wrap-up state for wrapupTTL, so
 // a burst of tool calls costs one query.
 type wrapupCache struct {
 	store  tools.Store
@@ -27,46 +27,48 @@ type wrapupCache struct {
 	mu            sync.Mutex
 	explorationID int64
 	fetched       time.Time
-	level         string
+	state         *tools.Wrapup
 }
 
 func newWrapupCache(store tools.Store, active func() int64) *wrapupCache {
 	return &wrapupCache{store: store, active: active, ttl: wrapupTTL, now: time.Now}
 }
 
-// current returns the wrap-up level agents should see now. A failed read is
-// not cached: it keeps the last level read for this engagement, or none,
+var noWrapup = &tools.Wrapup{Level: tools.WrapupNone}
+
+// current returns the wrap-up state agents should see now. A failed read is
+// not cached: it keeps the last state read for this engagement, or none,
 // and the next call reads again. The read ignores the request's
 // cancellation so a client hanging up cannot poison the cache.
-func (c *wrapupCache) current(ctx context.Context) string {
+func (c *wrapupCache) current(ctx context.Context) *tools.Wrapup {
 	if c == nil {
-		return tools.WrapupNone
+		return noWrapup
 	}
 	explorationID := c.active()
 	if explorationID <= 0 {
-		return tools.WrapupNone
+		return noWrapup
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	if c.explorationID != explorationID {
-		c.explorationID, c.level, c.fetched = explorationID, "", time.Time{}
+		c.explorationID, c.state, c.fetched = explorationID, nil, time.Time{}
 	}
-	if c.level != "" && now.Sub(c.fetched) < c.ttl {
-		return c.level
+	if c.state != nil && now.Sub(c.fetched) < c.ttl {
+		return c.state
 	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wrapupReadTimeout)
 	defer cancel()
 	w, err := tools.CurrentWrapup(readCtx, c.store, explorationID)
 	if err != nil {
 		slog.Warn("reading wrap-up state failed", "err", err)
-		if c.level == "" {
-			return tools.WrapupNone
+		if c.state == nil {
+			return noWrapup
 		}
-		return c.level
+		return c.state
 	}
-	c.level, c.fetched = w.Level, now
-	return c.level
+	c.state, c.fetched = w, now
+	return c.state
 }
 
 func (c *wrapupCache) invalidate() {

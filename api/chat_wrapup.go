@@ -15,10 +15,7 @@ import (
 )
 
 const (
-	wrapupSource = "web runner"
-	// wrapupNearReset is how close a window's reset must be for the runner
-	// only to pause new claims instead of winding conversations down.
-	wrapupNearReset   = 10 * time.Minute
+	wrapupSource      = "web runner"
 	wrapupTickEvery   = 10 * time.Second
 	wrapupSignalTO    = 5 * time.Second
 	wrapupResumeDelay = time.Minute
@@ -194,7 +191,7 @@ type windowLevel struct {
 
 // rateLimitLevels maps a rate_limit_event to a level for each usage window
 // it reports. A rejected window is hard. A window at soft or hard whose
-// reset is under wrapupNearReset away is hard with pause set: new claims
+// reset is under tools.WrapupNearReset away is hard with pause set: new claims
 // stop until the reset, but conversations are not wound down.
 func rateLimitLevels(rl *ChatRateLimit, th tools.WrapupThresholds, now time.Time) []windowLevel {
 	var out []windowLevel
@@ -222,7 +219,7 @@ func rateLimitLevels(rl *ChatRateLimit, th tools.WrapupThresholds, now time.Time
 		if cw.ResetsAt > 0 {
 			at := time.Unix(cw.ResetsAt, 0)
 			wl.resetsAt = &at
-			if wl.level != tools.WrapupNone && at.Sub(now) < wrapupNearReset {
+			if wl.level != tools.WrapupNone && at.Sub(now) < tools.WrapupNearReset {
 				wl.level, wl.pause = tools.WrapupHard, true
 			}
 		}
@@ -651,7 +648,7 @@ func limitResetsAt(rl *ChatRateLimit) int64 {
 
 // actionLevel is the highest level among the runner's own windows that
 // count. Other windows, such as an operator's request, are left to the
-// agents. A window that resets within wrapupNearReset only pauses new
+// agents. A window that resets within tools.WrapupNearReset only pauses new
 // claims, so it is skipped; reading that from the row keeps the rule across
 // restarts and other serve processes, and applies it as a reset nears.
 func actionLevel(state *tools.Wrapup, now time.Time) tools.WrapupRow {
@@ -660,7 +657,7 @@ func actionLevel(state *tools.Wrapup, now time.Time) tools.WrapupRow {
 		if !slices.Contains(runnerWindows, row.Window) || !row.ActiveAt(now) {
 			continue
 		}
-		if row.ResetsAt != nil && row.ResetsAt.Sub(now) < wrapupNearReset {
+		if row.ResetsAt != nil && row.ResetsAt.Sub(now) < tools.WrapupNearReset {
 			continue
 		}
 		if best.Level == tools.WrapupNone || (row.Level == tools.WrapupHard && best.Level != tools.WrapupHard) {

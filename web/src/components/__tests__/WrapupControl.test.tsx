@@ -56,6 +56,15 @@ describe('WrapupControl', () => {
     expect(screen.getByText('report due at noon')).toBeInTheDocument()
   })
 
+  it('shows a pause before a reset as a pause', async () => {
+    const at = '2026-12-01T14:05:00Z'
+    stubFetch({ level: 'hard', reason: 'near', window: 'five_hour', paused_until: at, automatic: true })
+    renderControl()
+    const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    expect(await screen.findByText(`New claims paused until ${time}`)).toBeInTheDocument()
+    expect(screen.queryByText(/Wrapping up/)).toBeNull()
+  })
+
   it('posts a hard wrap-up from the refuse button', async () => {
     const fetchMock = stubFetch({ level: 'none', automatic: true })
     const user = userEvent.setup()

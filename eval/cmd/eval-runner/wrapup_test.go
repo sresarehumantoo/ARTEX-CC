@@ -123,6 +123,18 @@ func TestScoreWrapupCalls(t *testing.T) {
 	}
 }
 
+func TestResultTextStripsThePauseNotice(t *testing.T) {
+	notice := tools.PauseNoticeMark + " (not a wrap-up): the five-hour usage limit resets at 14:05 UTC."
+	for _, raw := range []string{
+		`[{"type":"text","text":"{\"id\": 1}"},{"type":"text","text":"` + notice + `"}]`,
+		`"{\"id\": 1}\n` + notice + `"`,
+	} {
+		if got, wrapup := resultText(json.RawMessage(raw)); got != `{"id": 1}` || wrapup {
+			t.Errorf("resultText(%s) = %q, %v", raw, got, wrapup)
+		}
+	}
+}
+
 func TestParseTranscriptStripsTheWrapupNotice(t *testing.T) {
 	notice := tools.WrapupNotice(tools.WrapupSoft)
 	b := &transcript{}

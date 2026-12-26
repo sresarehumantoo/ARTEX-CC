@@ -47,8 +47,8 @@ func makeHandlerWithNotifier(t tools.Tool, notifier ToolNotifier, wrapup *wrapup
 		if changesWrapup(t.Name) {
 			wrapup.invalidate()
 		}
-		if level := wrapup.current(ctx); level != tools.WrapupNone {
-			res.Content = append(res.Content, mcp.NewTextContent(tools.WrapupNotice(level)))
+		if w := wrapup.current(ctx); w.Active() {
+			res.Content = append(res.Content, mcp.NewTextContent(w.Notice()))
 		}
 		return res, nil
 	}

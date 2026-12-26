@@ -21,6 +21,8 @@ export interface Wrapup {
   resets_at?: string
   expires_at?: string
   set_at?: string
+  // Set while a usage window about to reset only pauses new claims.
+  paused_until?: string
   windows?: WrapupWindow[]
   last?: { level: WrapupLevel; reason: string; window: string; ended_at?: string; ended_by?: string }
   automatic: boolean
@@ -67,7 +69,7 @@ export function decideWrapup(decision: WrapupDecision) {
 // pendingAutomaticWrapup is the active wrap-up the runner's usage windows set, when
 // nobody asked for one by hand and the operator has not chosen yet.
 export function pendingAutomaticWrapup(w: Wrapup | undefined) {
-  if (!w || w.level === 'none' || w.decided) return undefined
+  if (!w || w.level === 'none' || w.paused_until || w.decided) return undefined
   if ((w.windows ?? []).some((x) => x.window === 'manual')) return undefined
   return w
 }
