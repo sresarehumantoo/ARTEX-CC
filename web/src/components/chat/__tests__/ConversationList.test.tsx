@@ -56,6 +56,12 @@ describe('ConversationList', () => {
     expect(rows()[0]).toHaveTextContent('refused')
   })
 
+  it('names the model that runs until a picked one takes over', () => {
+    const picked = { ...conv('a', 'idle', 1), model: 'claude-opus-4-8', health: { requested_model: 'claude-opus-5-5' } }
+    setup([{ ...picked, process_running: true }, { ...picked, id: 'b' }])
+    expect(rows().map(r => r.textContent)).toEqual([expect.stringContaining('opus-5-5'), expect.stringContaining('opus-4-8')])
+  })
+
   it('tells loading apart from empty', () => {
     setup([], false)
     expect(screen.getByRole('status', { name: 'Loading conversations' })).toBeInTheDocument()

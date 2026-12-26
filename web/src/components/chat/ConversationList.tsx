@@ -25,6 +25,7 @@ import { Input } from '../ui/input'
 import { ScrollArea } from '../ui/scroll-area'
 import { Skeleton } from '../ui/skeleton'
 import { useApprovals } from './ApprovalCard'
+import { staleModel } from './model-switch'
 
 export function RunningDot({ className }: { className?: string }) {
   return (
@@ -249,7 +250,7 @@ export function ConversationList({
                       <span className="line-clamp-2 min-w-0 text-sm font-medium break-words">{c.title}</span>
                     </span>
                     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
-                      <Badge className="max-w-24 truncate px-1.5 py-0 text-xs">{modelLabel(c.model ?? '')}</Badge>
+                      <Badge className="max-w-24 truncate px-1.5 py-0 text-xs">{modelLabel(staleModel(c) ?? c.model ?? '')}</Badge>
                       {c.status === 'error' && <Badge variant="critical" className="px-1.5 py-0 text-xs">error</Badge>}
                       {c.status === 'limited' && <Badge variant="critical" className="px-1.5 py-0 text-xs">limited</Badge>}
                       {c.status === 'idle' && c.health?.refusal && <Badge variant="high" className="px-1.5 py-0 text-xs">refused</Badge>}
