@@ -825,6 +825,12 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 		t.SetEgressPolicy(policy, allow)
+		exfil, err := traffic.ParseExfilHosts(os.Getenv("ARTEX_EXFIL_DOMAINS"))
+		if err != nil {
+			slog.Error("invalid ARTEX_EXFIL_DOMAINS", "err", err)
+			os.Exit(1)
+		}
+		t.SetExfilHosts(exfil)
 		pscope = newProxyScope(t.SetScope, s.LoadScope, func() int64 { return engCfg.TaskID })
 		if err := pscope.refresh(ctx); err != nil {
 			if policy == traffic.EgressBlock {

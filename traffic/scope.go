@@ -44,33 +44,49 @@ func ParseEgressPolicy(s string) (EgressPolicy, error) {
 	return "", fmt.Errorf("ARTEX_EGRESS_POLICY must be alert, block or observe, not %q", s)
 }
 
+const allowSyntax = "host, host:port, *.domain, IP address or CIDR"
+
 // EgressAllowList reads ARTEX_EGRESS_ALLOW: host, host:port, *.domain, IP
 // address or CIDR entries separated by commas or white space, where #
 // starts a comment, or, when the value is a single path, the entries in
 // that file. Unicode names come back in their ASCII form.
 func EgressAllowList(v string) ([]string, error) {
+	return parseEntries("ARTEX_EGRESS_ALLOW", allowSyntax, v, allowEntry)
+}
+
+// parseEntries is the entries of v, the value of the variable name, or of the
+// file v is the path of, as parse normalizes them. syntax names the forms
+// parse takes, for the error.
+func parseEntries(name, syntax, v string, parse func(string) (string, bool)) ([]string, error) {
 	v = strings.TrimSpace(v)
-	if strings.ContainsAny(v, `/\`) && !strings.ContainsAny(v, ", \t\n#") {
-		if _, err := netip.ParsePrefix(v); err != nil {
-			b, err := os.ReadFile(v)
-			if err != nil {
-				return nil, fmt.Errorf("ARTEX_EGRESS_ALLOW: %q is neither a host, host:port, *.domain, IP address or CIDR nor a readable file: %w", v, err)
-			}
-			v = string(b)
+	if strings.ContainsAny(v, `/\`) && !strings.ContainsAny(v, ", \t\n#") && !isPrefix(v) {
+		b, err := os.ReadFile(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %q is neither a %s nor a readable file: %w", name, v, syntax, err)
 		}
+		v = string(b)
 	}
+	return splitEntries(name, syntax, v, parse)
+}
+
+func splitEntries(name, syntax, v string, parse func(string) (string, bool)) ([]string, error) {
 	var entries []string
 	for _, line := range strings.Split(v, "\n") {
 		line, _, _ = strings.Cut(line, "#")
 		for _, e := range strings.FieldsFunc(line, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-			n, ok := allowEntry(e)
+			n, ok := parse(e)
 			if !ok {
-				return nil, fmt.Errorf("ARTEX_EGRESS_ALLOW: %q is not a host, host:port, *.domain, IP address or CIDR", e)
+				return nil, fmt.Errorf("%s: %q is not a %s", name, e, syntax)
 			}
 			entries = append(entries, n)
 		}
 	}
 	return entries, nil
+}
+
+func isPrefix(s string) bool {
+	_, err := netip.ParsePrefix(s)
+	return err == nil
 }
 
 // allowEntry is e checked and normalized as an allow-list entry.
@@ -127,36 +143,45 @@ type ScopeFunc func(host string) ScopeCheck
 
 type egressConfig struct {
 	policy EgressPolicy
-	allow  hostMatcher
-	nets   []netip.Prefix
+	allow  hostSet
 }
 
-func (c *egressConfig) allows(host string, port int) bool {
+// hostSet is a set of host, host:port, *.domain, IP address and CIDR entries.
+type hostSet struct {
+	names hostMatcher
+	nets  []netip.Prefix
+}
+
+func newHostSet(entries []string) hostSet {
+	var s hostSet
+	var names []string
+	for _, e := range entries {
+		if n, err := netip.ParsePrefix(e); err == nil {
+			s.nets = append(s.nets, n)
+		} else {
+			names = append(names, e)
+		}
+	}
+	s.names = newHostMatcher(names)
+	return s
+}
+
+func (s hostSet) has(host string, port int) bool {
 	if a, err := netip.ParseAddr(host); err == nil {
-		for _, n := range c.nets {
+		for _, n := range s.nets {
 			if n.Contains(a.Unmap()) {
 				return true
 			}
 		}
 	}
-	return c.allow.match(&url.URL{Host: net.JoinHostPort(host, strconv.Itoa(port))})
+	return s.names.match(&url.URL{Host: net.JoinHostPort(host, strconv.Itoa(port))})
 }
 
 // SetEgressPolicy sets what the proxy does with a request to a host outside
 // the scope, and the hosts, as EgressAllowList returns them, it never flags.
 // Until it is called the policy is EgressAlert, with no hosts allowed.
 func (t *Traffic) SetEgressPolicy(p EgressPolicy, allow []string) {
-	c := &egressConfig{policy: p}
-	var hosts []string
-	for _, e := range allow {
-		if n, err := netip.ParsePrefix(e); err == nil {
-			c.nets = append(c.nets, n)
-		} else {
-			hosts = append(hosts, e)
-		}
-	}
-	c.allow = newHostMatcher(hosts)
-	t.egressPolicy.Store(c)
+	t.egressPolicy.Store(&egressConfig{policy: p, allow: newHostSet(allow)})
 }
 
 // SetScope sets the scope the proxy checks each destination against,
@@ -227,7 +252,7 @@ func (t *Traffic) egressVerdict(host string, port int) egressVerdict {
 	if sc.InScope {
 		return v
 	}
-	if cfg.allows(host, port) {
+	if cfg.allow.has(host, port) {
 		v.class = destInfra
 		return v
 	}
@@ -255,12 +280,13 @@ func (v egressVerdict) addAttrs(attrs map[string]any) {
 
 // checkEgress applies the egress policy to a CONNECT, HTTP or SOCKS5, for
 // host:port that attr sent, raising scope.out for a destination the policy
-// flags or blocks, and returns its verdict.
+// flags or blocks and dest.exfil for a listed one, and returns its verdict.
 func (t *Traffic) checkEgress(host string, port int, attr Attribution) egressVerdict {
 	v := t.egressVerdict(host, port)
 	if v.action == actionFlag || v.action == actionBlock {
 		t.alertScope(host, port, v, attr)
 	}
+	t.checkExfil(host, port, "", false, v, attr)
 	return v
 }
 
@@ -282,9 +308,12 @@ func (t *Traffic) gateRequest(f *mproxy.Flow) bool {
 	if raw := f.Request.Raw(); raw != nil {
 		*raw = *raw.WithContext(context.WithValue(raw.Context(), egressKey{}, v))
 	}
-	if v.action == actionBlock || (v.action == actionFlag && !sameAuthority(connect, host, port)) {
-		t.alertScope(host, port, v, t.attributionOf(f))
+	tunneled := v.action != actionBlock && sameAuthority(connect, host, port)
+	attr := t.attributionOf(f)
+	if v.action == actionBlock || (v.action == actionFlag && !tunneled) {
+		t.alertScope(host, port, v, attr)
 	}
+	t.checkExfil(host, port, f.Request.URL.Path, tunneled, v, attr)
 	if v.action != actionBlock {
 		return false
 	}
@@ -366,19 +395,8 @@ func sameAuthority(hostport, host string, port int) bool {
 	return strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(host, "."))
 }
 
-// alertScope writes a scope.out alert to the target stream. The audit log
-// deduplicates it per identity, policy action and registered domain, or for
-// a host without one, its hostGroup, so a busy host outside the scope raises
-// one record an hour with a count and the distinct hosts it stands for.
+// alertScope raises scope.out for a request to host:port.
 func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attribution) {
-	ref := t.auditor.Load()
-	if ref == nil {
-		return
-	}
-	attrs := map[string]any{}
-	v.addAttrs(attrs)
-	serverAttrs(attrs, host, port)
-	attributionAttrs(attrs, attr)
 	reason := host + " is outside the scope"
 	if host == "" {
 		reason = "a destination with no host is outside the scope"
@@ -386,7 +404,26 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 	if v.action == actionBlock {
 		reason += ", blocked"
 	}
-	a := audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason, Domain: audit.RegisteredDomain(host), Variant: v.action, Host: canonicalHost(host), Attrs: attrs}
+	t.alertDestination(audit.Alert{Rule: scopeOutRule, Severity: audit.AlertWarning, Reason: reason}, host, port, v, attr)
+}
+
+// alertDestination writes a, about traffic to host:port, to the target stream
+// with the destination, v and the client's attribution. The audit log
+// deduplicates it per identity, policy action and registered domain, or for
+// a host without one, its hostGroup, so a busy host raises one record an hour
+// with a count and the distinct hosts it stands for.
+func (t *Traffic) alertDestination(a audit.Alert, host string, port int, v egressVerdict, attr Attribution) {
+	ref := t.auditor.Load()
+	if ref == nil {
+		return
+	}
+	if a.Attrs == nil {
+		a.Attrs = map[string]any{}
+	}
+	v.addAttrs(a.Attrs)
+	serverAttrs(a.Attrs, host, port)
+	attributionAttrs(a.Attrs, attr)
+	a.Domain, a.Variant, a.Host = audit.RegisteredDomain(host), v.action, canonicalHost(host)
 	if a.Domain == "" && host != "" {
 		a.Variant, a.CoarseVariant = v.action+"\x00"+hostGroup(host), v.action
 	}
@@ -394,11 +431,11 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 		a.Identity = attr.Identity
 	}
 	if err := ref.e.Alert(audit.StreamTarget, a); err != nil && !errors.Is(err, audit.ErrClosed) {
-		slog.Warn("could not record an out-of-scope request in the audit log", "host", host, "err", err)
+		slog.Warn("could not write an audit alert", "rule", a.Rule.Name, "host", host, "err", err)
 	}
 }
 
-// canonicalHost is host as scope.out alerts count it among the distinct
+// canonicalHost is host as destination alerts count it among the distinct
 // hosts of their key: lowercase, without a trailing dot, and an IP address in
 // its canonical form.
 func canonicalHost(host string) string {
@@ -409,7 +446,7 @@ func canonicalHost(host string) string {
 	return host
 }
 
-// hostGroup is what scope.out alerts for host, which has no registered
+// hostGroup is what destination alerts for host, which has no registered
 // domain, are deduplicated on: its /24, or /64 for IPv6, so a sweep raises
 // one alert per subnet rather than per address, or a single-label name
 // itself, which names one machine as a registered domain does.

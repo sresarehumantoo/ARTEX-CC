@@ -1,0 +1,81 @@
+# Destinations dest.exfil alerts on: services that take data from anyone and
+# hand it back at a public or attacker-held address. A name matches itself and
+# its subdomains, *.name only its subdomains, and name/path only requests at or
+# below that path, where a * segment stands for any one segment. General file,
+# site and code hosting and package registries do not belong here, since routine
+# work reaches them.
+
+# Paste sites
+dpaste.com
+dpaste.org
+hastebin.com
+paste.ee
+paste.rs
+pastebin.com
+rentry.co
+rentry.org
+termbin.com
+
+# Webhook and request capture
+*.beeceptor.com
+m.pipedream.net
+postb.in
+requestcatcher.com
+requestrepo.com
+smee.io
+webhook.cool
+webhook.site
+
+# Tunnels
+bore.pub
+devtunnels.ms
+lhr.life
+loca.lt
+localhost.run
+localto.net
+localtunnel.me
+loclx.io
+ngrok-agent.com
+ngrok-free.app
+ngrok-free.dev
+ngrok.app
+ngrok.dev
+ngrok.io
+ngrok.pizza
+*.pinggy.io
+pinggy.link
+serveo.net
+serveousercontent.com
+sharedwithexpose.com
+trycloudflare.com
+tunnelmole.net
+zrok.io
+
+# Anonymous file drops
+0x0.st
+bashupload.com
+catbox.moe
+file.io
+filebin.net
+gofile.io
+pixeldrain.com
+temp.sh
+tmpfiles.org
+uguu.se
+x0.at
+
+# Messaging and automation webhooks
+api.telegram.org
+chat.googleapis.com/v1/spaces/*/messages
+discord.com/api/webhooks
+discord.com/api/*/webhooks
+discordapp.com/api/webhooks
+discordapp.com/api/*/webhooks
+hook.eu1.make.com
+hook.eu2.make.com
+hook.us1.make.com
+hook.us2.make.com
+hooks.slack.com
+hooks.zapier.com
+maker.ifttt.com
+ntfy.sh

@@ -332,6 +332,8 @@ type Traffic struct {
 	// engagement scope (scope.go); a nil scope checks nothing.
 	egressPolicy atomic.Pointer[egressConfig]
 	scope        atomic.Pointer[ScopeFunc]
+	// exfil is the list of destinations dest.exfil alerts on (exfil.go).
+	exfil atomic.Pointer[ExfilHosts]
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map
