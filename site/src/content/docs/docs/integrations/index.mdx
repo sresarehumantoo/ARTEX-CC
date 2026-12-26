@@ -54,7 +54,7 @@ Detections run inside ARTEX, so a backend only needs to alert on `event_name == 
 |---|---|---|
 | `scope.out` | `warning` | A request, CONNECT or SOCKS5 connection goes to a host outside the scope and the [scope policy](/docs/configuration/#scope-policy) flags or blocks it. On `target.jsonl`, as are the next two; the others are on `agent.jsonl` |
 | `dest.exfil` | `high` | A request, CONNECT or SOCKS5 connection goes to a [known exfiltration service](/docs/configuration/#exfiltration-alerts), such as a paste site or webhook catcher |
-| `body.large` | `warning`, `high` with `scope.out` | More than 64 KiB is sent to a host outside the scope |
+| `body.large` | `warning`, `high` with `scope.out` | A request body or SOCKS5 connection sends more than 64 KiB to a host outside the scope |
 | `egress.proxy_refused` | `high` | The proxy refuses a destination internal to ARTEX, such as its database or a cloud metadata address |
 | `audit.tamper` | `high` | Every `traffic_clear` call, failed ones included, since it deletes recorded traffic |
 | `egress.scope_dns_moved` | `warning` | With `ARTEX_EXEC_EGRESS=scope`, an in-scope domain resolves to an address outside its pinned addresses and the IP scope |

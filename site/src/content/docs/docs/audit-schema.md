@@ -84,7 +84,7 @@ The recording proxy's and the SOCKS5 listener's `scope.out` alert (severity `war
 The proxy and the listener raise two more alerts on the `target` stream, with the same key and fields; [Exfiltration alerts](/docs/configuration/#exfiltration-alerts) says when:
 
 - `dest.exfil` (severity `high`): a request or connection to a known exfiltration service. `artex.in_scope`, `artex.destination_class` and `artex.policy_action` are absent when there is no scope to check against, and `artex.policy_action` is `observe` when the policy neither flagged nor blocked it.
-- `body.large` (severity `warning`): more than 64 KiB sent to a host outside the scope, with the size in `http.request.body.size`, or in `artex.tcp.bytes_sent` for a SOCKS5 connection.
+- `body.large` (severity `warning`): more than 64 KiB sent to a host outside the scope, with the size in `http.request.body.size`, or in `artex.tcp.bytes_sent` for a SOCKS5 connection, where it is the bytes sent when the alert was raised, not the total. Tunnels the proxy does not intercept are not measured.
 
 On `artex.http`, `artex.tunnel` and `artex.tcp` records, `artex.in_scope` says whether the destination host, the one the bytes were sent to, is in the engagement scope, `artex.scope_rule` names the rule that matched, `artex.destination_class` is `target` (in scope), `infra` (on `ARTEX_EGRESS_ALLOW`) or `other`, and `artex.policy_action` is `flag` when the request or connection raised `scope.out`, otherwise `observe`. All four are absent when there is no current scope to check against under `alert` or `observe`, and on Anthropic tunnels and streams.
 
