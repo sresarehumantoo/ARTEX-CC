@@ -815,7 +815,11 @@ func (r *Runner) beginTurn(id string) (*runningConv, error) {
 // undelivered says in the transcript that its last message did not reach
 // claude.
 func (r *Runner) undelivered(id string, err error) {
-	r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: fmt.Sprintf("Claude did not get the message above: %v.", err)})
+	text := fmt.Sprintf("Claude did not get the message above: %v.", err)
+	if errors.Is(err, errSendStopped) {
+		text = "The conversation was stopped before Claude got the message above."
+	}
+	r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: text})
 }
 
 // Stop is an operator's stop: it also calls off sends that have not reached

@@ -280,7 +280,7 @@ func TestStopDuringTheWrapupReadCallsOffTheMessage(t *testing.T) {
 		t.Errorf("status = %s, held message %q, claude got %q", c.Status, c.HeldMessage, h.received())
 	}
 	evs, _ := h.store.Events(id, 0)
-	if last := evs[len(evs)-1]; last.Kind != ChatKindError {
+	if last := evs[len(evs)-1]; last.Kind != ChatKindError || last.Text != "The conversation was stopped before Claude got the message above." {
 		t.Errorf("last event = %+v", last)
 	}
 	if code := h.send(id, "scan again"); code != http.StatusAccepted {
@@ -288,5 +288,26 @@ func TestStopDuringTheWrapupReadCallsOffTheMessage(t *testing.T) {
 	}
 	if c, _ := h.store.Get(id); c.Status != ChatStatusHeld || c.HeldMessage != "scan again" {
 		t.Errorf("after the next send: status %s, held message %q", c.Status, c.HeldMessage)
+	}
+}
+
+func TestAStoppedResumeLeavesNoRetryCount(t *testing.T) {
+	h := newWrapupHarness(t)
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	limited := func() {
+		h.chat.Update(conv.ID, func(c *Conversation) { c.Status = ChatStatusLimited })
+	}
+	limited()
+	_, stopped := h.r.sendGate(conv.ID)
+	if err := h.r.Stop(conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	limited()
+	h.r.resumeOneLimited(stopped, conv.ID)
+	h.r.wrapup.mu.Lock()
+	n := h.r.wrapup.retries[conv.ID]
+	h.r.wrapup.mu.Unlock()
+	if n != 0 || h.r.Running(conv.ID) {
+		t.Errorf("retries = %d, running %v", n, h.r.Running(conv.ID))
 	}
 }

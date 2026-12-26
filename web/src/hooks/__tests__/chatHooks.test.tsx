@@ -6,6 +6,7 @@ import type { ChatEvent } from '../../lib/chat-types'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+const { toast } = await import('sonner')
 const { useChatComposer } = await import('../useChatComposer')
 const { PENDING_SEQ, useConversationStream } = await import('../useConversationStream')
 
@@ -24,14 +25,17 @@ const ev = (seq: number, text: string, kind: ChatEvent['kind'] = 'text'): ChatEv
 
 let stored: ChatEvent[]
 let send: () => Promise<Response>
+let deleted: boolean
 
 beforeEach(() => {
   stored = []
+  deleted = false
   send = () => Promise.resolve(new Response('{}', { status: 202 }))
   vi.stubGlobal('EventSource', FakeEventSource)
   vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
     if (init?.method === 'POST') return send()
     const url = new URL(input, 'http://localhost')
+    if (deleted) return Promise.resolve(Response.json({ error: 'conversation not found' }, { status: 404 }))
     if (!url.pathname.endsWith('/messages')) return Promise.resolve(new Response('[]'))
     const after = Number(url.searchParams.get('after') ?? 0)
     return Promise.resolve(new Response(JSON.stringify(stored.filter(e => e.seq > after))))
@@ -113,5 +117,16 @@ describe('useChatComposer', () => {
     expect(result.current.text).toBe('')
     rerender('f1')
     await waitFor(() => expect(result.current.text).toBe('lost?\n\nnext thought'))
+    expect(toast.error).toHaveBeenLastCalledWith('Message not sent. Your text is back in the box.', { description: 'offline' })
+  })
+
+  it('does not promise the text back when the conversation was deleted', async () => {
+    send = () => Promise.resolve(Response.json({ error: 'stopped' }, { status: 409 }))
+    deleted = true
+    const { result } = hook(() => useChatComposer('gone'), undefined)
+    act(() => result.current.setText('too late'))
+    act(() => result.current.submit())
+    await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('Message not sent. The conversation was deleted.'))
+    expect(result.current.text).toBe('')
   })
 })

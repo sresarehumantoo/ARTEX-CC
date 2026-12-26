@@ -524,6 +524,12 @@ func (r *Runner) resumeHeld(id, text string, keepMessage bool) {
 	if err := r.resumeWith(ctx, c, send, emit); err != nil {
 		slog.Warn("resuming a held conversation", "conversation", id, "err", err)
 		r.forceIdle(id)
+		if errors.Is(err, errSendStopped) {
+			if !emit {
+				r.undelivered(id, err)
+			}
+			return
+		}
 		msg := fmt.Sprintf("Could not resume the conversation: %v.", err)
 		if !emit && !errors.Is(err, errSendTimeout) {
 			msg += " Claude did not get your last message; send it again."
@@ -905,6 +911,9 @@ func (r *Runner) resumeOneLimited(ctx context.Context, id string) {
 		return
 	}
 	if err := r.resumeWith(ctx, c, resumeMessage, true); err != nil {
+		if errors.Is(err, errSendStopped) {
+			return
+		}
 		w := r.wrapup
 		w.mu.Lock()
 		w.retries[id]++
@@ -928,6 +937,9 @@ func (r *Runner) resumeWith(ctx context.Context, c *Conversation, text string, e
 		r.emit(c.ID, ChatEvent{Kind: ChatKindUser, Text: text})
 	}
 	err := r.sendBounded(c.ID, text)
+	if err != nil && ctx.Err() != nil {
+		err = errSendStopped
+	}
 	if err != nil && emit && !errors.Is(err, errSendTimeout) {
 		r.undelivered(c.ID, err)
 	}

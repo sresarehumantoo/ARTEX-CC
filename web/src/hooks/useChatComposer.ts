@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { sendMessage, stopConversation, updateConversation } from '../lib/api/chat'
+import { getConversation, sendMessage, stopConversation, updateConversation } from '../lib/api/chat'
 import { conversationsKey } from './useConversations'
 import { sendMessageKey } from './useConversationStream'
 
@@ -35,9 +35,18 @@ export function useChatComposer(conversationId: string | null) {
     mutationKey: sendMessageKey(conversationId),
     mutationFn: ({ id, message }: { id: string; message: string }) => sendMessage(id, { message }),
     onSuccess: invalidate,
-    onError: (err, { id, message }) => {
+    onError: async (err, { id, message }) => {
       const since = drafts.get(id)
       setDraft(id, since ? `${message}\n\n${since}` : message)
+      const deleted = await getConversation(id).then(
+        () => false,
+        (e: Error) => e.message === 'conversation not found',
+      )
+      if (deleted) {
+        setDraft(id, '')
+        toast.error('Message not sent. The conversation was deleted.')
+        return
+      }
       errorToast('Message not sent. Your text is back in the box.')(err)
     },
   })
