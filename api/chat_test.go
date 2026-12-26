@@ -881,7 +881,7 @@ func TestChatDeleteConversationsBulk(t *testing.T) {
 	b := createConv(t, srv.URL)
 	c := createConv(t, srv.URL)
 
-	ids := []string{a.ID, b.ID, "00000000-0000-0000-0000-000000000000"}
+	ids := []string{a.ID, "00000000-0000-0000-0000-000000000000", b.ID}
 	resp, body := doJSON(t, "DELETE", srv.URL+"/api/conversations", map[string][]string{"ids": ids})
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("bulk delete: %d %s", resp.StatusCode, body)
