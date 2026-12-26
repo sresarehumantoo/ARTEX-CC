@@ -138,7 +138,7 @@ export default function Chat() {
                 </Button>
               </>
             )}
-            {status === 'idle' && conversation.process_running && (
+            {((status === 'idle' && conversation.process_running) || status === 'limited') && (
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -150,7 +150,7 @@ export default function Chat() {
                 }}
                 disabled={composer.stop.isPending}
                 aria-label="Stop Claude's process"
-                title={stopProcessTitle(conversation)}
+                title={stopProcessTitle(conversation, status)}
               >
                 <Power />
               </Button>

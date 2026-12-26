@@ -51,6 +51,7 @@ type mockStore struct {
 	targetChanges       []tools.TargetChange
 	wrapup              []tools.WrapupRow
 	wrapupErr           error
+	wrapupClock         func() time.Time
 	signals             []tools.WrapupSignal
 	wrapupMu            sync.Mutex
 	scopeChecks         [][]string
@@ -1580,7 +1581,14 @@ func (m *mockStore) getWrapupLocked() (*tools.WrapupRows, error) {
 	if m.wrapupErr != nil {
 		return nil, m.wrapupErr
 	}
-	return &tools.WrapupRows{Rows: slices.Clone(m.wrapup), Now: time.Now()}, nil
+	return &tools.WrapupRows{Rows: slices.Clone(m.wrapup), Now: m.wrapupNow()}, nil
+}
+
+func (m *mockStore) wrapupNow() time.Time {
+	if m.wrapupClock != nil {
+		return m.wrapupClock()
+	}
+	return time.Now()
 }
 
 func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal) (*tools.WrapupRows, error) {
@@ -1590,7 +1598,7 @@ func (m *mockStore) SetWrapup(_ context.Context, _ int64, sig tools.WrapupSignal
 		return nil, m.wrapupErr
 	}
 	m.signals = append(m.signals, sig)
-	writes, err := tools.PlanWrapup(m.wrapup, sig, time.Now())
+	writes, err := tools.PlanWrapup(m.wrapup, sig, m.wrapupNow())
 	if err != nil {
 		return nil, err
 	}

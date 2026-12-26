@@ -29,6 +29,11 @@ describe('a model picked while the process runs another', () => {
     expect(stopProcessTitle(conv({ health: { ...health, background_tasks: 1 } }))).toContain('Its background task will stop.')
   })
 
+  it('says that ending the process also cancels the resume after a limit', () => {
+    expect(stopProcessTitle(conv(), 'limited')).toContain('does not resume this conversation when the usage limit resets')
+    expect(stopProcessTitle(conv())).not.toContain('usage limit')
+  })
+
   it('stays quiet when nothing will change', () => {
     expect(modelSwitchNote(conv({ model: 'claude-opus-5-5' }), 'idle')).toBeUndefined()
     expect(modelSwitchNote(conv({ process_running: false }), 'idle')).toBeUndefined()

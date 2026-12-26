@@ -23,6 +23,7 @@ export function modelSwitchNote(c: Conversation, status: ConversationStatus | nu
   return `Your next message restarts Claude on ${to}, in the same session.${backgroundNote(c)}`
 }
 
-export function stopProcessTitle(c: Conversation) {
-  return `End Claude's process. Your next message resumes the session on ${modelLabel(c.model || 'the default model')}.${backgroundNote(c)}`
+export function stopProcessTitle(c: Conversation, status: ConversationStatus | null = 'idle') {
+  const resume = status === 'limited' ? ' ARTEX then does not resume this conversation when the usage limit resets.' : ''
+  return `End Claude's process. Your next message resumes the session on ${modelLabel(c.model || 'the default model')}.${resume}${backgroundNote(c)}`
 }

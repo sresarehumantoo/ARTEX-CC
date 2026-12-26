@@ -1058,7 +1058,7 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 		}
 		// Each turn opens with an init. A message sent during a turn gets one of
 		// its own, after the result that set the conversation idle.
-		if p.initModel && c.Status == ChatStatusIdle {
+		if p.initModel && (c.Status == ChatStatusIdle || c.Status == ChatStatusLimited) {
 			c.Status = ChatStatusRunning
 		}
 		res := p.result
