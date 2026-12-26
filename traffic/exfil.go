@@ -2,6 +2,9 @@ package traffic
 
 import (
 	_ "embed"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/netip"
 	"path"
 	"strings"
@@ -14,7 +17,7 @@ var destExfilRule = audit.Rule{Name: "dest.exfil", Description: "Connection to a
 //go:embed exfil_domains.txt
 var bundledExfil string
 
-const exfilSyntax = "host, host:port, *.domain, host/path, IP address or CIDR, or one of the first three after -, or -*"
+const exfilSyntax = "host, host:port, *.domain, IP address or CIDR, any of these after -, host/path without a query or percent-encoding, or -*"
 
 // ExfilHosts is the list of destinations dest.exfil alerts on.
 type ExfilHosts struct {
@@ -34,7 +37,17 @@ type exfilPath struct {
 // subdomains too, host/path matches requests at or below a path, -host
 // exempts a host, and -* drops the bundled entries.
 func ParseExfilHosts(v string) (*ExfilHosts, error) {
-	entries, err := parseEntries("ARTEX_EXFIL_DOMAINS", exfilSyntax, v, exfilEntry)
+	const name = "ARTEX_EXFIL_DOMAINS"
+	entries, err := parseEntries(name, exfilSyntax, v, exfilEntry)
+	if errors.Is(err, fs.ErrNotExist) {
+		entry, namesFile := loneExfilEntry(strings.TrimSpace(v))
+		switch {
+		case namesFile:
+			err = fmt.Errorf("%s: %q reads as the path of a file; if it is a host/path entry, end it with a comma: %w", name, v, err)
+		case entry != "":
+			entries, err = []string{entry}, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -72,10 +85,28 @@ func ParseExfilHosts(v string) (*ExfilHosts, error) {
 	return l, nil
 }
 
+// loneExfilEntry is v, a whole value that names no file, as an entry, "" when
+// it is none. namesFile is set when v would do as one but looks more like a
+// mistyped path: its first part has no dot, or its last has one.
+func loneExfilEntry(v string) (entry string, namesFile bool) {
+	e, ok := exfilEntry(v)
+	if !ok {
+		return "", false
+	}
+	host, p, _ := strings.Cut(e, "/")
+	if !strings.HasPrefix(e, "-") && (!strings.Contains(host, ".") || strings.Contains(path.Base(p), ".")) {
+		return "", true
+	}
+	return e, false
+}
+
 // exfilEntry is e checked and normalized as an ARTEX_EXFIL_DOMAINS entry.
 func exfilEntry(e string) (string, bool) {
 	if e == "-*" {
 		return e, true
+	}
+	if host, _, _ := strings.Cut(e, "/"); strings.Contains(host, "@") || strings.ContainsAny(e, `?%\`) {
+		return "", false
 	}
 	if name, minus := strings.CutPrefix(e, "-"); minus {
 		n, ok := allowEntry(name)
@@ -85,10 +116,13 @@ func exfilEntry(e string) (string, bool) {
 		return n, true
 	}
 	host, p, ok := strings.Cut(e, "/")
+	if strings.HasPrefix(host, ".") {
+		return "", false
+	}
 	host, hostOK := allowEntry(host)
 	_, notIP := netip.ParseAddr(host) // 10.0.0.0/33 is a mistyped CIDR, not a path
 	p = strings.Trim(p, "/")
-	if !ok || !hostOK || notIP == nil || p == "" || p != strings.TrimPrefix(path.Clean("/"+p), "/") || strings.Contains(p, "?") {
+	if !ok || !hostOK || notIP == nil || p == "" || p != strings.TrimPrefix(path.Clean("/"+p), "/") {
 		return "", false
 	}
 	for _, s := range strings.Split(p, "/") {

@@ -63,6 +63,9 @@ func TestBundledExfilHosts(t *testing.T) {
 		{"eo1.m.pipedream.net", 443, "", true, false},
 		{"api.telegram.org", 443, "", true, false},
 		{"termbin.com", 9999, "", true, false},
+		{"abcde-203-0-113-9.run.pinggy-free.link", 443, "", true, false},
+		{"contoso.webhook.office.com", 443, "", true, false},
+		{"outlook.office.com", 443, "", false, false},
 		{"notpastebin.example", 443, "", false, false},
 		{"notpastebin.com", 443, "", false, false},
 		{"pastebin.com.evil.example", 443, "", false, false},
@@ -113,6 +116,13 @@ func TestExfilDomainsVariable(t *testing.T) {
 		{"198.51.100.7 203.0.113.0/24", "203.0.113.200", 80, "", true},
 		{"203.0.113.0/24", "203.0.113.200", 80, "", true},
 		{"[2001:db8::1]:443", "2001:0DB8::1", 443, "", true},
+		{" drop.example/api/hooks ", "drop.example", 443, "/api/hooks/1", true},
+		{"drop.example/api/hooks", "drop.example", 443, "/api", false},
+		{"drop.example/api/hooks", "pastebin.com", 443, "", true},
+		{"-203.0.113.0/24", "pastebin.com", 443, "", true},
+		{"203.0.113.0/24, -203.0.113.128/25", "203.0.113.200", 443, "", false},
+		{"203.0.113.0/24, -203.0.113.128/25", "203.0.113.1", 443, "", true},
+		{"drop.example/hook.php,", "drop.example", 443, "/hook.php", true},
 		{"-pastebin.com", "pastebin.com", 443, "", false},
 		{"-pastebin.com", "www.pastebin.com", 443, "", false},
 		{"-pastebin.com", "paste.ee", 443, "", true},
@@ -132,13 +142,20 @@ func TestExfilDomainsVariable(t *testing.T) {
 			t.Errorf("%q: match(%q, %d, %q) = %v, want %v", tc.v, tc.host, tc.port, tc.path, got, tc.want)
 		}
 	}
-	for _, bad := range []string{"-", "--x", "*.", "https://x.example/", "x.example/", "x.example/a*", "x.example/../a", "x.example/a?b", "-x.example/a", "host:99999", "a.*.example", "10.0.0.0/33", "10.0.0.1/hook"} {
+	for _, bad := range []string{"-", "--x", "*.", "https://x.example/", "x.example/", "x.example/a*", "x.example/../a", "x.example/a?b", "-x.example/a", "host:99999", "a.*.example", "10.0.0.0/33", "10.0.0.1/hook", "x.example/a%2Fb", "x.example?a=b", "user@x.example", "user:pw@x.example/a", "../x/a", `x\y`} {
 		if _, err := ParseExfilHosts("ok.example, " + bad); err == nil || !strings.Contains(err.Error(), "ARTEX_EXFIL_DOMAINS") {
 			t.Errorf("entry %q: err = %v, want one naming the variable", bad, err)
 		}
 	}
-	if _, err := ParseExfilHosts(filepath.Join(t.TempDir(), "missing")); err == nil {
-		t.Error("a missing file was accepted")
+	for _, bad := range []string{filepath.Join(t.TempDir(), "missing"), "/etc/artex/exfil.txt", "/etc/artex/exfil", "./exfil.txt", "./exfil", "../exfil", "exfil/list", "conf.d/exfil.txt", ".config/exfil", "~/exfil", `C:\artex\exfil.txt`, `conf\exfil`, "https://x.example/a"} {
+		if _, err := ParseExfilHosts(bad); err == nil || !strings.Contains(err.Error(), "file") {
+			t.Errorf("value %q: err = %v, want one saying it names no file", bad, err)
+		}
+	}
+	for _, lone := range []string{"x.example/api", `conf\allow`} {
+		if _, err := EgressAllowList(lone); err == nil {
+			t.Errorf("ARTEX_EGRESS_ALLOW accepted %q, which names no file", lone)
+		}
 	}
 }
 
@@ -223,6 +240,26 @@ func TestDestExfilWhenBlocked(t *testing.T) {
 			t.Errorf("reason %q does not say it was blocked", a.Body)
 		}
 	}
+}
+
+// The CONNECT went to a host in scope, so it raised nothing; once the scope
+// narrows, the blocked request inside the tunnel does.
+func TestDestExfilBlockedInsideATunnel(t *testing.T) {
+	target, hits := countingTarget(t, true)
+	tr, fa := startTaggedProxy(t)
+	tr.SetExfilHosts(exfilHosts(t, "127.0.0.1"))
+	tr.SetEgressPolicy(EgressBlock, nil)
+	tr.SetScope(scopeOf("127.0.0.1"))
+	host := strings.TrimPrefix(target.URL, "https://")
+	req := "GET /x HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
+	if code := rawTunnel(t, tr, host, "localhost", req, func() { tr.SetScope(scopeOf("in.example")) }); code != http.StatusForbidden || hits.Load() != 0 {
+		t.Fatalf("GET = %d with %d hits, want 403 and none", code, hits.Load())
+	}
+	alerts := alertsOf(fa, "dest.exfil")
+	if len(alerts) != 1 {
+		t.Fatalf("%d dest.exfil alerts, want 1", len(alerts))
+	}
+	wantScopeAttrs(t, "alert", alerts[0].Attrs, false, destOther, actionBlock, "")
 }
 
 func TestDestExfilExemptions(t *testing.T) {

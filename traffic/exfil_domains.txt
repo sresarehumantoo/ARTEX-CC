@@ -42,13 +42,20 @@ ngrok.app
 ngrok.dev
 ngrok.io
 ngrok.pizza
+ngrok.pro
 *.pinggy.io
+pinggy-free.link
 pinggy.link
+ply.gg
 serveo.net
 serveousercontent.com
 sharedwithexpose.com
+srv.us
 trycloudflare.com
+tunn.dev
 tunnelmole.net
+tunnelto.dev
+tuns.sh
 zrok.io
 
 # Anonymous file drops
@@ -79,3 +86,4 @@ hooks.slack.com
 hooks.zapier.com
 maker.ifttt.com
 ntfy.sh
+webhook.office.com
