@@ -46,7 +46,7 @@ func TestDomainNew(t *testing.T) {
 		}
 	}
 	if got := newDomains(fa); got != "example.co.uk one.github.io two.github.io" {
-		t.Errorf("domain.new for %q", got)
+		t.Fatalf("domain.new for %q", got)
 	}
 	a := alertsOf(fa, "domain.new")[0]
 	if a.Attrs["artex.alert.severity"] != "info" || a.Attrs["artex.in_scope"] != true || a.Attrs["artex.identity"] != "chat/a" || a.Body != "first request to example.co.uk in this engagement" {

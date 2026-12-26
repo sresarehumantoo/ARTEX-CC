@@ -248,6 +248,20 @@ func TestNearMissRedirectExpires(t *testing.T) {
 	}
 }
 
+func TestNearMissRedirectIsPerAddress(t *testing.T) {
+	tr := &Traffic{}
+	fa := &fakeAuditor{}
+	tr.SetAudit(fa)
+	tr.SetScope(nearScopeOf(1, "in.example.test"))
+	here, there := Attribution{ClientAddr: "192.0.2.1"}, Attribution{ClientAddr: "192.0.2.2"}
+	tr.redirects.add(redirectTo("out.test", tr.egressVerdict("out.test", 443), here), "in.example.test", time.Now())
+	tr.checkEgress("out.test", 443, there)
+	tr.checkEgress("out.test", 443, here)
+	if got := severities(scopeAlerts(fa)); got != "out.test=warning out.test=notice" {
+		t.Errorf("another address, then the redirected one: %s", got)
+	}
+}
+
 func TestRedirectMemoryIsBounded(t *testing.T) {
 	var m redirectMemory
 	now := time.Unix(0, 0)
