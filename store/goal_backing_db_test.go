@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -199,15 +200,7 @@ func TestWeakerRebindWaitsForProveGoal(t *testing.T) {
 
 	// The locks and writes of a ProveGoal that has checked the backing and not
 	// committed yet.
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback() //nolint:errcheck
-	var pid int
-	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
+	tx, pid := txPID(t, s)
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -491,5 +484,82 @@ func TestAddGoalsReopensAchievedEngagement(t *testing.T) {
 				t.Errorf("engagement status = %s/%s, want %s", task, exp, tc.want)
 			}
 		})
+	}
+}
+
+// txPID begins a transaction that holds locks other calls will wait on, and
+// returns it with its backend's pid.
+func txPID(t *testing.T, s *Store) (*sql.Tx, int) {
+	t.Helper()
+	tx, err := s.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+	var pid int
+	if err := tx.QueryRowContext(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return tx, pid
+}
+
+func TestWeakerBindSeesProofBoundMeanwhile(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+
+	for _, before := range []string{"", "supporting"} {
+		t.Run("bound before as "+before, func(t *testing.T) {
+			taskID, expID := testEngagement(t, s, "weaken-unseen")
+			lead, node := addTestLead(t, s, taskID, expID)
+			if before != "" {
+				bindAll(t, s, taskID, lead, boundTraffic{snapshot: "ex-1", role: before})
+			}
+			goal := openGoal(t, s, expID, "own the box")
+
+			// A proof bind, and a proof of the goal with it, that commit while
+			// the weaker bind is under way.
+			tx, pid := txPID(t, s)
+			if _, err := tx.ExecContext(ctx, bindTrafficSQL, lead, "ex-1", "proof", "", 0, taskID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1, $2, 'proves', $3)`, expID, node, goal); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state = 'met' WHERE id = $1`, goal); err != nil {
+				t.Fatal(err)
+			}
+			bound := make(chan error, 1)
+			go func() { bound <- s.BindFindingTraffic(ctx, taskID, lead, "ex-1", "supporting", "", 0) }()
+			waitBlockedBy(t, s, pid)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-bound; err == nil || !strings.Contains(err.Error(), "own the box") {
+				t.Errorf("BindFindingTraffic = %v, want it refused for the proof bound meanwhile", err)
+			}
+			if role, state := findingBindings(t, s, lead)[0].role, goalState(t, s, goal); role != "proof" || state != "met" {
+				t.Errorf("role %s, goal %s; want proof and met", role, state)
+			}
+		})
+	}
+}
+
+func TestProofBindDoesNotWaitForTheEngagement(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	taskID, expID := testEngagement(t, s, "proof-bind-lock")
+	lead, _ := addTestLead(t, s, taskID, expID)
+	tx, _ := txPID(t, s)
+	if err := lockTaskExploration(context.Background(), tx, taskID); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"proof", "verification"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := s.BindFindingTraffic(ctx, taskID, lead, "ex-1", role, "", 0); err != nil {
+			t.Errorf("bind as %s while the engagement is locked: %v", role, err)
+		}
+		cancel()
 	}
 }

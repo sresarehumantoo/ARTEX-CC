@@ -266,19 +266,11 @@ func TestBindFindingTrafficMock(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
-	mock.ExpectBegin()
-	mock.ExpectExec(`SELECT id FROM explorations`).
-		WithArgs(int64(3)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`SELECT .+ FROM finding_traffic_bindings`).
-		WithArgs(int64(1), "snap-123", "request").
-		WillReturnRows(sqlmock.NewRows([]string{"weakens"}).AddRow(false))
 	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
-		WithArgs(int64(1), "snap-123", "request", "login attempt", 0, int64(3)).
+		WithArgs(int64(1), "snap-123", "proof", "login attempt", 0, int64(3)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
 
-	err := s.BindFindingTraffic(ctx, 3, 1, "snap-123", "request", "login attempt", 0)
+	err := s.BindFindingTraffic(ctx, 3, 1, "snap-123", "proof", "login attempt", 0)
 	if err != nil {
 		t.Fatalf("BindFindingTraffic: %v", err)
 	}

@@ -298,6 +298,12 @@ func TestMergeChainCarriesTrafficBindingsToRoot(t *testing.T) {
 // holds while it waits on that insert.
 func TestBindDuringMergeCopyDoesNotDeadlock(t *testing.T) {
 	t.Parallel()
+	for _, role := range []string{"supporting", "verification"} {
+		t.Run(role, func(t *testing.T) { bindDuringMergeCopy(t, role) })
+	}
+}
+
+func bindDuringMergeCopy(t *testing.T, role string) {
 	s := testDB(t)
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "merge-traffic-bind-race")
@@ -320,7 +326,7 @@ func TestBindDuringMergeCopyDoesNotDeadlock(t *testing.T) {
 
 	bound := make(chan error, 1)
 	go func() {
-		bound <- s.BindFindingTraffic(ctx, taskID, p, "shared", "supporting", "bound during the merge", 0)
+		bound <- s.BindFindingTraffic(ctx, taskID, p, "shared", role, "bound during the merge", 0)
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -348,7 +354,7 @@ func TestBindDuringMergeCopyDoesNotDeadlock(t *testing.T) {
 	if err := <-bound; err != nil {
 		t.Fatalf("BindFindingTraffic: %v", err)
 	}
-	want := []boundTraffic{{snapshot: "shared", role: "supporting", note: "bound during the merge", position: 0}}
+	want := []boundTraffic{{snapshot: "shared", role: role, note: "bound during the merge", position: 0}}
 	if got := findingBindings(t, s, p); !slices.Equal(got, want) {
 		t.Errorf("primary bindings = %+v, want the later bind's %+v", got, want)
 	}

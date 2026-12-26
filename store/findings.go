@@ -254,37 +254,26 @@ func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) 
 	return out, rows.Err()
 }
 
+// bindTrafficSQL locks the finding before inserting, which waits out a merge
+// copying bindings onto it; the foreign key check would lock it only after the
+// insert, and the merge's copy of the same exchange would then wait on that
+// insert.
+const bindTrafficSQL = `
+	INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position)
+	SELECT id, $2, $3, $4, $5 FROM findings WHERE id = $1 AND task_id = $6 FOR KEY SHARE
+	ON CONFLICT (finding_id, snapshot_id) DO UPDATE
+	SET role = EXCLUDED.role, note = EXCLUDED.note, position = EXCLUDED.position`
+
 // BindFindingTraffic binds an exchange or raw TCP stream to a finding. Binding
 // it again replaces its role, note and position, except that a role which backs
-// a scanner lead is not weakened while a met goal rests on it.
+// a scanner lead is not weakened while a met goal rests on it. The caller holds
+// the traffic store's lock, so only a role that can weaken a binding waits for
+// the engagement's.
 func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error {
-	tx, err := s.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	if role != "proof" && role != "verification" {
+		return s.bindWeakTraffic(ctx, taskID, findingID, snapshotID, role, note, position)
 	}
-	defer tx.Rollback() //nolint:errcheck
-
-	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
-		return err
-	}
-	var weakens bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT $3 NOT IN ('proof', 'verification') AND EXISTS (
-			SELECT 1 FROM finding_traffic_bindings
-			WHERE finding_id = $1 AND snapshot_id = $2 AND role IN ('proof', 'verification'))`,
-		findingID, snapshotID, role).Scan(&weakens); err != nil {
-		return fmt.Errorf("current role of traffic %s: %w", snapshotID, err)
-	}
-
-	// Locking the finding before inserting waits out a merge copying bindings
-	// onto it; the foreign key check would lock it only after the insert, and
-	// the merge's copy of the same exchange would then wait on that insert.
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position)
-		SELECT id, $2, $3, $4, $5 FROM findings WHERE id = $1 AND task_id = $6 FOR KEY SHARE
-		ON CONFLICT (finding_id, snapshot_id) DO UPDATE
-		SET role = EXCLUDED.role, note = EXCLUDED.note, position = EXCLUDED.position`,
-		findingID, snapshotID, role, note, position, taskID)
+	res, err := s.ExecContext(ctx, bindTrafficSQL, findingID, snapshotID, role, note, position, taskID)
 	if err != nil {
 		return err
 	}
@@ -294,6 +283,38 @@ func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64,
 	}
 	if n == 0 {
 		return fmt.Errorf("finding %d not found", findingID)
+	}
+	return nil
+}
+
+func (s *Store) bindWeakTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
+		return err
+	}
+	// A proof bind takes only a key share lock on the finding. This lock makes
+	// it land before the role is read here or after this commits, so none is
+	// overwritten unseen.
+	if _, err := lockFindingTx(ctx, tx, taskID, findingID); errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("finding %d not found", findingID)
+	} else if err != nil {
+		return fmt.Errorf("lock finding %d: %w", findingID, err)
+	}
+	var weakens bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM finding_traffic_bindings
+			WHERE finding_id = $1 AND snapshot_id = $2 AND role IN ('proof', 'verification'))`,
+		findingID, snapshotID).Scan(&weakens); err != nil {
+		return fmt.Errorf("current role of traffic %s: %w", snapshotID, err)
+	}
+	if _, err := tx.ExecContext(ctx, bindTrafficSQL, findingID, snapshotID, role, note, position, taskID); err != nil {
+		return err
 	}
 	if weakens {
 		// ProveGoal holds the finding's node from its backing check to its
