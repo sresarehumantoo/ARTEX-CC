@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +17,59 @@ import (
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
+
+// Under block the proxy refuses the request before resolving its name.
+func TestConfigureEgress(t *testing.T) {
+	env := map[string]string{"ARTEX_EGRESS_POLICY": "block", "ARTEX_EGRESS_ALLOW": "ok.example", "ARTEX_EXFIL_DOMAINS": "-*, drop.example"}
+	getenv := func(k string) string { return env[k] }
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	dir := t.TempDir()
+	log, err := openAudit(dir, t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	tr.SetAudit(log)
+	policy, allow, err := configureEgress(tr, getenv)
+	if err != nil || policy != traffic.EgressBlock || !slices.Equal(allow, []string{"ok.example"}) {
+		t.Fatalf("configureEgress = %v, %v, %v", policy, allow, err)
+	}
+	go func() { _ = tr.Start() }()
+	proxy, _ := url.Parse("http://" + tr.Addr())
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
+	res, err := client.Get("http://drop.example/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("GET = %d, want 403", res.StatusCode)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "target.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{"scope.out", "dest.exfil"} {
+		if !strings.Contains(string(b), `"security_rule.name":"`+rule+`"`) {
+			t.Errorf("no %s alert in %s", rule, b)
+		}
+	}
+	for _, name := range []string{"ARTEX_EGRESS_POLICY", "ARTEX_EGRESS_ALLOW", "ARTEX_EXFIL_DOMAINS"} {
+		_, _, err := configureEgress(tr, func(k string) string {
+			if k == name {
+				return "*."
+			}
+			return ""
+		})
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("a bad %s: err = %v, want one naming it", name, err)
+		}
+	}
+}
 
 func TestScopeChange(t *testing.T) {
 	for tool, want := range map[string]bool{

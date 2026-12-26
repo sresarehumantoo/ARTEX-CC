@@ -814,23 +814,11 @@ func cmdServe(args []string) {
 		}
 		refusals.OwnPorts = append(refusals.OwnPorts, listenPorts(t.Addr())...)
 		t.SetRefusals(refusals)
-		policy, err := traffic.ParseEgressPolicy(os.Getenv("ARTEX_EGRESS_POLICY"))
+		policy, allow, err := configureEgress(t, os.Getenv)
 		if err != nil {
-			slog.Error("invalid ARTEX_EGRESS_POLICY", "err", err)
+			slog.Error("invalid egress settings", "err", err)
 			os.Exit(1)
 		}
-		allow, err := traffic.EgressAllowList(os.Getenv("ARTEX_EGRESS_ALLOW"))
-		if err != nil {
-			slog.Error("invalid ARTEX_EGRESS_ALLOW", "err", err)
-			os.Exit(1)
-		}
-		t.SetEgressPolicy(policy, allow)
-		exfil, err := traffic.ParseExfilHosts(os.Getenv("ARTEX_EXFIL_DOMAINS"))
-		if err != nil {
-			slog.Error("invalid ARTEX_EXFIL_DOMAINS", "err", err)
-			os.Exit(1)
-		}
-		t.SetExfilHosts(exfil)
 		pscope = newProxyScope(t.SetScope, s.LoadScope, func() int64 { return engCfg.TaskID })
 		if err := pscope.refresh(ctx); err != nil {
 			if policy == traffic.EgressBlock {
@@ -1235,6 +1223,26 @@ func shutdown(t *traffic.Traffic, s *store.Store, a *audit.Log, timeout time.Dur
 			slog.Error("audit log close failed", "err", err)
 		}
 	}
+}
+
+// configureEgress sets the recording proxy's egress policy, allow-list and
+// exfiltration list from the environment, and returns the first two.
+func configureEgress(t *traffic.Traffic, getenv func(string) string) (traffic.EgressPolicy, []string, error) {
+	policy, err := traffic.ParseEgressPolicy(getenv("ARTEX_EGRESS_POLICY"))
+	if err != nil {
+		return "", nil, err
+	}
+	allow, err := traffic.EgressAllowList(getenv("ARTEX_EGRESS_ALLOW"))
+	if err != nil {
+		return "", nil, err
+	}
+	exfil, err := traffic.ParseExfilHosts(getenv("ARTEX_EXFIL_DOMAINS"))
+	if err != nil {
+		return "", nil, err
+	}
+	t.SetEgressPolicy(policy, allow)
+	t.SetExfilHosts(exfil)
+	return policy, allow, nil
 }
 
 // openAudit opens the audit streams in dir, else ARTEX_AUDIT_DIR, else
