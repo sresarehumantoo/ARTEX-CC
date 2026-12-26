@@ -769,7 +769,10 @@ Claude calls goal_met({
 
 ```
 engagement 1 marked complete: 3 findings reported (1 critical, 1 high, 1 medium). Auth bypass and data exposure goals proved. SQL injection testing c…
+WARNING: 1 goal(s) still open: #4 "Test for injection vulnerabilities in user-facing inputs". If you did not mean to stop early, prove them with prove_goal
 ```
+
+The injection goal stays open because nothing proved it, so `goal_met` names it.
 
 ---
 
