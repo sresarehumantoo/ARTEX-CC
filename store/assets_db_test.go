@@ -176,6 +176,8 @@ func TestInsertAsset_RootDomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*root_domain").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
 	mock.ExpectCommit()
@@ -197,6 +199,8 @@ func TestInsertAsset_IP(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*ip").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
 	mock.ExpectCommit()
@@ -218,6 +222,8 @@ func TestInsertAsset_OtherServiceNoURL(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*service").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
 	mock.ExpectCommit()
@@ -240,6 +246,8 @@ func TestInsertAsset_Subdomain(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE assets SET record_type").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("INSERT INTO assets.*type.*subdomain").
@@ -263,6 +271,8 @@ func TestInsertAsset_Endpoint(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*endpoint").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(103)))
 	mock.ExpectCommit()
@@ -285,6 +295,8 @@ func TestInsertAsset_App(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets.*type.*app").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(104)))
 	mock.ExpectCommit()
@@ -307,6 +319,8 @@ func TestInsertAsset_UnknownType(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectRollback()
 
 	_, err := s.InsertAsset(ctx(), 1, tools.AssetInput{
@@ -322,6 +336,8 @@ func TestInsertAsset_OtherServiceMissing(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectRollback()
 
 	_, err := s.InsertAsset(ctx(), 1, tools.AssetInput{
@@ -337,6 +353,8 @@ func TestInsertAsset_OtherService(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(106)))
 	mock.ExpectCommit()
@@ -359,6 +377,8 @@ func TestInsertAsset_AppByName(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT id FROM tasks .+ FOR KEY SHARE").WithArgs(int64(1)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
 	mock.ExpectQuery("INSERT INTO assets").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(107)))
 	mock.ExpectCommit()

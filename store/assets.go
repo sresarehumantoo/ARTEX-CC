@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -262,6 +263,14 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	// Taken before the asset's row, as delete_engagement takes them. Updating a
+	// row this transaction wrote checks its foreign key again, which would
+	// otherwise wait for a delete that waits for the row.
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id = $1 FOR KEY SHARE`, taskID).Scan(&taskID); errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("engagement %d does not exist", taskID)
+	} else if err != nil {
+		return 0, err
+	}
 	id, err := s.insertAssetReturningID(tx, taskID, internal, false)
 	if err != nil {
 		return 0, fmt.Errorf("insert %s: %w", item.Type, err)

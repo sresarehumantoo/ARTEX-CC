@@ -220,25 +220,41 @@ func TestAssetsAreSeparatePerEngagement(t *testing.T) {
 	check(400)
 }
 
-// A subdomain without a record type takes the first one it is given, but not
-// one that another engagement gave its own.
+// A subdomain without a record type takes the first one it is given, looking
+// only at the records of its own engagement.
 func TestSubdomainRecordTypeStaysInItsEngagement(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
 	ctx := context.Background()
 	first, _ := testEngagement(t, s, "record type first")
 	second, _ := testEngagement(t, s, "record type second")
+	insert := func(taskID int64, domain, recordType string, value ...string) int64 {
+		t.Helper()
+		id, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetSubdomain, Domain: domain, RecordType: recordType, RecordValue: value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
 	domain := fmt.Sprintf("www.own-type-%d.example", first)
-	id, err := s.InsertAsset(ctx, first, tools.AssetInput{Type: AssetSubdomain, Domain: domain})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := assetData(t, s, first, id)
-	if _, err := s.InsertAsset(ctx, second, tools.AssetInput{Type: AssetSubdomain, Domain: domain, RecordType: "CNAME", RecordValue: []string{"cdn.example"}}); err != nil {
-		t.Fatal(err)
-	}
-	if after := assetData(t, s, first, id); !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
+	untyped := insert(first, domain, "")
+	before := assetData(t, s, first, untyped)
+	cname := insert(second, domain, "CNAME", "cdn.example")
+	if after := assetData(t, s, first, untyped); !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
 		t.Errorf("data = %v, was %v", after, before)
+	}
+	if again := insert(second, domain, ""); again != cname {
+		t.Errorf("without a type: asset %d, want the engagement's CNAME %d", again, cname)
+	}
+	if again := insert(first, domain, "CNAME", "own.example"); again != untyped {
+		t.Errorf("the first type given is asset %d, want the untyped %d", again, untyped)
+	}
+
+	domain = "mail." + domain
+	insert(first, domain, "MX", "mx.example")
+	if got := assetData(t, s, second, insert(second, domain, "")); got["record_type"] != nil {
+		t.Errorf("record_type = %v, taken from another engagement", got["record_type"])
 	}
 }
 
@@ -248,21 +264,30 @@ func TestInsertAssetWhileDeletingEngagement(t *testing.T) {
 	ctx := context.Background()
 	keep, _ := testEngagement(t, s, "race keep")
 	url := fmt.Sprintf("http://race-%d.example/", keep)
-	const rounds, workers = 10, 6
+	companyID, err := s.GetOrCreateCompany(ctx, fmt.Sprintf("Race %d", keep), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rounds, workers = 20, 6
 	for i := range rounds {
 		gone, _ := testEngagement(t, s, "race gone")
 		var wg sync.WaitGroup
 		for w := range workers {
 			wg.Go(func() {
-				// Fails once the engagement is gone.
-				_, _ = s.InsertAsset(ctx, gone, tools.AssetInput{Type: AssetService, URL: url})
+				for j := range 5 {
+					_, err := s.InsertAsset(ctx, gone, tools.AssetInput{Type: AssetService, URL: url, CompanyID: &companyID, Auth: []map[string]any{{"pass": fmt.Sprintf("%d-%d-%d", i, w, j)}}})
+					if err != nil && err.Error() != fmt.Sprintf("engagement %d does not exist", gone) {
+						t.Errorf("insert for the engagement being deleted: %v", err)
+					}
+				}
 				if _, err := s.InsertAsset(ctx, keep, tools.AssetInput{Type: AssetService, URL: url, Auth: []map[string]any{{"pass": fmt.Sprintf("%d-%d", i, w)}}}); err != nil {
 					t.Error(err)
 				}
 			})
 		}
+		time.Sleep(time.Duration(i) * time.Millisecond)
 		if err := s.DeleteEngagement(ctx, gone); err != nil {
-			t.Error(err)
+			t.Errorf("delete: %v", err)
 		}
 		wg.Wait()
 		var left int
@@ -344,17 +369,28 @@ func TestAssetLoginsAreEncrypted(t *testing.T) {
 		t.Errorf("a login recorded with another key changed those it cannot read: %q", after)
 	}
 
-	// Copied to another asset, an encrypted login does not decrypt.
+	// Copied to another asset, of the same engagement too, an encrypted login
+	// does not decrypt.
 	otherTask, _ := testEngagement(t, shared, "asset logins copy")
-	copied, err := keyed.InsertAsset(ctx, otherTask, tools.AssetInput{Type: AssetService, URL: url})
-	if err != nil {
+	for _, copyTask := range []int64{taskID, otherTask} {
+		copied, err := keyed.InsertAsset(ctx, copyTask, tools.AssetInput{Type: AssetService, URL: url + "copy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := shared.ExecContext(ctx, `UPDATE assets SET auth = $2::text[] WHERE id = $1`, copied, stringArray(auth[1:])); err != nil {
+			t.Fatal(err)
+		}
+		if got := assetData(t, keyed, copyTask, copied); got["auth"] != nil || got["auth_error"] == nil {
+			t.Errorf("copied login: auth = %v, auth_error = %v", got["auth"], got["auth_error"])
+		}
+	}
+
+	var kept int
+	if err := shared.QueryRowContext(ctx, `SELECT count(*) FROM assets a WHERE task_id = $1 AND (a.extra ? 'auth' OR (to_jsonb(a) - 'auth')::text LIKE '%hunter%')`, taskID).Scan(&kept); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := shared.ExecContext(ctx, `UPDATE assets SET auth = $2::text[] WHERE id = $1`, copied, stringArray(auth[1:])); err != nil {
-		t.Fatal(err)
-	}
-	if got := assetData(t, keyed, otherTask, copied); got["auth"] != nil || got["auth_error"] == nil {
-		t.Errorf("copied login: auth = %v, auth_error = %v", got["auth"], got["auth_error"])
+	if kept > 0 {
+		t.Error("a login is stored outside auth")
 	}
 
 	for _, dsl := range []string{"hunter", `"hunter-one"`, "auth=hunter", "page_title=hunter", "admin"} {
@@ -389,6 +425,47 @@ func TestListCompaniesCountsTheEngagementsAssets(t *testing.T) {
 		i := slices.IndexFunc(companies, func(c tools.Company) bool { return c.ID == companyID })
 		if i < 0 || companies[i].AssetCount != want {
 			t.Errorf("engagement %d: %+v, want %d assets", taskID, companies, want)
+		}
+	}
+}
+
+// An export can give auth as anything an older version stored.
+func TestImportTakesLoginsOutOfExtra(t *testing.T) {
+	t.Parallel()
+	shared := testDB(t)
+	s := &Store{DB: shared.DB, credentialKeys: CredentialKeys{Current: testKey(1)}}
+	ctx := context.Background()
+	login := map[string]any{"pass": "import-pw"}
+	for name, tt := range map[string]struct {
+		extra map[string]any
+		want  []any
+	}{
+		"list":           {map[string]any{"auth": []any{login, nil, login, "x"}, "icp": "1"}, []any{login, "x"}},
+		"object":         {map[string]any{"auth": login, "icp": "1"}, []any{login}},
+		"text":           {map[string]any{"auth": "import-pw", "icp": "1"}, []any{"import-pw"}},
+		"null":           {map[string]any{"auth": nil, "icp": "1"}, nil},
+		"only nulls":     {map[string]any{"auth": []any{nil}, "icp": "1"}, nil},
+		"unreadable":     {map[string]any{"auth_error": "1 of 1 logins cannot be decrypted", "icp": "1"}, nil},
+		"one unreadable": {map[string]any{"auth": []any{login}, "auth_error": "1 of 2 logins cannot be decrypted", "icp": "1"}, []any{login}},
+	} {
+		taskID, _, err := s.ImportEngagementData(ctx, &tools.EngagementExport{Version: 1, Goal: "logins", Assets: []map[string]any{{"type": AssetIP, "ip": "192.0.2.1", "extra": tt.extra}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assets, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, Limit: 10})
+		if err != nil || len(assets) != 1 {
+			t.Fatalf("%s: %d assets, %v", name, len(assets), err)
+		}
+		var auth any = tt.want
+		if tt.want == nil {
+			auth = nil
+		}
+		if d := assets[0].Data; !reflect.DeepEqual(d["auth"], auth) || d["auth_error"] != nil || d["icp"] != "1" {
+			t.Errorf("%s: data = %v, want auth %v", name, d, tt.want)
+		}
+		var extra string
+		if err := s.QueryRowContext(ctx, `SELECT extra::text FROM assets WHERE task_id = $1`, taskID).Scan(&extra); err != nil || extra != `{"icp": "1"}` {
+			t.Errorf("%s: extra = %s, %v", name, extra, err)
 		}
 	}
 }

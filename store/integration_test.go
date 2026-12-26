@@ -1236,6 +1236,11 @@ func TestCoverageGapConditions(t *testing.T) {
 	s := testDB(t)
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "coverage-gap-conditions")
+	otherTask, otherExp := testEngagement(t, s, "coverage-gap-conditions-other")
+	other, err := s.InsertAsset(ctx, otherTask, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://free-%d.example/", taskID)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var assets []int64
 	for _, name := range []string{"free", "intent", "fact", "finding"} {
 		id, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://%s-%d.example/", name, taskID)})
@@ -1279,6 +1284,10 @@ func TestCoverageGapConditions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherGaps, err := s.ListCoverageGaps(ctx, otherTask, otherExp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assetIDs := func(list []tools.Asset) (ids []int64) {
 		for _, a := range list {
 			ids = append(ids, a.ID)
@@ -1292,10 +1301,12 @@ func TestCoverageGapConditions(t *testing.T) {
 		return ids
 	}
 	for name, ids := range map[string][2][]int64{
-		"untargeted assets":   {assetIDs(gaps.UntargetedAssets), {assets[0], assets[2], assets[3]}},
-		"unresolved intents":  {nodeIDs(gaps.UnresolvedIntents), {high, low}},
-		"unproven goals":      {nodeIDs(gaps.UnprovenGoals), {unproven, reopened}},
-		"unenriched services": {assetIDs(gaps.UnenrichedServices), {assets[0], assets[1], assets[3]}},
+		"untargeted assets":                         {assetIDs(gaps.UntargetedAssets), {assets[0], assets[2], assets[3]}},
+		"unresolved intents":                        {nodeIDs(gaps.UnresolvedIntents), {high, low}},
+		"unproven goals":                            {nodeIDs(gaps.UnprovenGoals), {unproven, reopened}},
+		"unenriched services":                       {assetIDs(gaps.UnenrichedServices), {assets[0], assets[1], assets[3]}},
+		"untargeted assets of another engagement":   {assetIDs(otherGaps.UntargetedAssets), {other}},
+		"unenriched services of another engagement": {assetIDs(otherGaps.UnenrichedServices), {other}},
 	} {
 		if !slices.Equal(ids[0], ids[1]) {
 			t.Errorf("%s = %v, want %v", name, ids[0], ids[1])
