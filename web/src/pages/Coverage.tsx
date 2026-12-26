@@ -251,7 +251,7 @@ function CollapsibleSection({ title, count, defaultOpen, children }: {
       >
         <ChevronRight className={cn('size-4 text-muted-foreground transition-transform duration-150', open && 'rotate-90')} />
         <span className="text-sm font-medium text-foreground">{title}</span>
-        <span className="ml-auto text-xs text-muted-foreground">{count}</span>
+        <span className="ml-auto text-xs text-muted-foreground">{count.toLocaleString()}</span>
       </button>
       {open && <div className="border-t border-border p-1.5">{children}</div>}
     </div>

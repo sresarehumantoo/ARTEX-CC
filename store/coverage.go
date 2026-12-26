@@ -221,10 +221,17 @@ func (s *Store) CoverageStats(taskID int64) (*CoverageStats, error) {
 }
 
 func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationID int64) (*tools.CoverageGaps, error) {
+	// One snapshot, so that a total matches its list.
+	tx, err := s.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // read only
+
 	gaps := &tools.CoverageGaps{}
 	assets := func(from string) ([]tools.Asset, int, error) {
 		out := []tools.Asset{}
-		total, err := s.queryGap(ctx, assetSelectCols, from, "a.id", func(rows *sql.Rows) (int, error) {
+		total, err := queryGap(ctx, tx, assetSelectCols, from, "a.id", func(rows *sql.Rows) (int, error) {
 			found, err := scanAssets(rows)
 			for _, a := range found {
 				out = append(out, assetToTools(a))
@@ -235,7 +242,7 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 	}
 	nodes := func(from, order string) ([]tools.Node, int, error) {
 		out := []tools.Node{}
-		total, err := s.queryGap(ctx, nodeSelectCols, from, order, func(rows *sql.Rows) (int, error) {
+		total, err := queryGap(ctx, tx, nodeSelectCols, from, order, func(rows *sql.Rows) (int, error) {
 			found, err := scanNodes(rows)
 			for _, n := range found {
 				out = append(out, nodeToTools(n))
@@ -245,7 +252,6 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 		return out, total, err
 	}
 
-	var err error
 	if gaps.UntargetedAssets, gaps.Totals.UntargetedAssets, err = assets(`
 		FROM assets a
 		WHERE $1 = ANY(a.task_ids)
@@ -271,11 +277,10 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 		FROM exploration_nodes n
 		WHERE n.exploration_id = $1
 		  AND n.kind = 'goal'
-		  AND n.state != 'deleted'
-		  AND n.id NOT IN (
+		  AND (n.state = 'open' OR n.id NOT IN (
 			SELECT e.dst_id FROM exploration_edges e
 			WHERE e.exploration_id = $1 AND e.rel = 'proves'
-		  )`, "n.id"); err != nil {
+		  ))`, "n.id"); err != nil {
 		return nil, fmt.Errorf("unproven goals: %w", err)
 	}
 	if gaps.UnenrichedServices, gaps.Totals.UnenrichedServices, err = assets(`
@@ -294,8 +299,8 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 
 // queryGap passes the first tools.CoverageGapLimit rows of from to scan, which
 // returns how many it read, and returns how many rows there are in all.
-func (s *Store) queryGap(ctx context.Context, cols, from, order string, scan func(*sql.Rows) (int, error), args ...any) (int, error) {
-	rows, err := s.QueryContext(ctx, fmt.Sprintf("SELECT %s %s ORDER BY %s LIMIT %d", cols, from, order, tools.CoverageGapLimit), args...)
+func queryGap(ctx context.Context, tx *sql.Tx, cols, from, order string, scan func(*sql.Rows) (int, error), args ...any) (int, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf("SELECT %s %s ORDER BY %s LIMIT %d", cols, from, order, tools.CoverageGapLimit), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -304,7 +309,6 @@ func (s *Store) queryGap(ctx context.Context, cols, from, order string, scan fun
 	if err != nil || n < tools.CoverageGapLimit {
 		return n, err
 	}
-	rows.Close()
-	err = s.QueryRowContext(ctx, "SELECT COUNT(*) "+from, args...).Scan(&n)
+	err = tx.QueryRowContext(ctx, "SELECT COUNT(*) "+from, args...).Scan(&n)
 	return n, err
 }

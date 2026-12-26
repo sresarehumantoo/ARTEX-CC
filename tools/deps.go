@@ -603,8 +603,8 @@ type CoverageEntry struct {
 	IntentID int64  `json:"intent_id,omitempty"`
 }
 
-// CoverageGapLimit is how many assets or intents each list of CoverageGaps
-// holds at most. Its Totals count all of them.
+// CoverageGapLimit is how many entries each list of CoverageGaps holds at
+// most. Its Totals count all of them.
 const CoverageGapLimit = 100
 
 // CoverageGapTotals counts the entries of each list of CoverageGaps, those

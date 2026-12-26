@@ -35,6 +35,7 @@ function renderGaps(total: number) {
 it('says when a list of gaps is cut short', async () => {
   renderGaps(1204)
   expect(await screen.findByText('Showing the first 1 of 1,204')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /Untargeted assets/ })).toHaveTextContent('1,204')
 })
 
 it('shows a complete list without a note', async () => {

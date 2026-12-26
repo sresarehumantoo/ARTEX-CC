@@ -381,7 +381,8 @@ func makeListCoverageGaps(store Store, taskID, explorationID int64) Tool {
 		Category: CategoryEngagement,
 		Description: "Identify testing gaps in the current engagement: assets never targeted by an intent, " +
 			"intents with no recorded facts, goals not yet proven, and service ports discovered but not enriched.\n" +
-			fmt.Sprintf("Each list holds at most the first %d entries; totals counts all of them. When a total is larger than its list, work through the listed ones and call this again: an entry leaves its list once an intent targets the asset, the intent yields a fact or ends, the goal is proven, or a fact names the service.", CoverageGapLimit),
+			fmt.Sprintf("Each list holds at most the first %d entries; totals counts all of them. An entry leaves its list once an intent has the asset in its asset_ids, the intent yields a fact or finding or ends, the goal is proven, or a fact has the service in its asset_ids. "+
+				"Entries you leave alone stay listed, so do not call this again just to see the rest: list_untested_assets pages through the assets no fact covers, and graph_overview lists every goal and every open or running intent.", CoverageGapLimit),
 		ReadOnly: true,
 		Schema:   obj(map[string]any{}),
 		Run: func(ctx context.Context, _ json.RawMessage) (Result, error) {
