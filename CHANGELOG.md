@@ -40,6 +40,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A chat no longer shows the whole conversation as moved to another model when only a subagent's request was. The transcript names the subagent and the header badge stays off.
 - The **Fallback** badge of a chat goes away once you pick the model it fell back to.
 - A chat whose turn ends in a refusal releases its intent claims at once, as at a usage limit, and the alert says why. They stayed held until the third failed turn or the end of the lease.
+- After `serve` crashed, each conversation Claude was working in says in its transcript that the last tool call may not have run, and to send a message to continue. It ended without a word.
 - A chat message sent while the conversation's process was stopping no longer gets lost, and a held conversation that cannot be resumed says so in its transcript.
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.

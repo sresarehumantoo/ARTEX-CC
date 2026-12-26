@@ -1071,8 +1071,9 @@ func (r *Runner) settle(id string) {
 }
 
 // SettleInterrupted settles the conversations a serve that crashed left
-// running. Call it once this serve holds its listen address, so that one
-// started by mistake does not touch those of the serve already there.
+// running and says so in their transcripts. Call it once this serve holds its
+// listen address, so that one started by mistake does not touch those of the
+// serve already there.
 func (r *Runner) SettleInterrupted() {
 	convs, err := r.store.List()
 	if err != nil {
@@ -1082,9 +1083,12 @@ func (r *Runner) SettleInterrupted() {
 	for _, c := range convs {
 		if c.Status == ChatStatusRunning {
 			r.settle(c.ID)
+			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: interruptedNotice})
 		}
 	}
 }
+
+const interruptedNotice = "ARTEX stopped without a clean shutdown while Claude was working, and has restarted. The last tool call may not have run, or not to its end. Send a message to continue."
 
 // clearStaleHealth drops signals that describe a process or limit window that
 // is over: retries of a turn that no longer runs, background tasks, and a rate

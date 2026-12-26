@@ -531,6 +531,21 @@ func TestSettleInterrupted(t *testing.T) {
 			t.Errorf("%s became %s with %d retries and held message %q, want %s with %d", was, c.Status, c.Health.APIRetries, c.HeldMessage, want, retries)
 		}
 	}
+
+	r.SettleInterrupted()
+	for was, id := range ids {
+		evs, err := store.Events(id, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if was == ChatStatusRunning {
+			want = 1
+		}
+		if len(evs) != want || want == 1 && (evs[0].Kind != ChatKindNotice || evs[0].Text != interruptedNotice) {
+			t.Errorf("events of the %s one after two restarts = %+v, want %d notice", was, evs, want)
+		}
+	}
 }
 
 func TestRunnerStreamsFixture(t *testing.T) {
