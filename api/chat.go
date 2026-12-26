@@ -15,6 +15,7 @@ func (a *API) registerChatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/claude/status", a.handleClaudeStatus)
 	mux.HandleFunc("GET /api/conversations", a.handleListConversations)
 	mux.HandleFunc("POST /api/conversations", a.handleCreateConversation)
+	mux.HandleFunc("DELETE /api/conversations", a.handleDeleteConversations)
 	mux.HandleFunc("GET /api/conversations/{id}", a.handleGetConversation)
 	mux.HandleFunc("PATCH /api/conversations/{id}", a.handleUpdateConversation)
 	mux.HandleFunc("DELETE /api/conversations/{id}", a.handleDeleteConversation)
@@ -156,23 +157,52 @@ func (a *API) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, err := a.chat.Get(id); err != nil {
+	if err := a.deleteConversation(r.PathValue("id")); err != nil {
 		writeChatError(w, err)
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleDeleteConversations(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	for _, id := range req.IDs {
+		if err := a.deleteConversation(id); err != nil {
+			// A conversation that is already gone is not an error for a bulk
+			// delete; skip it and keep removing the rest.
+			if errors.Is(err, ErrConversationNotFound) {
+				continue
+			}
+			writeChatError(w, err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteConversation stops any running session, removes the conversation from
+// the store, forgets its runner state, and broadcasts the deletion.
+func (a *API) deleteConversation(id string) error {
+	if _, err := a.chat.Get(id); err != nil {
+		return err
 	}
 	if a.runner != nil {
 		a.runner.Stop(id) //nolint:errcheck
 	}
 	if err := a.chat.Delete(id); err != nil {
-		writeChatError(w, err)
-		return
+		return err
 	}
 	if a.runner != nil {
 		a.runner.Forget(id)
 	}
 	a.Broadcast("conversation_deleted", map[string]string{"id": id})
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (a *API) handleListMessages(w http.ResponseWriter, r *http.Request) {
