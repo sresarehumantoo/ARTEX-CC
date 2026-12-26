@@ -227,8 +227,10 @@ func TestProxyScopeEngagementSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddTaskScope(ctx, scoped, "ip", "127.0.0.1", "", "manual"); err != nil {
-		t.Fatal(err)
+	for kind, value := range map[string]string{"ip": "127.0.0.1", "subdomain": "app.switch.example"} {
+		if _, err := s.AddTaskScope(ctx, scoped, kind, value, "", "manual"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	empty, _, err := s.CreateEngagement(ctx, "switch goal", "switch description")
 	if err != nil {
@@ -262,7 +264,10 @@ func TestProxyScopeEngagementSwitch(t *testing.T) {
 
 	active.Store(scoped)
 	refresh()
-	check("scoped engagement", traffic.ScopeCheck{InScope: true})
+	check("scoped engagement", traffic.ScopeCheck{InScope: true, Engagement: scoped})
+	if got := fn("cdn.switch.example"); got != (traffic.ScopeCheck{Near: "app.switch.example", Engagement: scoped}) {
+		t.Errorf("a host sharing a domain with the scope = %+v", got)
+	}
 	active.Store(empty)
 	check("switched, not read yet", traffic.ScopeCheck{Stale: true})
 	failing = true
@@ -272,7 +277,7 @@ func TestProxyScopeEngagementSwitch(t *testing.T) {
 	check("switched, read failed", traffic.ScopeCheck{Stale: true})
 	failing = false
 	refresh()
-	check("engagement with no host scope", traffic.ScopeCheck{InScope: true, Open: true})
+	check("engagement with no host scope", traffic.ScopeCheck{InScope: true, Open: true, Engagement: empty})
 	active.Store(0)
 	check("switched to none, not read yet", traffic.ScopeCheck{Stale: true})
 	refresh()

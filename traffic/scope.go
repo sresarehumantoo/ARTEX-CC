@@ -132,6 +132,8 @@ type ScopeCheck struct {
 	// Near is a scope rule that shares the registered domain of a host that
 	// is out of scope, if any.
 	Near string
+	// Engagement is the id of the engagement the scope is of, 0 for none.
+	Engagement int64
 	// Open is set when the engagement has no host scope at all, which puts
 	// every host in scope except under EgressBlock, where it puts none in.
 	Open bool
@@ -227,7 +229,9 @@ type egressVerdict struct {
 	rule    string
 	near    string
 	class   string
-	action  string
+	// engagement is the id of the engagement whose scope was checked.
+	engagement int64
+	action     string
 }
 
 // egressVerdict is what the scope and the egress policy make of a request to
@@ -253,7 +257,7 @@ func (t *Traffic) egressVerdict(host string, port int) egressVerdict {
 	if (sc.Stale || sc.Open) && cfg.policy == EgressBlock {
 		sc = ScopeCheck{}
 	}
-	v := egressVerdict{checked: true, inScope: sc.InScope, rule: sc.Rule, near: sc.Near, class: destTarget, action: actionObserve}
+	v := egressVerdict{checked: true, inScope: sc.InScope, rule: sc.Rule, near: sc.Near, engagement: sc.Engagement, class: destTarget, action: actionObserve}
 	if sc.InScope {
 		return v
 	}

@@ -334,6 +334,8 @@ type Traffic struct {
 	scope        atomic.Pointer[ScopeFunc]
 	// exfil is the list of destinations dest.exfil alerts on (exfil.go).
 	exfil atomic.Pointer[ExfilHosts]
+	// redirects is where in-scope hosts sent clients (near_miss.go).
+	redirects redirectMemory
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map

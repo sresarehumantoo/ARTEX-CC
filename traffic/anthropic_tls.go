@@ -172,4 +172,7 @@ func (s *sink) restoreConnection(f *mproxy.Flow) {
 
 func (s *sink) Responseheaders(f *mproxy.Flow) {
 	s.restoreConnection(f)
+	if s.t != nil {
+		s.t.noteRedirect(f)
+	}
 }

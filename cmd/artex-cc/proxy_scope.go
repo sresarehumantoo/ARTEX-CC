@@ -44,7 +44,7 @@ func (p *proxyScope) refresh(ctx context.Context) error {
 			return traffic.ScopeCheck{Stale: true}
 		}
 		c := sc.Check(host)
-		check := traffic.ScopeCheck{InScope: c.InScope, Rule: c.Rule, Open: open}
+		check := traffic.ScopeCheck{InScope: c.InScope, Rule: c.Rule, Engagement: id, Open: open}
 		if !c.InScope {
 			check.Near = sc.Near(host)
 		}
