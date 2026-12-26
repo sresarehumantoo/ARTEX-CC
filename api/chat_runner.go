@@ -1174,10 +1174,12 @@ type parsedLine struct {
 }
 
 type claudeLine struct {
-	Type            string `json:"type"`
-	Subtype         string `json:"subtype"`
-	SessionID       string `json:"session_id"`
-	ParentToolUseID string `json:"parent_tool_use_id"`
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	SessionID       string          `json:"session_id"`
+	ParentToolUseID string          `json:"parent_tool_use_id"`
+	UUID            json.RawMessage `json:"uuid"`
+	Supersedes      json.RawMessage `json:"supersedes"`
 	Message         struct {
 		Content     json.RawMessage `json:"content"`
 		Model       json.RawMessage `json:"model"`
@@ -1287,8 +1289,12 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 				out.events = append(out.events, ChatEvent{Kind: ChatKindToolResult, ToolID: b.ToolUseID, Text: flattenContent(b.Content), IsError: b.IsError})
 			}
 		}
+		var supersedes []string
+		_ = json.Unmarshal(l.Supersedes, &supersedes)
 		for i := range out.events {
 			out.events[i].ParentToolUseID = l.ParentToolUseID
+			out.events[i].MessageID = rawString(l.UUID)
+			out.events[i].Supersedes = supersedes
 		}
 	case "result":
 		out.sessionID = l.SessionID

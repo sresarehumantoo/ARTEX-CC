@@ -6,6 +6,8 @@ export interface TranscriptModel {
   subagentRows: Map<string, ChatEvent[]>
   // Tool calls whose turn moved on without a result: stopped or crashed.
   abandoned: Set<string>
+  // Ids of messages a later one replaced.
+  withdrawn: Set<string>
   lastHold?: number
 }
 
@@ -60,7 +62,8 @@ export function buildTranscript(events: ChatEvent[]): TranscriptModel {
       rows.push(e)
     }
   }
-  return { rows, results, subagentRows, abandoned, lastHold: events.findLast(e => e.kind === 'wrapup_hold')?.seq }
+  const withdrawn = new Set(events.flatMap(e => e.supersedes ?? []))
+  return { rows, results, subagentRows, abandoned, withdrawn, lastHold: events.findLast(e => e.kind === 'wrapup_hold')?.seq }
 }
 
 // The approval event does not name its tool call, so match on what was called.

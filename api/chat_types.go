@@ -166,6 +166,11 @@ type ChatEvent struct {
 	Usage    *ChatUsage      `json:"usage,omitempty"`
 
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
+	// MessageID is Claude Code's id of the message the event comes from, and
+	// Supersedes the ids of earlier messages that message replaces, as when
+	// another model answers a refused request.
+	MessageID  string   `json:"message_id,omitempty"`
+	Supersedes []string `json:"supersedes,omitempty"`
 
 	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
 	StopReason     string         `json:"stop_reason,omitempty"`

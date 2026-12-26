@@ -104,6 +104,8 @@ export interface ChatEvent {
   is_error?: boolean
   usage?: ChatUsage
   parent_tool_use_id?: string
+  message_id?: string
+  supersedes?: string[]
   rate_limit?: ChatRateLimit
   terminal_reason?: string
   api_error?: string

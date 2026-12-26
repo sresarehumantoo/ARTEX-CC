@@ -24,6 +24,18 @@ describe('buildTranscript', () => {
   })
 })
 
+describe('withdrawn messages', () => {
+  it('collects the ids later messages replace', () => {
+    const events = seqd([
+      { kind: 'text', text: 'Partial answer', message_id: 'm1' },
+      { kind: 'text', text: 'Full answer', message_id: 'm2', supersedes: ['m1'] },
+    ])
+    const { rows, withdrawn } = buildTranscript(events)
+    expect(rows).toHaveLength(2)
+    expect([...withdrawn]).toEqual(['m1'])
+  })
+})
+
 describe('heldCall', () => {
   it('finds the unanswered call an approval is about', () => {
     const events = seqd([

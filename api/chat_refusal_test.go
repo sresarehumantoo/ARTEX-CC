@@ -114,3 +114,19 @@ func TestSubagentRefusalIsNotTheConversations(t *testing.T) {
 		t.Errorf("the subagent's message is not in the transcript: %+v", evs)
 	}
 }
+
+func TestTranscriptKeepsWhichMessagesWereReplaced(t *testing.T) {
+	h := newRefusalHarness(t)
+	h.feed(
+		strings.Replace(leadLine, `"session_id":"s"`, `"uuid":"m1","session_id":"s"`, 1),
+		strings.Replace(leadLine, `"session_id":"s"`, `"uuid":"m2","supersedes":["m1"],"session_id":"s"`, 1),
+		strings.Replace(leadLine, `"session_id":"s"`, `"uuid":7,"supersedes":"m1","session_id":"s"`, 1),
+	)
+	evs := h.events(ChatKindText)
+	if len(evs) != 3 || evs[0].MessageID != "m1" || evs[1].MessageID != "m2" || strings.Join(evs[1].Supersedes, ",") != "m1" {
+		t.Fatalf("events = %+v", evs)
+	}
+	if evs[2].MessageID != "" || evs[2].Supersedes != nil {
+		t.Errorf("odd fields = %+v", evs[2])
+	}
+}

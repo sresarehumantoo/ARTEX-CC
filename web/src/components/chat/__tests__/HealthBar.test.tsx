@@ -173,6 +173,21 @@ describe('Transcript notices', () => {
     expect(screen.getByText('Opus 4.8 is answering instead.')).toBeInTheDocument()
   })
 
+  it('marks a message a later one replaced and keeps both', () => {
+    render(
+      <Transcript
+        events={[
+          { seq: 1, kind: 'text', text: 'Partial answer', message_id: 'm1', time: '2100-01-01T00:00:00Z' },
+          { seq: 2, kind: 'text', text: 'Full answer', message_id: 'm2', supersedes: ['m1'], time: '2100-01-01T00:00:00Z' },
+        ]}
+      />,
+      { wrapper },
+    )
+    expect(screen.getByText('Partial answer')).toBeInTheDocument()
+    expect(screen.getByText('Full answer')).toBeInTheDocument()
+    expect(screen.getAllByText(/^Withdrawn:/)).toHaveLength(1)
+  })
+
   it('keeps only the latest retry of a turn and is not a live region', () => {
     render(
       <Transcript

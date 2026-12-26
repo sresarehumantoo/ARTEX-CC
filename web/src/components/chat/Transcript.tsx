@@ -280,7 +280,7 @@ export function Transcript({
   const [historySeq, setHistorySeq] = useState<number | null>(null)
   const [seenSeq, setSeenSeq] = useState(0)
 
-  const { rows, results, subagentRows, abandoned, lastHold } = useMemo(() => buildTranscript(events), [events])
+  const { rows, results, subagentRows, abandoned, withdrawn, lastHold } = useMemo(() => buildTranscript(events), [events])
 
   const newest = events.at(-1)
   if (historySeq === null && newest) setHistorySeq(newest.seq === PENDING_SEQ ? 0 : newest.seq)
@@ -306,12 +306,14 @@ export function Transcript({
   const renderRow = (e: ChatEvent): ReactNode => {
     const group = e.kind === 'tool_use' && e.tool_id ? subagentRows.get(e.tool_id) : undefined
     const state = toolState(e)
+    const replaced = e.message_id !== undefined && withdrawn.has(e.message_id)
     return (
       <div
         key={e.seq}
         data-approval={e.seq === waiting?.seq ? '' : undefined}
         className={cn(
           group && 'space-y-1',
+          replaced && 'opacity-60',
           historySeq !== null && e.seq > historySeq && 'animate-in fade-in slide-in-from-bottom-1 duration-200 ease-out',
         )}
       >
@@ -320,6 +322,11 @@ export function Transcript({
             <Bot className="size-3" />
             Subagent
           </div>
+        )}
+        {replaced && (
+          <p className="mb-0.5 text-xs text-muted-foreground" title="A tool call in it may have run.">
+            Withdrawn: Claude Code replaced this message with a later one
+          </p>
         )}
         <EventRow
           event={e}
