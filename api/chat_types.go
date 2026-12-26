@@ -71,8 +71,10 @@ type ChatHealth struct {
 	ErrorResults    int    `json:"error_results,omitempty"`
 	// AuthFailed says the last turn failed because claude had no credential
 	// or Anthropic rejected it.
-	AuthFailed bool   `json:"auth_failed,omitempty"`
-	Refusal    string `json:"refusal,omitempty"`
+	AuthFailed bool `json:"auth_failed,omitempty"`
+	// Refusal is the category of the refusal in the current or last turn,
+	// not of a subagent's.
+	Refusal string `json:"refusal,omitempty"`
 	// Fallback stays until a top-level message comes from a model other than
 	// the fallback one: a clean result does not end it, since the session
 	// keeps answering on the fallback model.
@@ -166,6 +168,7 @@ type ChatEvent struct {
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
 
 	RateLimit      *ChatRateLimit `json:"rate_limit,omitempty"`
+	StopReason     string         `json:"stop_reason,omitempty"`
 	TerminalReason string         `json:"terminal_reason,omitempty"`
 	APIError       string         `json:"api_error,omitempty"`
 	APIErrorStatus int            `json:"api_error_status,omitempty"`

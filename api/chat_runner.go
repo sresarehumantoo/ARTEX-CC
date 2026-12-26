@@ -948,7 +948,7 @@ const stuckErrorResults = 3
 // health and, at the end of a turn, its status. It reports whether the rate
 // limit status changed and whether the conversation is now stuck.
 func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool) {
-	if p.model == "" && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.fallback == nil && p.background == nil && p.result == nil {
+	if p.model == "" && !p.initModel && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.fallback == nil && p.background == nil && p.result == nil {
 		return false, false
 	}
 	var status string
@@ -969,8 +969,12 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 				h.Fallback = nil
 			}
 		}
+		if p.initModel {
+			h.Refusal = ""
+		}
 		if p.fallback != nil {
-			h.Fallback = p.fallback
+			// The other model answers the request this one refused.
+			h.Fallback, h.Refusal = p.fallback, ""
 		}
 		if rl := p.rateLimit; rl != nil {
 			rateLimitChanged = h.RateLimit == nil || h.RateLimit.Status != rl.Status || h.RateLimit.RateLimitType != rl.RateLimitType
@@ -997,13 +1001,20 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 			return
 		}
 		h.APIRetries, h.LastRetryError = 0, ""
+		if res.StopReason != refusalStop {
+			if !res.IsError {
+				h.Refusal = ""
+			}
+		} else if h.Refusal == "" {
+			h.Refusal = refusalCategory(nil)
+		}
 		if res.IsError {
 			h.ErrorResults++
 			h.TerminalReason, h.APIError = res.TerminalReason, res.APIError
 			h.AuthFailed = authFailure(res)
 		} else {
 			h.ErrorResults = 0
-			h.TerminalReason, h.APIError, h.Refusal = "", "", ""
+			h.TerminalReason, h.APIError = "", ""
 			h.AuthFailed = false
 			if h.RateLimit != nil && h.RateLimit.Status == "rejected" {
 				h.RateLimit = nil
@@ -1174,6 +1185,7 @@ type claudeLine struct {
 		StopDetails json.RawMessage `json:"stop_details"`
 	} `json:"message"`
 	RateLimitInfo  json.RawMessage `json:"rate_limit_info"`
+	StopReason     json.RawMessage `json:"stop_reason"`
 	TerminalReason json.RawMessage `json:"terminal_reason"`
 	APIError       json.RawMessage `json:"api_error"`
 	APIErrorStatus json.RawMessage `json:"api_error_status"`
@@ -1231,6 +1243,8 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			if out.fallback != nil {
 				out.events = append(out.events, ChatEvent{Kind: ChatKindModelFallback, Text: out.fallback.Reason, Fallback: out.fallback})
 			}
+		case "model_refusal_no_fallback":
+			out.refusal = noFallbackCategory(line)
 		case "background_tasks_changed":
 			out.background = parseBackgroundTasks(line)
 		case "informational":
@@ -1251,7 +1265,7 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			if m := rawString(l.Message.Model); m != syntheticModel && l.ParentToolUseID == "" {
 				out.model = m
 			}
-			if rawString(l.Message.StopReason) == "refusal" {
+			if rawString(l.Message.StopReason) == refusalStop && l.ParentToolUseID == "" {
 				out.refusal = refusalCategory(l.Message.StopDetails)
 			}
 		}
@@ -1282,6 +1296,7 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 			Kind:           ChatKindResult,
 			Text:           l.Result,
 			IsError:        l.IsError,
+			StopReason:     rawString(l.StopReason),
 			TerminalReason: rawString(l.TerminalReason),
 			APIError:       rawString(l.APIError),
 			APIErrorStatus: rawInt(l.APIErrorStatus),
@@ -1421,6 +1436,9 @@ func rawInt(raw json.RawMessage) int {
 	return int(f)
 }
 
+// refusalStop is the stop_reason of a message or turn the model declined.
+const refusalStop = "refusal"
+
 func refusalCategory(raw json.RawMessage) string {
 	var d struct {
 		Category string `json:"category"`
@@ -1429,6 +1447,19 @@ func refusalCategory(raw json.RawMessage) string {
 		return d.Category
 	}
 	return "unspecified"
+}
+
+// noFallbackCategory is the category of a model_refusal_no_fallback event.
+// Claude Code sends it only for the conversation's own requests.
+func noFallbackCategory(line []byte) string {
+	var e struct {
+		Category json.RawMessage `json:"api_refusal_category"`
+	}
+	_ = json.Unmarshal(line, &e)
+	if c := rawString(e.Category); c != "" {
+		return c
+	}
+	return refusalCategory(nil)
 }
 
 // syntheticModel is the model claude puts on assistant messages it writes
