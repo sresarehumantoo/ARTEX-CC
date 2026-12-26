@@ -84,6 +84,9 @@ services:
       # (default), block or observe, and hosts it never flags.
       ARTEX_EGRESS_POLICY: ${ARTEX_EGRESS_POLICY:-}
       ARTEX_EGRESS_ALLOW: ${ARTEX_EGRESS_ALLOW:-}
+      # Changes to the bundled list of exfiltration services dest.exfil alerts
+      # on: host adds one, -host exempts one, -* drops the bundled ones.
+      ARTEX_EXFIL_DOMAINS: ${ARTEX_EXFIL_DOMAINS:-}
       # How long recorded traffic is kept, such as 30d, and the same for Claude
       # Code's own API traffic. Empty keeps all of it.
       ARTEX_TRAFFIC_RETENTION: ${ARTEX_TRAFFIC_RETENTION:-}

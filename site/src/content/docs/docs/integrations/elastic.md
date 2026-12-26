@@ -81,7 +81,7 @@ filebeat.inputs:
           test:
             - "2026-11-28T15:04:05.123456789Z"
 
-# Global, so it applies to every input. Most of ARTEX's alerts are on the agent stream, scope.out on the target stream.
+# Global, so it applies to every input. Most of ARTEX's alerts are on the agent stream; scope.out, dest.exfil and body.large are on the target stream.
 # Lets Elastic Security's prebuilt External Alerts rule promote them.
 processors:
   - add_fields:
@@ -105,7 +105,7 @@ Give the shipper a narrow API key: cluster `monitor`, and `auto_configure` plus 
 
 Retention: set `data_retention` on the data stream lifecycle, for example `7d` for `logs-artex.target-*` and less for an `anthropic` stream. ARTEX's own `ARTEX_AUDIT_RETENTION` (default `7d`) covers its local files only.
 
-Name only the active files in `paths`: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match. Most of ARTEX's alerts arrive on the `artex-agent` input; `scope.out` arrives on `artex-target`, beside the traffic it is about.
+Name only the active files in `paths`: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match. Most of ARTEX's alerts arrive on the `artex-agent` input; `scope.out`, `dest.exfil` and `body.large` arrive on `artex-target`, beside the traffic it is about.
 
 ## Detections
 
@@ -129,7 +129,7 @@ ARTEX has no OTLP exporter or metrics endpoint today, and of the egress detector
 :::
 
 - **OTLP** ([#395](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/395)). Elastic Cloud Hosted and Serverless offer a managed OTLP endpoint, and self-managed Elasticsearch has an `/_otlp` endpoint that takes OTLP/HTTP protobuf only (logs support is in technical preview in 9.5). OTel-native storage keeps attributes under `attributes.*` and bypasses ingest pipelines; whether prebuilt Security rules behave the same on `logs-*.otel-*` streams is not documented, so Route 1 stays the safer choice for Security. An [OpenTelemetry Collector](/docs/integrations/opentelemetry-collector/) or EDOT in front can set `data_stream.dataset` from `artex.stream`.
-- **Egress detectors** ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#374](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/374), [#375](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/375), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)). `domain.new`, `dest.exfil`, `body.large` and `secret.leak` alerts, alongside the `scope.out` alert and `artex.in_scope` field that exist today. `secret.leak` would stay in ARTEX, since only ARTEX holds the stored credentials.
+- **Egress detectors** ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#374](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/374), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)). `domain.new` and `secret.leak` alerts, alongside the `scope.out`, `dest.exfil` and `body.large` alerts and `artex.in_scope` field that exist today. `secret.leak` would stay in ARTEX, since only ARTEX holds the stored credentials.
 - **Metrics and structured logs** ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396), [#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)). The Elastic Agent Prometheus integration or EDOT's Prometheus receiver could scrape `/metrics`. Until then, ARTEX's server log is plain text on stderr, which the container input can collect.
 
 ## Validation
