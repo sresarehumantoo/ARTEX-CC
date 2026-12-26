@@ -37,6 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Links to a finding or an asset open it even when it is not on the loaded page or the page is already open.
 - Leaving a filtered page quickly no longer sends you back to it.
 - Failed requests for a finding's or an exchange's details show an error with a retry instead of loading forever.
+- The audit schema, `audit/schema/v1.json`, accepts `artex.tunnel` records in `anthropic.jsonl`. ARTEX already wrote them there for unrecorded tunnels to Anthropic hosts, as the docs say, but validating them against the schema failed.
 
 ## [0.15.1] - 2026-12-25
 

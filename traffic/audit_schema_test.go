@@ -119,6 +119,17 @@ func TestTunnelEventsMatchSchema(t *testing.T) {
 	}
 
 	lines := schematest.ReadLines(t, path, 2)
+
+	if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{"127.0.0.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = proxyClient(t, tr).Get(target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	lines = append(lines, schematest.ReadLines(t, filepath.Join(filepath.Dir(path), "anthropic.jsonl"), 1)...)
+
 	replace := append(portReplacements(u.Host, "8443"), portReplacements(closed, "9443")...)
 	schematest.Check(t, audit.EventTunnel, lines, replace...)
 }

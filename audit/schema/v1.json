@@ -216,11 +216,11 @@
       ]
     },
     {
-      "if": { "properties": { "event_name": { "enum": ["artex.http", "artex.tunnel"] } } },
+      "if": { "properties": { "event_name": { "const": "artex.http" } } },
       "then": { "properties": { "artex.stream": { "const": "target" } } }
     },
     {
-      "if": { "properties": { "event_name": { "const": "artex.tcp" } } },
+      "if": { "properties": { "event_name": { "enum": ["artex.tunnel", "artex.tcp"] } } },
       "then": { "properties": { "artex.stream": { "enum": ["target", "anthropic"] } } }
     },
     {
