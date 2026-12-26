@@ -110,7 +110,13 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
     out.push({
       label: `Fallback: ${fb.fallback_model.replace(/^claude-/, '')}${category}`,
       variant: 'high',
-      title: [fallbackSummary(fb), fb.reason].filter(Boolean).join('\n\n'),
+      title: [
+        fallbackSummary(fb),
+        fb.reason,
+        `To go back to ${fb.original_model}, keep it picked, end Claude's process with the power button above once the turn is over, and send a message. Claude Code may fall back again while the flagged request is in this conversation.`,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     })
   }
   // A refused turn also ends as an API error, which would read as an outage.

@@ -119,7 +119,9 @@ describe('healthSignals', () => {
       {
         label: 'Fallback: opus-4-8 (cyber)',
         variant: 'high',
-        title: 'Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 (cyber)\n\nOpus 4.8 is answering instead.',
+        title: expect.stringMatching(
+          /^Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 \(cyber\)\n\nOpus 4\.8 is answering instead\.\n\nTo go back to claude-opus-5-5, keep it picked, end Claude's process/,
+        ),
       },
     ])
     const requested = healthSignals('idle', {

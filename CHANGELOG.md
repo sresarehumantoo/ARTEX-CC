@@ -39,7 +39,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Stopping or deleting a chat calls off a message that is still waiting for its process to start. The message ran anyway, and after a delete its process kept running unseen. A message Claude did not get is marked so in the transcript.
 - The **Refused** badge of a chat covers only its current or last turn. It stayed beside a later turn's own error, and showed for a subagent's refusal. A refusal that only the turn's result or Claude Code's refusal event reports now shows too.
 - A chat no longer shows the whole conversation as moved to another model when only a subagent's request was. The transcript names the subagent and the header badge stays off.
-- The **Fallback** badge of a chat goes away once you pick the model it fell back to.
+- The **Fallback** badge of a chat goes away once you pick the model it fell back to, and says how to return to the original one.
 - A chat whose turn ends in a refusal releases its intent claims at once, as at a usage limit, and the alert says why. They stayed held until the third failed turn or the end of the lease.
 - After `serve` crashed, each conversation Claude was working in says in its transcript that the last tool call may not have run, and to send a message to continue. It ended without a word.
 - A chat message sent while the conversation's process was stopping no longer gets lost, and a held conversation that cannot be resumed says so in its transcript.

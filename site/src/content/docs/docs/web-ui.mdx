@@ -133,7 +133,7 @@ When the model declines a request and Claude Code has no other model to answer i
 - **A new conversation.** The engagement's graph keeps the state, so a new conversation picks it up with `graph_overview`.
 - **The provider's access program.** For authorized security work, Anthropic runs the [Cyber Verification Program](https://support.claude.com/en/articles/14604842).
 
-When Claude Code falls back to another model instead, the header shows a **Fallback** badge with both models. A subagent's refusal appears in its own steps only, and when only a subagent's request moved to another model, the transcript says so and the header does not change.
+When Claude Code falls back to another model instead, the header shows a **Fallback** badge with both models, and the conversation stays on the fallback model. To go back, keep the original model picked, end the process with the power button once the turn is over, and send a message: the next process starts on the picked model. Claude Code may fall back again while the flagged request is in the conversation. To stay on the fallback model, pick it. A subagent's refusal appears in its own steps only, and when only a subagent's request moved to another model, the transcript says so and the header does not change.
 
 ### TCP streams
 
