@@ -35,7 +35,7 @@ Field names, types and enum values were checked against these sources in Decembe
 
 **Identity.** `artex.identity` on proxy and SOCKS5 records is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags), not an authenticated user. On `artex.tool_call` records and `audit.tamper` alerts it is verified. Keep `artex.attribution.identity_trust` beside any user field you fill from it.
 
-**Blocked requests.** A request or connection the [scope policy](/docs/configuration/#scope-policy) blocks writes no traffic record. It raises a `scope.out` alert, and a `dest.exfil` alert as well when the host is a [known exfiltration service](/docs/configuration/#exfiltration-alerts), so count blocked requests from `scope.out` alone. Both are [deduplicated](/docs/audit-schema/#alerts): for an hour after a record, repeats with the same key only raise `artex.alert.count`. One alert record can therefore stand for many blocked requests.
+**Blocked requests.** A request or connection the [scope policy](/docs/configuration/#scope-policy) blocks writes no traffic record. It raises a `scope.out` alert, and a `dest.exfil` alert as well when the host is a [known exfiltration service](/docs/configuration/#exfiltration-alerts), so count blocked requests from `scope.out` alone, at every severity, since a [near miss](/docs/configuration/#near-misses) is a `notice`. Both are [deduplicated](/docs/audit-schema/#alerts): for an hour after a record, repeats with the same key only raise `artex.alert.count`. One alert record can therefore stand for many blocked requests.
 
 **Reserved fields.** Rows marked "reserved" name fields the schema declares but nothing emits yet.
 
@@ -482,7 +482,7 @@ The address rows above apply, and so does the tool row on `audit.tamper`.
 | `security_rule.name` | `security_result.rule_id` | |
 | `security_rule.description` | `security_result.summary` | |
 | `body` | `security_result.description` | As well as `metadata.description` |
-| `security_rule.category` | `security_result.category_details` | `security_result.category` takes only Google's values; `POLICY_VIOLATION` fits `scope`, `DATA_EXFILTRATION` fits `exfil` |
+| `security_rule.category` | `security_result.category_details` | `security_result.category` takes only Google's values; `POLICY_VIOLATION` fits `scope`, except on `domain.new`, whose host is in scope; `DATA_EXFILTRATION` fits `exfil` |
 | `security_rule.version` | `security_result.rule_version` | Reserved |
 | `artex.alert.severity` | `security_result.severity`, `security_result.severity_details` | See [Severity](#severity); keep the ARTEX value in `severity_details` |
 | `artex.policy_action`, `artex.egress.action` | `security_result.action`, `security_result.action_details` | `refused` and `dropped` are `BLOCK`, `allowed` is `ALLOW`; for `proxy_only` set only `action_details` |

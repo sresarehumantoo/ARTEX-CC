@@ -21,7 +21,7 @@ ARTEX does not contain any vendor client. It writes the [audit log](/docs/config
 
 | File | Records |
 |---|---|
-| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, and the `scope.out`, `dest.exfil` and `body.large` alerts |
+| `target.jsonl` | `artex.http` for every exchange the recording proxy records, `artex.tunnel` for a host it passes through unrecorded, `artex.tcp` for every stream the SOCKS5 listener relays, and the `scope.out`, `domain.new`, `dest.exfil` and `body.large` alerts |
 | `agent.jsonl` | `artex.tool_call` for every MCP tool call, `artex.claude_login` for web UI Claude sign-ins and account removals, and every other alert (`artex.alert`). Claude Code hook events are reserved in the schema but not emitted |
 | `anthropic.jsonl` | `artex.model_request` for every Claude Code API exchange through the proxy: model, token counts, status, latency. The prompt appears only as a keyed hash, and bodies never |
 
@@ -52,7 +52,8 @@ Detections run inside ARTEX, so a backend only needs to alert on `event_name == 
 
 | `security_rule.name` | Severity | Raised when |
 |---|---|---|
-| `scope.out` | `warning` | A request, CONNECT or SOCKS5 connection goes to a host outside the scope and the [scope policy](/docs/configuration/#scope-policy) flags or blocks it. On `target.jsonl`, as are the next two; the others are on `agent.jsonl` |
+| `scope.out` | `warning`, `notice` for a [near miss](/docs/configuration/#near-misses) | A request, CONNECT or SOCKS5 connection goes to a host outside the scope and the [scope policy](/docs/configuration/#scope-policy) flags or blocks it. On `target.jsonl`, as are the next three; the others are on `agent.jsonl` |
+| `domain.new` | `info` | An engagement's [first request](/docs/configuration/#new-domains) to an in-scope host of a registered domain |
 | `dest.exfil` | `high` | A request, CONNECT or SOCKS5 connection goes to a [known exfiltration service](/docs/configuration/#exfiltration-alerts), such as a paste site or webhook catcher |
 | `body.large` | `warning`, `high` with `scope.out` | A request body or SOCKS5 connection sends more than 64 KiB to a host outside the scope |
 | `egress.proxy_refused` | `high` | The proxy refuses a destination internal to ARTEX, such as its database or a cloud metadata address |
@@ -126,4 +127,4 @@ Nothing in this section exists in ARTEX today. It records what the guides will c
 - **Metrics** ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)): operational and audit metrics over OTLP and a Prometheus `/metrics` endpoint.
 - **Server logs over OTLP** ([#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)): an OpenTelemetry log bridge for ARTEX's own log, which can already be written as JSON.
 - **Hook events** ([#390](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/390)): `artex.hook` records on the `agent` stream, with Claude Code's `agent_id` and `parent_agent_id`.
-- **Egress detectors** ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#374](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/374), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)): `domain.new` and `secret.leak` alerts on the `target` stream, with `artex.subject_event_id` on the alerts. The schema already declares that field; nothing emits it yet.
+- **Egress detectors** ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)): `secret.leak` alerts on the `target` stream, with `artex.subject_event_id` on the alerts. The schema already declares that field; nothing emits it yet.
