@@ -691,6 +691,20 @@ func TestListUntestedAssetsWithType(t *testing.T) {
 	}
 }
 
+func TestListUntestedAssetsRejectsUnknownType(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterAssetTools(reg, &assetMockStore{}, 1)
+	tool, _ := reg.Lookup("list_untested_assets")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"type": "services"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.IsError || !strings.Contains(r.Content, `unknown asset type "services"`) {
+		t.Errorf("result = %+v, want an error naming the type", r)
+	}
+}
+
 func TestListUntestedAssetsNoTask(t *testing.T) {
 	t.Parallel()
 	ms := &assetMockStore{}

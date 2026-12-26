@@ -698,9 +698,10 @@ func scanAssetRow(row *sql.Row) (Asset, error) {
 }
 
 // ListUntestedAssets returns the task's own assets that no fact is anchored to
-// and that are in scope: the host of the URL, the IP or the domain passes the
-// scope check, there is no host to check, as for an app, or the asset belongs
-// to a company in scope. The order is by id, so that recording an asset again
+// and that the scope covers: the host of the URL, the IP or the domain passes
+// the scope check, there is no host to check, as for an app, or the asset
+// belongs to a company in scope. One match is enough, so the others can be out
+// of scope. The order is by id, so that recording an asset again
 // does not move it to another page.
 func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType string, limit, offset int) ([]tools.Asset, int, error) {
 	if limit <= 0 {

@@ -294,3 +294,39 @@ func TestListUntestedAssetsPages(t *testing.T) {
 		t.Errorf("after a fact: %v of %d, want %v of 24", p, total, ids[1:11])
 	}
 }
+
+// One match is enough, whichever address it is, and only facts take an asset
+// off the list.
+func TestListUntestedAssetsMatchesAnyAddress(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	taskID, expID := testEngagement(t, s, "untested-any-address")
+	base := fmt.Sprintf("any%d.example", time.Now().UnixNano())
+	for kind, value := range map[string]string{"cidr": "198.51.100.0/24", "root_domain": base} {
+		if _, err := s.AddTaskScope(ctx, taskID, kind, value, "", "manual"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := "https://vendor-" + base + "/"
+	recordAssets(t, s, taskID,
+		tools.AssetInput{Type: AssetService, URL: other, IP: "198.51.100.7"},
+		tools.AssetInput{Type: AssetService, URL: "https://app." + base + "/", IP: "203.0.113.7"},
+		tools.AssetInput{Type: AssetService, URL: other + "out", IP: "203.0.113.7"},
+		tools.AssetInput{Type: AssetApp, AppName: "app-" + base, Domain: "vendor-" + base},
+		tools.AssetInput{Type: AssetService, ServiceName: "bare-" + base, Port: 22},
+	)
+	want := []string{"app-" + base, "bare-" + base, "https://app." + base + "/", other}
+	if got := untestedLabels(t, s, taskID, ""); !slices.Equal(got, want) {
+		t.Errorf("untested = %q, want %q", got, want)
+	}
+
+	if _, err := s.Exec(`
+		WITH node AS (INSERT INTO exploration_nodes (exploration_id, kind, state) VALUES ($1, 'intent', 'open'), ($1, 'finding', 'confirmed') RETURNING id)
+		INSERT INTO exploration_anchors (node_id, asset_id) SELECT node.id, a.id FROM node, assets a WHERE $2 = ANY(a.task_ids)`, expID, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if got := untestedLabels(t, s, taskID, ""); !slices.Equal(got, want) {
+		t.Errorf("untested with an intent and a finding on every asset = %q, want %q", got, want)
+	}
+}

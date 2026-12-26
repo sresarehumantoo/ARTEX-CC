@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -31,7 +32,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 				"items": obj(map[string]any{
 					"type": map[string]any{
 						"type":        "string",
-						"enum":        []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"},
+						"enum":        assetTypes,
 						"description": "asset type",
 					},
 					"domain":        str("root domain or subdomain (required for root_domain/subdomain)"),
@@ -346,12 +347,15 @@ func makeAddTaskScope(store Store, taskID int64) Tool {
 	}
 }
 
+var assetTypes = []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"}
+
 func makeListUntestedAssets(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "list_untested_assets",
 		Category: CategoryAssets,
-		Description: "List this engagement's own assets that no fact is anchored to yet and that are in scope. Scope is checked as insert_assets does, by the URL's host, the IP or the domain, and without scope entries every asset is in scope. Apps have no host to check, so they are always listed, and so are assets of a company in scope.\n" +
-			"An asset leaves the list once a fact names it in asset_ids: record what you found, or that you found nothing, with record_fact. An empty list means every recorded asset in scope has a fact, not that discovery is complete.\n" +
+		Description: "List this engagement's own assets that no fact is anchored to yet and that the scope covers: the URL's host, the IP or the domain is in scope, or the asset belongs to a company in scope. Without scope entries every asset is listed, and assets with no host, such as apps, always are.\n" +
+			"One match is enough, so an asset on an in-scope IP can have a host name that is out of scope. Run check_scope on the host before you test it.\n" +
+			"An asset leaves the list once a fact names it in asset_ids: record what you found, or that you found nothing, with record_fact. A total of 0 without a type means every asset the scope covers has a fact, not that discovery is complete.\n" +
 			"Optional filter by asset type: root_domain/subdomain/service/app/endpoint/ip.\n" +
 			"Pagination: page starts at 1, page_size defaults to 10, oldest assets first. Recording facts moves later assets to earlier pages, so ask for page 1 again after it. Returns {assets, total, page, page_size}.",
 		ReadOnly: true,
@@ -372,6 +376,10 @@ func makeListUntestedAssets(store Store, taskID int64) Tool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return errResult("invalid input: " + err.Error()), nil
 			}
+			a.Type = strings.TrimSpace(a.Type)
+			if a.Type != "" && !slices.Contains(assetTypes, a.Type) {
+				return errResult(fmt.Sprintf("unknown asset type %q: use %s", a.Type, strings.Join(assetTypes, ", "))), nil
+			}
 			if a.Page <= 0 {
 				a.Page = 1
 			}
@@ -379,7 +387,7 @@ func makeListUntestedAssets(store Store, taskID int64) Tool {
 				a.PageSize = 10
 			}
 			offset := (a.Page - 1) * a.PageSize
-			assets, total, err := store.ListUntestedAssets(ctx, taskID, strings.TrimSpace(a.Type), a.PageSize, offset)
+			assets, total, err := store.ListUntestedAssets(ctx, taskID, a.Type, a.PageSize, offset)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
