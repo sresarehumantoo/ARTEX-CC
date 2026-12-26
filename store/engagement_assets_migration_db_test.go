@@ -82,7 +82,7 @@ FROM (VALUES
 	(6,  'http://orphan.example/',    '{}',     '{"page_title":"orphan-title","auth":"root:orphan-secret"}', NULL),
 	(7,  'http://dead.example/',      '{99}',   '{"page_title":"dead-title"}', 2),
 	(8,  'http://cited.example/',     '{1}',    '{"page_title":"cited","auth":[{"pass":"cited-secret"}]}', NULL),
-	(9,  'http://cited-dead.example/','{}',     '{"page_title":"cited-dead-title"}', NULL),
+	(9,  'http://ops:cited-url-secret@cited-dead.example/', '{}', '{"page_title":"cited-dead-title","auth":[{"pass":"cited-dead-secret"}],"deep":{"kept":null}}', NULL),
 	(10, 'http://scalar.example/',    '{1}',    '"auth"', NULL),
 	(11, 'http://list.example/',      '{1,2}',  '["auth"]', NULL),
 	(12, 'http://null.example/',      '{1}',    '{"auth":null}', NULL),
@@ -116,13 +116,9 @@ func startUp(dsn string, keys CredentialKeys) (*Store, error) {
 		return nil, err
 	}
 	s.SetCredentialKeys(keys)
-	for _, step := range []func(context.Context) error{
-		s.BackfillCredentialDomains, s.BackfillAssetURLs, s.BackfillFindingFingerprints, s.BackfillAssetAuth,
-	} {
-		if err := step(ctx); err != nil {
-			s.Close()
-			return nil, err
-		}
+	if err := s.RunBackfills(ctx); err != nil {
+		s.Close()
+		return nil, err
 	}
 	return s, nil
 }
@@ -206,7 +202,7 @@ func TestMigrationGivesEachEngagementItsAssets(t *testing.T) {
 		return strings.Contains(l, "needs a backup") && strings.Contains(l, `"assets":22`)
 	})
 	last := slices.IndexFunc(lines, func(l string) bool {
-		return strings.Contains(l, `"assets":32,"set_aside":8,"set_aside_shared":2,"set_aside_former":2,"set_aside_orphaned":4,"set_aside_logins":5`)
+		return strings.Contains(l, `"assets":32,"set_aside":8,"set_aside_shared":2,"set_aside_former":2,"set_aside_orphaned":4,"set_aside_logins":7`)
 	})
 	if first < 0 || last <= first {
 		t.Errorf("log does not announce the backup and then report the counts:\n%s", log.String())
@@ -280,17 +276,19 @@ func TestMigrationGivesEachEngagementItsAssets(t *testing.T) {
 		"references": {`SELECT concat_ws(' ', (SELECT count(*) FROM exploration_anchors), (SELECT string_agg(jsonb_array_length(payload->'asset_ids')::text, ',' ORDER BY id) FROM exploration_nodes))`, "7 2,3,2"},
 		"order of a node's asset ids": {`SELECT string_agg(COALESCE(a.url, '?'), ' ' ORDER BY ord) FROM exploration_nodes n,
 			jsonb_array_elements_text(n.payload->'asset_ids') WITH ORDINALITY e(id, ord) LEFT JOIN assets a ON a.id = e.id::bigint WHERE n.id = 2`, "http://plain.example/ http://shared.example/ ?"},
-		"set aside": {`SELECT string_agg(concat_ws('|', asset_id, reason, task_ids, auth), ' ' ORDER BY asset_id) FROM asset_set_aside`,
-			`2|shared|{1,2}|{"{\"pass\": \"shared-secret\"}"} 4|former|{3}|{"{\"pass\": \"older-secret\"}"} 5|former|{1}|{"{\"pass\": \"former-secret\"}"} ` +
-				`6|orphaned|{}|{"\"root:orphan-secret\""} 7|orphaned|{}|{} 9|orphaned|{}|{} ` +
-				`13|orphaned|{}|{"{\"url\": \"http://ops:url-secret@orphan2.example/\"}"} 14|shared|{2,3}|{}`},
-		"set-aside details":             {`SELECT concat_ws(' ', asset->>'url', asset->'extra'->>'page_title', asset->>'company_id') FROM asset_set_aside WHERE asset_id = 7`, "http://dead.example/ dead-title 2"},
-		"set-aside companies":           {`SELECT string_agg(asset->>'company_id', ' ' ORDER BY asset_id) FROM asset_set_aside WHERE reason = 'shared'`, "1 1"},
-		"set-aside logins in details":   {`SELECT count(*)::text FROM asset_set_aside WHERE asset::text LIKE '%secret%'`, "0"},
-		"stale fingerprints":            {`SELECT count(*)::text FROM findings WHERE fingerprint LIKE 'stale:%'`, "0"},
-		"fingerprint of the first":      {`SELECT (fingerprint = '` + tools.FindingFingerprint("xss", []int64{2}, tools.FindingLocation{Method: "GET", Path: "/"}) + `')::text FROM findings WHERE id = 2`, "true"},
-		"logins left in extra":          {`SELECT count(*)::text FROM assets WHERE jsonb_typeof(extra) = 'object' AND extra ? 'auth'`, "0"},
-		"created before the engagement": {`SELECT count(*)::text FROM assets a JOIN tasks t ON t.id = a.task_id WHERE a.created_at < t.created_at`, "0"},
+		"set aside": {`SELECT string_agg(concat_ws('|', asset_id, reason, task_ids, gone_task_ids, auth), ' ' ORDER BY asset_id) FROM asset_set_aside`,
+			`2|shared|{1,2}|{}|{"{\"pass\": \"shared-secret\"}"} 4|former|{3}|{}|{"{\"pass\": \"older-secret\"}"} 5|former|{1}|{99}|{"{\"pass\": \"former-secret\"}"} ` +
+				`6|orphaned|{}|{}|{"\"root:orphan-secret\""} 7|orphaned|{}|{99}|{} 9|orphaned|{}|{}|{"{\"pass\": \"cited-dead-secret\"}","{\"url\": \"http://ops:cited-url-secret@cited-dead.example/\"}"} ` +
+				`13|orphaned|{}|{}|{"{\"url\": \"http://ops:url-secret@orphan2.example/\"}"} 14|shared|{2,3}|{}|{}`},
+		"set-aside details":              {`SELECT concat_ws(' ', asset->>'url', asset->'extra'->>'page_title', asset->>'company_id') FROM asset_set_aside WHERE asset_id = 7`, "http://dead.example/ dead-title 2"},
+		"set-aside companies":            {`SELECT string_agg(asset->>'company_id', ' ' ORDER BY asset_id) FROM asset_set_aside WHERE reason = 'shared'`, "1 1"},
+		"set-aside logins in details":    {`SELECT count(*)::text FROM asset_set_aside WHERE asset::text LIKE '%secret%'`, "0"},
+		"table of findings to redo":      {`SELECT to_regclass('finding_fingerprint_redo')::text`, ""},
+		"nulls inside set-aside details": {`SELECT asset->'extra'->>'deep' FROM asset_set_aside WHERE asset_id = 9`, `{"kept": null}`},
+		"set-aside creation times":       {`SELECT count(*)::text FROM asset_set_aside WHERE asset->>'created_at' IS NULL OR (asset->>'created_at')::timestamptz > now() - interval '4 days'`, "0"},
+		"fingerprint of the first":       {`SELECT (fingerprint = '` + tools.FindingFingerprint("xss", []int64{2}, tools.FindingLocation{Method: "GET", Path: "/"}) + `')::text FROM findings WHERE id = 2`, "true"},
+		"logins left in extra":           {`SELECT count(*)::text FROM assets WHERE jsonb_typeof(extra) = 'object' AND extra ? 'auth'`, "0"},
+		"created before the engagement":  {`SELECT count(*)::text FROM assets a JOIN tasks t ON t.id = a.task_id WHERE a.created_at < t.created_at`, "0"},
 	} {
 		if got := scan(c[0]); got != c[1] {
 			t.Errorf("%s:\ngot  %s\nwant %s", what, got, c[1])
@@ -326,7 +324,7 @@ func TestMigrationGivesEachEngagementItsAssets(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, mark := range []string{"shared-secret", "older-secret", "former-secret", "orphan-secret", "url-secret", "orphan-title", "dead-title", "cited-dead-title", "set_aside"} {
+				for _, mark := range []string{"shared-secret", "older-secret", "former-secret", "orphan-secret", "url-secret", "cited-dead-secret", "orphan-title", "dead-title", "cited-dead-title", "set_aside"} {
 					if strings.Contains(r.Content, mark) {
 						t.Errorf("%s in engagement %d shows %s: %s", tool.Name, engagement[0], mark, r.Content)
 					}
@@ -399,7 +397,7 @@ func TestEngagementAssetsUpgradeInterrupted(t *testing.T) {
 	s.SetCredentialKeys(CredentialKeys{Current: testKey(1)})
 	stopped := errors.New("stopped")
 	migrated := databaseState(t, s)
-	if !strings.Contains(migrated, "stale:") {
+	if !strings.Contains(migrated, "finding_fingerprint_redo") {
 		t.Fatal("no fingerprint to replace")
 	}
 	if err := runBackfill(ctx, s.DB, assetAuthBackfill, func(ctx context.Context, tx *sql.Tx) error {
@@ -429,8 +427,8 @@ func TestEngagementAssetsUpgradeInterrupted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer done.Close()
-	if strings.Contains(databaseState(t, s), "stale:") {
-		t.Error("the next start left stale fingerprints")
+	if strings.Contains(databaseState(t, s), "finding_fingerprint_redo") {
+		t.Error("the next start left fingerprints to redo")
 	}
 	if n := plaintextLogins(t, s); n != 0 {
 		t.Errorf("the next start left %d logins in plaintext", n)
@@ -535,7 +533,7 @@ func TestStoredAssetLoginsAreEncryptedAgain(t *testing.T) {
 
 	s := open(CredentialKeys{})
 	auth, stamps := shown(s)
-	if auth != login || plaintextLogins(t, s) != 8 {
+	if auth != login || plaintextLogins(t, s) != 10 {
 		t.Fatalf("without a key: %s, %d in plaintext", auth, plaintextLogins(t, s))
 	}
 	check := func(when string, s *Store, wantPlaintext int) {
@@ -558,7 +556,7 @@ func TestStoredAssetLoginsAreEncryptedAgain(t *testing.T) {
 	check("new key", s, 0)
 	for _, dryRun := range []bool{true, false, false} {
 		res, err := s.RekeyAssetAuth(ctx, dryRun)
-		if err != nil || len(res.Problems) > 0 || res.PreviousKey+res.Current != 8 {
+		if err != nil || len(res.Problems) > 0 || res.PreviousKey+res.Current != 10 {
 			t.Fatalf("rekey: %+v, %v", res, err)
 		}
 	}
@@ -567,7 +565,7 @@ func TestStoredAssetLoginsAreEncryptedAgain(t *testing.T) {
 
 	s.SetCredentialKeys(CredentialKeys{Current: first})
 	res, err := s.RekeyAssetAuth(ctx, false)
-	if err != nil || len(res.Problems) != 8 || strings.Contains(fmt.Sprint(res.Problems), "secret") {
+	if err != nil || len(res.Problems) != 10 || strings.Contains(fmt.Sprint(res.Problems), "secret") {
 		t.Errorf("rekey with the wrong key: %+v, %v", res, err)
 	}
 	s.SetCredentialKeys(CredentialKeys{Current: second})

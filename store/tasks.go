@@ -217,7 +217,8 @@ func (s *Store) DeleteEngagement(ctx context.Context, taskID int64) error {
 	}
 	// What the upgrade to per-engagement assets set aside goes with the last
 	// engagement it can belong to.
-	if _, err := tx.ExecContext(ctx, `UPDATE asset_set_aside SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, taskID); err != nil {
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE asset_set_aside SET task_ids = array_remove(task_ids, $1), gone_task_ids = gone_task_ids || $1 WHERE $1 = ANY(task_ids)`, taskID); err != nil {
 		return fmt.Errorf("detach set-aside assets: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM asset_set_aside WHERE task_ids = '{}' AND reason <> 'orphaned'`); err != nil {

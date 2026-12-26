@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
@@ -169,7 +170,8 @@ func assetURLCredential(raw string) (domain, username, password string, ok bool)
 }
 
 func unescapeUserinfo(s string) string {
-	if u, err := url.PathUnescape(s); err == nil {
+	// PostgreSQL cannot store text that is not UTF-8 or holds a NUL.
+	if u, err := url.PathUnescape(s); err == nil && utf8.ValidString(u) && !strings.Contains(u, "\x00") {
 		return u
 	}
 	return s

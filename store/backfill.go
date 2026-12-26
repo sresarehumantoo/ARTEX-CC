@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -48,59 +46,150 @@ func (s *Store) BackfillCredentialDomains(ctx context.Context) error {
 	return runBackfill(ctx, s.DB, credentialDomainBackfill, backfillCredentialDomains)
 }
 
-// BackfillFindingFingerprints replaces the fingerprints migration 0021 marked
-// stale because it changed the asset ids they cover. The migration cannot do
-// it: a fingerprint takes Go to compute. It runs once per database.
+// BackfillFindingFingerprints redoes the fingerprints of the findings whose
+// asset ids migration 0021 changed, which it lists in finding_fingerprint_redo
+// with the ids they had. The migration cannot do it: a fingerprint takes Go to
+// compute. It runs once per database.
 func (s *Store) BackfillFindingFingerprints(ctx context.Context) error {
 	return runBackfill(ctx, s.DB, fingerprintBackfill, backfillFindingFingerprints)
 }
 
-func backfillFindingFingerprints(ctx context.Context, tx *sql.Tx) error {
-	var stale bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM findings WHERE fingerprint LIKE 'stale:%')`).Scan(&stale); err != nil || !stale {
-		return err
+type staleFingerprint struct {
+	id, taskID    int64
+	vulnclass     string
+	old           string
+	before, after []int64
+	loc           tools.FindingLocation
+}
+
+// redo returns the new fingerprint. A merge appends asset ids but leaves the
+// fingerprint, which then covers only the first ones. ok is false when none of
+// them give the old fingerprint.
+func (f staleFingerprint) redo() (fingerprint string, ok bool) {
+	for n := 1; n <= len(f.before) && n <= len(f.after); n++ {
+		if tools.FindingFingerprint(f.vulnclass, f.before[:n], f.loc) == f.old {
+			return tools.FindingFingerprint(f.vulnclass, f.after[:n], f.loc), true
+		}
 	}
+	return "", false
+}
+
+func backfillFindingFingerprints(ctx context.Context, tx *sql.Tx) error {
 	// Not a change to the finding, so list_changes must not show one.
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE findings DISABLE TRIGGER trg_findings_upd`); err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, vulnclass, asset_ids, method, path, parameter, operation
-		FROM findings WHERE fingerprint LIKE 'stale:%' ORDER BY id`)
+		SELECT f.id, COALESCE(f.task_id, 0), f.vulnclass, f.fingerprint, r.asset_ids, f.asset_ids, f.method, f.path, f.parameter, f.operation
+		FROM finding_fingerprint_redo r JOIN findings f ON f.id = r.finding_id
+		WHERE f.fingerprint IS NOT NULL ORDER BY f.id`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	fingerprints := map[int64]string{}
+	var stale []staleFingerprint
+	var dropped []int64
 	for rows.Next() {
-		var id int64
-		var vulnclass string
-		var rawAssets []byte
-		var loc tools.FindingLocation
-		if err := rows.Scan(&id, &vulnclass, &rawAssets, &loc.Method, &loc.Path, &loc.Parameter, &loc.Operation); err != nil {
+		var f staleFingerprint
+		var before, after []byte
+		if err := rows.Scan(&f.id, &f.taskID, &f.vulnclass, &f.old, &before, &after, &f.loc.Method, &f.loc.Path, &f.loc.Parameter, &f.loc.Operation); err != nil {
 			return err
 		}
-		var assets []int64
-		if err := json.Unmarshal(rawAssets, &assets); err != nil {
-			return fmt.Errorf("asset ids of finding %d: %w", id, err)
+		if json.Unmarshal(before, &f.before) != nil || json.Unmarshal(after, &f.after) != nil {
+			dropped = append(dropped, f.id)
+			continue
 		}
-		fingerprints[id] = tools.FindingFingerprint(vulnclass, assets, loc)
+		stale = append(stale, f)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, id := range slices.Sorted(maps.Keys(fingerprints)) {
+
+	type key struct {
+		taskID int64
+		old    string
+	}
+	redone := map[key]string{}
+	var unknown []int64
+	fingerprints := make([]string, len(stale))
+	for i, f := range stale {
+		if fp, ok := f.redo(); ok {
+			fingerprints[i], redone[key{f.taskID, f.old}] = fp, fp
+		}
+	}
+	for i, f := range stale {
+		if fingerprints[i] != "" {
+			continue
+		}
+		// A merge can also give a finding the fingerprint of the one merged
+		// into it, which still has it.
+		if fingerprints[i] = redone[key{f.taskID, f.old}]; fingerprints[i] != "" {
+			continue
+		}
+		var unchanged bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM findings WHERE task_id = $1 AND fingerprint = $2
+			AND id NOT IN (SELECT finding_id FROM finding_fingerprint_redo))`, f.taskID, f.old).Scan(&unchanged); err != nil {
+			return err
+		}
+		if unchanged {
+			fingerprints[i] = f.old
+			continue
+		}
+		fingerprints[i] = tools.FindingFingerprint(f.vulnclass, f.after, f.loc)
+		unknown = append(unknown, f.id)
+	}
+	if len(unknown) > 0 {
+		slog.Warn("cannot tell which assets the fingerprints of some findings covered; they now cover all of each finding's",
+			"findings", len(unknown), "finding_ids", firstIDs(unknown))
+	}
+	if len(dropped) > 0 {
+		slog.Warn("dropped the fingerprints of findings whose asset ids cannot be read; reporting one of them again is not refused",
+			"findings", len(dropped), "finding_ids", firstIDs(dropped))
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET fingerprint = NULL WHERE id = ANY($1)`, dropped); err != nil {
+			return err
+		}
+	}
+	for i, f := range stale {
 		// Only one live finding may hold a fingerprint, the oldest here.
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE findings f SET fingerprint = CASE WHEN f.merged_into IS NULL AND NOT f.dismissed AND EXISTS (
 				SELECT 1 FROM findings o WHERE o.task_id = f.task_id AND o.fingerprint = $2 AND o.id <> f.id
 				  AND o.merged_into IS NULL AND NOT o.dismissed) THEN NULL ELSE NULLIF($2, '') END
-			WHERE f.id = $1`, id, fingerprints[id]); err != nil {
-			return fmt.Errorf("finding %d: %w", id, err)
+			WHERE f.id = $1`, f.id, fingerprints[i]); err != nil {
+			return fmt.Errorf("finding %d: %w", f.id, err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE finding_fingerprint_redo`); err != nil {
+		return err
 	}
 	_, err = tx.ExecContext(ctx, `ALTER TABLE findings ENABLE TRIGGER trg_findings_upd`)
 	return err
+}
+
+func firstIDs(ids []int64) string {
+	const listed = 50
+	return strings.Trim(fmt.Sprint(ids[:min(len(ids), listed)]), "[]")
+}
+
+// RunBackfills does what a database needs done in Go after its migrations. The
+// credential keys must be set. Each step is a transaction that runs once, and
+// none fails over stored data it cannot use, which would keep every later start
+// from running.
+func (s *Store) RunBackfills(ctx context.Context) error {
+	for _, step := range []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"credential domains", s.BackfillCredentialDomains},
+		{"asset URLs", s.BackfillAssetURLs},
+		{"finding fingerprints", s.BackfillFindingFingerprints},
+		{"asset logins", s.BackfillAssetAuth},
+	} {
+		if err := step.run(ctx); err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
+	}
+	return nil
 }
 
 func runBackfill(ctx context.Context, db *sql.DB, name string, fn func(context.Context, *sql.Tx) error) error {
@@ -179,7 +268,7 @@ func (s *Store) backfillAssetURLs(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 		if !rewritten {
-			slog.Warn("asset url left unnormalized: another asset already has that url", "asset_id", r.id)
+			slog.Warn("asset url left unnormalized: another asset already has that url, or it is too long", "asset_id", r.id)
 		}
 	}
 	return nil
@@ -191,7 +280,8 @@ func updateAssetURL(ctx context.Context, tx *sql.Tx, id int64, u string) (bool, 
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE assets SET url = $2 WHERE id = $1`, id, u)
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	// Another asset has it, or it is too long for the index.
+	if errors.As(err, &pgErr) && (pgErr.Code == "23505" || pgErr.Code == "54000") {
 		_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT asset_url`)
 		return false, err
 	}
