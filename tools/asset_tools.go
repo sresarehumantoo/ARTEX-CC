@@ -350,10 +350,10 @@ func makeListUntestedAssets(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "list_untested_assets",
 		Category: CategoryAssets,
-		Description: "Query the assets inside the scope of this task that haven't been covered by fact anchors yet.\n" +
+		Description: "List this engagement's own assets that no fact is anchored to yet and that are in scope. Scope is checked as insert_assets does, by the URL's host, the IP or the domain, and without scope entries every asset is in scope. Apps have no host to check, so they are always listed, and so are assets of a company in scope.\n" +
+			"An asset leaves the list once a fact names it in asset_ids: record what you found, or that you found nothing, with record_fact. An empty list means every recorded asset in scope has a fact, not that discovery is complete.\n" +
 			"Optional filter by asset type: root_domain/subdomain/service/app/endpoint/ip.\n" +
-			"Assets are matched by scope, so one recorded only by another engagement is listed too; anchoring it in asset_ids is refused until insert_assets records it for this one.\n" +
-			"Pagination: page starts at 1, page_size defaults to 10. Returns {assets, total, page, page_size}.",
+			"Pagination: page starts at 1, page_size defaults to 10, oldest assets first. Recording facts moves later assets to earlier pages, so ask for page 1 again after it. Returns {assets, total, page, page_size}.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"type":      str("asset type filter (optional)"),
