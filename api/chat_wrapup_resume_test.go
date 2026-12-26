@@ -344,3 +344,160 @@ func TestSeveralWindDownsResumeWithinTheLimit(t *testing.T) {
 	h.tick(2 * time.Minute)
 	waitFor(t, func() bool { return h.resumes() == 3 })
 }
+
+// held holds a message sent while the five-hour window, which resets in an
+// hour, is over its threshold, or with no text a session that started then.
+func (h *wrapupHarness) held(t *testing.T, text string) string {
+	t.Helper()
+	reading := fiveHour(0.9, h.clock.Now().Add(time.Hour))
+	if text == "" {
+		id := h.startBusy(t)
+		h.r.wrapupRateLimit(id, reading)
+		waitFor(t, func() bool { return holdEvent(t, h.chat, id) != nil })
+		return id
+	}
+	h.r.wrapupRateLimit("", reading)
+	conv, err := h.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, text) {
+		t.Fatal("not held")
+	}
+	return conv.ID
+}
+
+func TestAHeldConversationGoesOnAfterTheReset(t *testing.T) {
+	for text, want := range map[string]string{"": "The usage limit has reset", "scan 10.0.20.0/24": "scan 10.0.20.0/24"} {
+		for _, restart := range []bool{false, true} {
+			h := newResumeHarness(t)
+			id := h.held(t, text)
+			if restart {
+				h.r.SetWrapup(h.store, 1, func(string) {})
+			}
+			h.tick(60*time.Minute + 30*time.Second)
+			settle()
+			if h.status(t, id) != ChatStatusHeld {
+				t.Fatal("went on within a minute of the reset")
+			}
+			h.tick(time.Minute)
+			waitFor(t, func() bool { return h.linesContaining(want) == 1 })
+			h.tick(time.Minute)
+			h.feed(id, cleanLine)
+			h.tick(time.Hour)
+			settle()
+			c, _ := h.chat.Get(id)
+			if n := h.linesContaining(want); n != 1 || c.Status != ChatStatusIdle || c.HeldMessage != "" {
+				t.Errorf("%q, restart %v: sent %d times, status %s, still holds %q", text, restart, n, c.Status, c.HeldMessage)
+			}
+			if text != "" && h.resumes() != 0 {
+				t.Error("sent the resume message as well as the held one")
+			}
+		}
+	}
+}
+
+func TestAHeldConversationWithoutResumeSaysTheLimitReset(t *testing.T) {
+	h := newResumeHarness(t)
+	h.set(func(s *WrapupSettings) { s.Resume = false })
+	id := h.held(t, "scan 10.0.20.0/24")
+	h.tick(30 * time.Minute)
+	if h.notices(t, id, heldResetNotice) != 0 {
+		t.Fatal("said the limit has reset before it did")
+	}
+	h.tick(32 * time.Minute)
+	h.tick(time.Minute)
+	h.r.SetWrapup(h.store, 1, func(string) {})
+	h.tick(time.Minute)
+	if n := h.notices(t, id, heldResetNotice); n != 1 {
+		t.Errorf("said %d times that the limit has reset, want once, also after a restart", n)
+	}
+	settle()
+	if c, _ := h.chat.Get(id); c.Status != ChatStatusHeld || h.linesContaining("scan") != 0 {
+		t.Fatalf("status = %s, sent %d messages", c.Status, h.linesContaining("scan"))
+	}
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("scan 10.0.20.0/24") == 1 })
+}
+
+func TestAHeldConversationStaysHeldOrStopped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		act    func(t *testing.T, h *wrapupHarness, id string)
+		status string
+	}{
+		"weekly window over its threshold": {func(_ *testing.T, h *wrapupHarness, _ string) {
+			h.r.wrapupRateLimit("", weekly(0.97, h.clock.Now().Add(72*time.Hour)))
+		}, ChatStatusHeld},
+		"the reset moved": {func(_ *testing.T, h *wrapupHarness, _ string) {
+			h.r.wrapupRateLimit("", fiveHour(0.9, h.clock.Now().Add(5*time.Hour)))
+		}, ChatStatusHeld},
+		"operator wrap-up": {func(t *testing.T, h *wrapupHarness, _ string) {
+			h.signal(t, tools.WrapupSignal{Level: tools.WrapupSoft, Reason: "enough", Window: tools.WindowManual, Source: "web-ui"})
+		}, ChatStatusHeld},
+		"operator stop": {func(t *testing.T, h *wrapupHarness, id string) {
+			if err := h.r.Stop(id); err != nil {
+				t.Fatal(err)
+			}
+		}, ChatStatusIdle},
+		"deleted": {func(t *testing.T, h *wrapupHarness, id string) {
+			if err := h.chat.Delete(id); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"held for the budget": {func(t *testing.T, h *wrapupHarness, id string) {
+			reset := h.clock.Now().Add(time.Hour)
+			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "spent", ResetsAt: &reset}, nil)
+		}, ChatStatusHeld},
+		"no reset time": {func(t *testing.T, h *wrapupHarness, id string) {
+			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowFiveHour, Level: tools.WrapupHard, Reason: "near"}, nil)
+		}, ChatStatusHeld},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newResumeHarness(t)
+			id := h.held(t, "scan 10.0.20.0/24")
+			tc.act(t, h, id)
+			h.tick(time.Second)
+			h.tick(62 * time.Minute)
+			settle()
+			if n := h.linesContaining("scan"); n != 0 || h.resumes() != 0 {
+				t.Errorf("sent the held message %d times, resumed %d times", n, h.resumes())
+			}
+			if tc.status != "" && h.status(t, id) != tc.status {
+				t.Errorf("status = %s, want %s", h.status(t, id), tc.status)
+			}
+		})
+	}
+}
+
+func TestSeveralHeldConversationsGoOnWithinTheLimit(t *testing.T) {
+	h := newResumeHarness(t)
+	var ids []string
+	for range 3 {
+		ids = append(ids, h.held(t, "scan 10.0.20.0/24"))
+	}
+	h.r.SetSettings(func() LLMSettings {
+		s := defaultLLMSettings()
+		s.MaxConversations = 2
+		s.WrapupSettings.Resume = true
+		return s
+	})
+	h.tick(61*time.Minute + time.Second)
+	waitFor(t, func() bool { return h.linesContaining("scan") == 2 })
+	settle()
+	held := 0
+	for _, id := range ids {
+		c, _ := h.chat.Get(id)
+		if c.Status == ChatStatusHeld && c.HeldMessage != "" {
+			held++
+		} else {
+			h.r.stopProcess(id)
+		}
+	}
+	if held != 1 {
+		t.Fatalf("%d conversations still hold their message, want the one without a place", held)
+	}
+	h.tick(2 * time.Minute)
+	waitFor(t, func() bool { return h.linesContaining("scan") == 3 })
+}

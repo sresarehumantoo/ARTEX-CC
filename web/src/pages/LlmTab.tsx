@@ -356,7 +356,7 @@ export default function LlmTab() {
               />
               <div className="space-y-0.5">
                 <Label htmlFor="wrapup-resume">Resume at reset</Label>
-                <p className="text-xs text-muted-foreground">Resume limited conversations once their usage limit resets.</p>
+                <p className="text-xs text-muted-foreground">Conversations a usage limit stopped, paused or wrapped up go on by themselves once it resets.</p>
               </div>
             </div>
           </div>

@@ -62,6 +62,9 @@ type runnerWrapup struct {
 	// is resumed after the reset, like one the limit stopped. A stop, message
 	// or wrap-up from the operator ends that.
 	told map[string]time.Time
+	// resetSaid has the held conversations whose transcript says the limit
+	// has reset.
+	resetSaid map[string]bool
 	// shutdownRow is set while the manual hard StopAll signaled is in force.
 	shutdownRow bool
 	// decided is set when the operator chose to wrap up after a hold, so
@@ -88,6 +91,7 @@ func (r *Runner) SetWrapup(store tools.Store, explorationID int64, changed func(
 		resumeAt:      map[string]time.Time{},
 		retries:       map[string]int{},
 		told:          map[string]time.Time{},
+		resetSaid:     map[string]bool{},
 		holding:       map[string]bool{},
 		calls:         map[string]*convCalls{},
 	}
@@ -415,6 +419,11 @@ func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRo
 	if !held {
 		return false
 	}
+	w := r.wrapup
+	w.mu.Lock()
+	delete(w.resetSaid, id)
+	delete(w.retries, id)
+	w.mu.Unlock()
 	r.publishStatus(id, ChatStatusHeld)
 	r.emit(id, ChatEvent{
 		Kind: ChatKindWrapupHold,
@@ -520,6 +529,12 @@ func (r *Runner) resumeHeld(id, text string, keepMessage bool) {
 	w.mu.Lock()
 	w.messaged[id] = true
 	w.mu.Unlock()
+	r.sendHeld(ctx, c, text, keepMessage)
+}
+
+// sendHeld is resumeHeld once the caller has the send lock and has read c.
+func (r *Runner) sendHeld(ctx context.Context, c *Conversation, text string, keepMessage bool) {
+	id := c.ID
 	send, emit := text, true
 	if c.HeldMessage != "" && keepMessage {
 		send, emit = c.HeldMessage, false
@@ -973,9 +988,109 @@ func (r *Runner) checkWrapup(ctx context.Context) {
 	if state.Active() && !onlyUsage(state) {
 		r.dropWindDowns("the engagement is wrapping up for another reason")
 	}
-	if s.Resume && !r.shuttingDown.Load() {
+	if r.shuttingDown.Load() {
+		return
+	}
+	if s.Resume {
 		r.resumeLimited(state)
 	}
+	r.releaseHeld(state, s.Resume)
+}
+
+const heldResetNotice = "The usage limit that paused this conversation has reset. Choose Proceed anyway to go on."
+
+// releaseHeld lets the conversations held for a usage window go on once it
+// has reset and nothing asks for a wrap-up. Without resume it only says so,
+// and the choice stays open. The hold is read from the transcript, so this
+// works after a restart too.
+func (r *Runner) releaseHeld(state *tools.Wrapup, resume bool) {
+	if state.Active() {
+		return
+	}
+	convs, err := r.store.List()
+	if err != nil {
+		slog.Warn("listing held conversations", "err", err)
+		return
+	}
+	w := r.wrapup
+	for _, c := range convs {
+		if c.Status != ChatStatusHeld {
+			continue
+		}
+		w.mu.Lock()
+		said, retries := w.resetSaid[c.ID], w.retries[c.ID]
+		w.mu.Unlock()
+		if said && !resume {
+			continue
+		}
+		reset, said, ok := r.usageHold(c.ID)
+		if !ok || r.now().Before(reset.Add(wrapupResumeDelay+resumeBackoff(retries))) {
+			continue
+		}
+		if resume {
+			r.resumeAfterHold(c.ID)
+			continue
+		}
+		if !said {
+			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: heldResetNotice})
+		}
+		w.mu.Lock()
+		w.resetSaid[c.ID] = true
+		w.mu.Unlock()
+	}
+}
+
+// usageHold returns when the usage window a conversation is held for resets,
+// and whether its transcript says that has happened. It is false for a hold
+// over the budget, or one whose reset is unknown.
+func (r *Runner) usageHold(id string) (reset time.Time, said, ok bool) {
+	evs, err := r.store.Events(id, 0)
+	if err != nil {
+		slog.Warn("reading a held conversation", "conversation", id, "err", err)
+		return time.Time{}, false, false
+	}
+	for _, ev := range slices.Backward(evs) {
+		if ev.Kind == ChatKindNotice && ev.Text == heldResetNotice {
+			said = true
+		}
+		if ev.Kind == ChatKindWrapupHold && ev.Wrapup != nil {
+			if !tools.UsageWindow(ev.Wrapup.Window) || ev.Wrapup.ResetsAt == nil {
+				return time.Time{}, false, false
+			}
+			return *ev.Wrapup.ResetsAt, said, true
+		}
+	}
+	return time.Time{}, false, false
+}
+
+// resumeAfterHold sends a held conversation the message it holds, or the
+// resume message. When claude cannot be started, the conversation stays held
+// and is tried again later.
+func (r *Runner) resumeAfterHold(id string) {
+	g, stopped := r.sendGate(id)
+	if !g.TryLock() {
+		return
+	}
+	defer g.Unlock()
+	c, err := r.store.Get(id)
+	if err != nil || c.Status != ChatStatusHeld {
+		return
+	}
+	if err := r.Start(stopped, id, c.Model, c.Agent, c.SystemPrompt); err != nil {
+		if errors.Is(err, errSendStopped) {
+			return
+		}
+		w := r.wrapup
+		w.mu.Lock()
+		w.retries[id]++
+		n := w.retries[id]
+		w.mu.Unlock()
+		slog.Warn("resuming a held conversation after the reset", "conversation", id, "err", err, "retry_in", resumeBackoff(n))
+		return
+	}
+	r.CancelResume(id)
+	r.sendHeld(stopped, c, resumeMessage, true)
+	slog.Info("resumed a held conversation after the reset", "conversation", id)
 }
 
 const resumeMessage = "The usage limit has reset. Call graph_overview, then pick up the engagement where you left off."
