@@ -240,8 +240,12 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "claude binary not found")
 		return
 	}
-	if rr, ok := a.runner.(*Runner); ok {
-		defer rr.lockSend(id)()
+	rr, _ := a.runner.(*Runner)
+	ctx := r.Context()
+	if rr != nil {
+		stopped, unlock := rr.lockSend(id)
+		defer unlock()
+		ctx = stopped
 		rr.CancelResume(id)
 		// An earlier send may have held the lock while the model changed.
 		if conv, err = a.chat.Get(id); err != nil {
@@ -249,7 +253,7 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := a.runner.Start(r.Context(), id, conv.Model, conv.Agent, conv.SystemPrompt); err != nil {
+	if err := a.runner.Start(ctx, id, conv.Model, conv.Agent, conv.SystemPrompt); err != nil {
 		if errors.Is(err, ErrRunnerAtCapacity) {
 			writeError(w, http.StatusTooManyRequests, err.Error())
 			return
@@ -258,11 +262,15 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		if errors.Is(err, ErrClaudeAccountNotFound) {
+		if errors.Is(err, ErrClaudeAccountNotFound) || errors.Is(err, errSendStopped) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeChatError(w, err)
+		return
+	}
+	if rr != nil && ctx.Err() != nil {
+		writeError(w, http.StatusConflict, errSendStopped.Error())
 		return
 	}
 	if conv.Title == "New conversation" {
@@ -282,12 +290,19 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if payload, err := json.Marshal(ev); err == nil {
 		a.hub.Publish(chatTopic(id), payload)
 	}
-	if rr, ok := a.runner.(*Runner); ok && rr.HoldBeforeSend(r.Context(), id, req.Message) {
+	if rr != nil && rr.HoldBeforeSend(r.Context(), id, req.Message) {
 		writeJSON(w, http.StatusAccepted, ev)
 		return
 	}
 	if err := a.runner.Send(id, req.Message); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if rr != nil {
+			if ctx.Err() != nil {
+				status, err = http.StatusConflict, errSendStopped
+			}
+			rr.undelivered(id, err)
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusAccepted, ev)

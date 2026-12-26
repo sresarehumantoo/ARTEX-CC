@@ -144,7 +144,7 @@ export default function Chat() {
                 variant="ghost"
                 className="text-muted-foreground pointer-coarse:size-10"
                 onClick={() => composer.stop.mutate()}
-                disabled={composer.stop.isPending || composer.send.isPending}
+                disabled={composer.stop.isPending}
                 aria-label="Stop Claude's process"
                 title={stopProcessTitle(conversation)}
               >

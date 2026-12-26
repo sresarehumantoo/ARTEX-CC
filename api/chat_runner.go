@@ -38,6 +38,7 @@ const (
 var ErrRunnerAtCapacity = errors.New("too many running conversations")
 var ErrNotRunning = errors.New("conversation is not running")
 var ErrShuttingDown = errors.New("the server is shutting down")
+var errSendStopped = errors.New("the conversation was stopped before Claude got the message")
 
 type ChatRunner interface {
 	Bind(store *ChatStore, hub *Hub)
@@ -63,14 +64,12 @@ type Runner struct {
 	// restarting holds the conversations between their old process and the
 	// next one, which keep their place under the limit.
 	restarting map[string]bool
-	// sending has a *sync.Mutex per conversation, held from Start to the end
-	// of Send, so no other send restarts the process in between.
-	sending   sync.Map
-	afterExit func(id string)
-	release   func(ctx context.Context, holder string) (int64, error)
-	onAlert   func(Alert)
-	wrapup    *runnerWrapup
-	accounts  *ClaudeAccounts
+	gates      map[string]*sendGate
+	afterExit  func(id string)
+	release    func(ctx context.Context, holder string) (int64, error)
+	onAlert    func(Alert)
+	wrapup     *runnerWrapup
+	accounts   *ClaudeAccounts
 
 	shell      ShellConfig
 	userConfig bool
@@ -161,6 +160,7 @@ func NewRunner(claudeBin, mcpConfig, dataDir string, maxConversations int) *Runn
 		maxConvs:   maxConversations,
 		processes:  make(map[string]*runningConv),
 		restarting: make(map[string]bool),
+		gates:      make(map[string]*sendGate),
 		now:        time.Now,
 	}
 }
@@ -444,17 +444,48 @@ func (r *Runner) stopping(id string) bool {
 	return rc == nil || rc.stopping.Load()
 }
 
-// lockSend makes the caller the only one sending to the conversation until it
-// calls the returned func.
-func (r *Runner) lockSend(id string) func() {
-	mu := r.sendLock(id)
-	mu.Lock()
-	return mu.Unlock
+// sendGate lets one send at a time through a conversation, from Start to the
+// end of Send, so no other send restarts the process in between.
+type sendGate struct {
+	sync.Mutex
+	// stopped ends at the operator's next stop, which calls off every send
+	// that began before it. Runner.mu guards both fields.
+	stopped context.Context
+	stop    context.CancelFunc
 }
 
-func (r *Runner) sendLock(id string) *sync.Mutex {
-	mu, _ := r.sending.LoadOrStore(id, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+// sendGate returns the conversation's gate and the context that ends when the
+// operator stops it.
+func (r *Runner) sendGate(id string) (*sendGate, context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.gates[id]
+	if g == nil {
+		g = &sendGate{}
+		g.stopped, g.stop = context.WithCancel(context.Background())
+		r.gates[id] = g
+	}
+	return g, g.stopped
+}
+
+// lockSend makes the caller the only one sending to the conversation until it
+// calls unlock. stopped ends when the operator stops the conversation, also
+// while the caller waits here.
+func (r *Runner) lockSend(id string) (stopped context.Context, unlock func()) {
+	g, stopped := r.sendGate(id)
+	g.Lock()
+	return stopped, g.Unlock
+}
+
+// callOffSends makes every send under way or waiting give up. One that has
+// already started a process leaves it for the caller to stop.
+func (r *Runner) callOffSends(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if g := r.gates[id]; g != nil {
+		g.stop()
+		g.stopped, g.stop = context.WithCancel(context.Background())
+	}
 }
 
 // queuedTurnGrace is how long after a turn's end claude may still be about to
@@ -471,7 +502,7 @@ func (rc *runningConv) queuedTurnWait() time.Duration {
 
 // Start makes sure the conversation has a process. One started with another
 // model or agent is replaced by one that resumes the session, unless it is in
-// a turn, which would be lost.
+// a turn, which would be lost. It starts nothing once ctx has ended.
 func (r *Runner) Start(ctx context.Context, id, model, agent, systemPrompt string) error {
 	replaced, err := r.start(ctx, id, model, agent, systemPrompt)
 	if err != nil && replaced {
@@ -485,7 +516,7 @@ func (r *Runner) start(ctx context.Context, id, model, agent, systemPrompt strin
 	defer r.mu.Unlock()
 	pickedModel, pickedAgent := model, agent
 	notice := ""
-	for old := r.processes[id]; old != nil; old = r.processes[id] {
+	for old := r.processes[id]; old != nil && ctx.Err() == nil; old = r.processes[id] {
 		if !old.exited.Load() && !old.stopping.Load() {
 			if old.pickedModel == model && old.pickedAgent == agent {
 				return false, nil
@@ -519,6 +550,9 @@ func (r *Runner) start(ctx context.Context, id, model, agent, systemPrompt strin
 		r.mu.Unlock()
 		<-old.done
 		r.mu.Lock()
+	}
+	if ctx.Err() != nil {
+		return replaced, errSendStopped
 	}
 	if r.shuttingDown.Load() {
 		return replaced, ErrShuttingDown
@@ -740,12 +774,6 @@ func restartNotice(old *runningConv, model, agent string, h *ChatHealth) string 
 }
 
 func (r *Runner) Send(id, message string) error {
-	r.mu.Lock()
-	rc := r.processes[id]
-	r.mu.Unlock()
-	if rc == nil || rc.exited.Load() {
-		return ErrNotRunning
-	}
 	line, err := json.Marshal(map[string]any{
 		"type": "user",
 		"message": map[string]any{
@@ -756,21 +784,45 @@ func (r *Runner) Send(id, message string) error {
 	if err != nil {
 		return err
 	}
-	if c, err := r.store.Get(id); err == nil {
-		rc.overlapped.Store(c.Status == ChatStatusRunning || rc.queuedTurnWait() > 0)
+	rc, err := r.beginTurn(id)
+	if err != nil {
+		return err
 	}
-	// Set running first: a fast result written back before this returns
-	// would otherwise have its idle or limited status overwritten.
-	r.setStatus(id, ChatStatusRunning)
 	if _, err := rc.stdin.Write(append(line, '\n')); err != nil {
 		return fmt.Errorf("write to claude: %w", err)
 	}
 	return nil
 }
 
-// Stop is an operator's stop: it also cancels a scheduled resume and leaves
-// the conversation idle, even one the runner marked limited.
+// beginTurn returns the process to send to and marks the conversation running
+// before anything is written: a fast result written back would otherwise have
+// its idle or limited status overwritten. It holds r.mu, so a stop comes either
+// before, and there is nothing to send to, or after, and leaves it idle.
+func (r *Runner) beginTurn(id string) (*runningConv, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rc := r.processes[id]
+	if rc == nil || rc.exited.Load() || rc.stopping.Load() {
+		return nil, ErrNotRunning
+	}
+	if c, err := r.store.Get(id); err == nil {
+		rc.overlapped.Store(c.Status == ChatStatusRunning || rc.queuedTurnWait() > 0)
+	}
+	r.setStatus(id, ChatStatusRunning)
+	return rc, nil
+}
+
+// undelivered says in the transcript that its last message did not reach
+// claude.
+func (r *Runner) undelivered(id string, err error) {
+	r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: fmt.Sprintf("Claude did not get the message above: %v.", err)})
+}
+
+// Stop is an operator's stop: it also calls off sends that have not reached
+// claude, cancels a scheduled resume and leaves the conversation idle, even
+// one the runner marked limited.
 func (r *Runner) Stop(id string) error {
+	r.callOffSends(id)
 	r.CancelResume(id)
 	r.stopProcess(id)
 	r.forceIdle(id)
@@ -782,11 +834,13 @@ func (r *Runner) Stop(id string) error {
 func (r *Runner) stopProcess(id string) {
 	r.mu.Lock()
 	rc := r.processes[id]
+	if rc != nil {
+		rc.stopping.Store(true)
+	}
 	r.mu.Unlock()
 	if rc == nil {
 		return
 	}
-	rc.stopping.Store(true)
 	_ = interruptProcessGroup(rc.cmd)
 	select {
 	case <-rc.done:
@@ -1163,6 +1217,9 @@ func chatTopic(id string) string {
 
 func emitChatEvent(store *ChatStore, hub *Hub, id string, ev ChatEvent) {
 	saved, err := store.AppendEvent(id, ev)
+	if errors.Is(err, ErrConversationNotFound) {
+		return
+	}
 	if err != nil {
 		slog.Error("appending chat event", "conversation", id, "err", err)
 		return

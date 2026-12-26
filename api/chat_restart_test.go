@@ -2,20 +2,26 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
 
 // restartClaude logs its arguments and every message it reads, and answers
 // each with a turn. A message with "slow" in it waits for the file go before
-// its turn ends, and one with "gap" pauses before its turn starts.
+// its turn ends, and one with "gap" pauses before its turn starts. With a file
+// slowexit it takes a while to exit on an interrupt.
 const restartClaude = `echo "$@" >> "$dir/args"
+echo $$ >> "$dir/pids"
+if [ -f "$dir/slowexit" ]; then trap 'sleep 0.5; exit 0' INT; fi
 while read -r line; do
   printf '%s\n' "$line" >> "$dir/received"
   case "$line" in *gap*) sleep 1;; esac
@@ -39,6 +45,11 @@ func newRestartHarness(t *testing.T) *restartHarness {
 	dir := t.TempDir()
 	r, _, rel := newHealthRunner(t, "dir='"+dir+"'\n"+restartClaude)
 	a := New(&mockStore{}, nil, 1, 1, WithDataDir(t.TempDir()), WithRunner(r))
+	r.SetSettings(func() LLMSettings {
+		s := defaultLLMSettings()
+		s.MaxConversations = 2
+		return s
+	})
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
 	t.Cleanup(r.KillAll)
@@ -132,6 +143,9 @@ func TestSendRestartsOnAPickedModel(t *testing.T) {
 	other := h.create("claude-opus-5-5")
 	h.send(other, "fills the last slot")
 	h.waitIdle(other, 1)
+	if code := h.send(h.create("claude-opus-5-5"), "over the limit"); code != http.StatusTooManyRequests {
+		t.Fatalf("a third conversation = %d", code)
+	}
 
 	h.send(id, "two")
 	h.waitIdle(id, 2)
@@ -372,5 +386,209 @@ func TestBackgroundTasksAreCounted(t *testing.T) {
 	evs, _ := store.Events(conv.ID, 0)
 	if len(evs) != 1 || !strings.Contains(evs[0].Text, "Background tasks stopped with the earlier process: 1.") {
 		t.Errorf("events = %+v", evs)
+	}
+}
+
+func (h *restartHarness) touch(name string) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.dir, name), nil, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *restartHarness) restarting(id string) bool {
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	return h.r.restarting[id]
+}
+
+// received lists the messages claude read, in order.
+func (h *restartHarness) received() string {
+	var out []string
+	for _, l := range strings.Split(h.file("received"), "\n") {
+		if _, rest, ok := strings.Cut(l, `"text":"`); ok {
+			text, _, _ := strings.Cut(rest, `"`)
+			out = append(out, text)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// restartWindows bring a conversation to where its next send has to wait
+// before it can start the process on the picked model.
+var restartWindows = map[string]func(h *restartHarness) (id string, waiting func() bool){
+	"while the old process exits": func(h *restartHarness) (string, func() bool) {
+		h.touch("slowexit")
+		id := h.create("claude-opus-5-5")
+		h.send(id, "one")
+		h.waitIdle(id, 1)
+		h.pick(id, "claude-opus-4-8")
+		return id, func() bool { return h.restarting(id) }
+	},
+	"while a queued turn may start": func(h *restartHarness) (string, func() bool) {
+		id := h.create("claude-opus-5-5")
+		h.send(id, "slow")
+		waitFor(h.t, func() bool { return h.received() == "slow" })
+		h.pick(id, "claude-opus-4-8")
+		h.send(id, "during")
+		h.touch("go")
+		h.waitIdle(id, 2)
+		return id, func() bool {
+			g, _ := h.r.sendGate(id)
+			if g.TryLock() {
+				g.Unlock()
+				return false
+			}
+			return true
+		}
+	},
+}
+
+// interruptRestart acts while one send restarts the process and another waits
+// behind it, and checks that neither message ran and nothing is left running.
+func interruptRestart(t *testing.T, h *restartHarness, id string, waiting func() bool, act func()) {
+	t.Helper()
+	before := h.received()
+	codes := make(chan int, 2)
+	go func() { codes <- h.send(id, "called off") }()
+	waitFor(t, waiting)
+	go func() { codes <- h.send(id, "called off too") }()
+	time.Sleep(50 * time.Millisecond)
+	act()
+	for range 2 {
+		if code := <-codes; code != http.StatusConflict && code != http.StatusNotFound {
+			t.Errorf("a called off send = %d", code)
+		}
+	}
+	if got := h.received(); got != before {
+		t.Errorf("claude got %s, want only %s", got, before)
+	}
+	h.r.mu.Lock()
+	processes, restarting := len(h.r.processes), len(h.r.restarting)
+	h.r.mu.Unlock()
+	if processes != 0 || restarting != 0 {
+		t.Errorf("%d processes and %d restarts left", processes, restarting)
+	}
+	for _, f := range strings.Fields(h.file("pids")) {
+		if pid, _ := strconv.Atoi(f); syscall.Kill(pid, 0) == nil {
+			t.Errorf("process %d still runs", pid)
+		}
+	}
+	if n := h.rel.count(); n == 0 {
+		t.Error("the claims are still held")
+	}
+}
+
+func TestStopCallsOffARestart(t *testing.T) {
+	for name, window := range restartWindows {
+		t.Run(name, func(t *testing.T) {
+			h := newRestartHarness(t)
+			id, waiting := window(h)
+			results, texts := h.results(id), h.userTexts(id)
+			interruptRestart(t, h, id, waiting, func() {
+				if resp, _ := doJSON(t, "POST", h.srv.URL+"/api/conversations/"+id+"/stop", nil); resp.StatusCode != http.StatusNoContent {
+					t.Errorf("stop = %s", resp.Status)
+				}
+			})
+			if got := h.userTexts(id); got != texts {
+				t.Errorf("transcript has the messages %s, want %s", got, texts)
+			}
+			if c, _ := h.store.Get(id); c.Status != ChatStatusIdle {
+				t.Errorf("status = %s", c.Status)
+			}
+			if code := h.send(id, "after the stop"); code != http.StatusAccepted {
+				t.Fatalf("a send after the stop = %d", code)
+			}
+			h.waitIdle(id, results+1)
+			if got := h.starts(); got != "claude-opus-5-5,claude-opus-4-8+resume" {
+				t.Errorf("starts = %s", got)
+			}
+		})
+	}
+}
+
+func TestDeleteCallsOffARestart(t *testing.T) {
+	for name, window := range restartWindows {
+		t.Run(name, func(t *testing.T) {
+			h := newRestartHarness(t)
+			id, waiting := window(h)
+			interruptRestart(t, h, id, waiting, func() {
+				if resp, _ := doJSON(t, "DELETE", h.srv.URL+"/api/conversations/"+id, nil); resp.StatusCode != http.StatusNoContent {
+					t.Errorf("delete = %s", resp.Status)
+				}
+			})
+			if _, err := os.Stat(filepath.Join(h.store.files.root, "conversations", id)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the conversation's directory: %v", err)
+			}
+			if left, _ := filepath.Glob(filepath.Join(h.r.dataDir, "chat-mcp", id+"*")); len(left) != 0 {
+				t.Errorf("left behind: %v", left)
+			}
+		})
+	}
+}
+
+func TestStopBetweenStartAndSend(t *testing.T) {
+	h := newRestartHarness(t)
+	id := h.create("claude-opus-5-5")
+	stopped, unlock := h.r.lockSend(id)
+	defer unlock()
+	if err := h.r.Start(stopped, id, "claude-opus-5-5", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.r.mu.Lock()
+	rc := h.r.processes[id]
+	h.r.mu.Unlock()
+	rc.stopping.Store(true)
+	if err := h.r.Send(id, "one"); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("send to a process being stopped = %v", err)
+	}
+	if err := h.r.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Send(id, "one"); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("send = %v", err)
+	}
+	if err := h.r.Start(stopped, id, "claude-opus-5-5", "", ""); !errors.Is(err, errSendStopped) || h.r.Running(id) {
+		t.Errorf("start after the stop = %v, running %v", err, h.r.Running(id))
+	}
+	if c, _ := h.store.Get(id); c.Status != ChatStatusIdle {
+		t.Errorf("status = %s", c.Status)
+	}
+}
+
+func TestFailedDeliveryIsInTheTranscript(t *testing.T) {
+	h := newRestartHarness(t)
+	h.r.claudeBin = writeFakeClaude(t, "exec <&-\ntouch '"+h.dir+"/closed'\nsleep 30\n")
+	id := h.create("claude-opus-5-5")
+	if err := h.r.Start(context.Background(), id, "claude-opus-5-5", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(h.dir, "closed")); return err == nil })
+	if code := h.send(id, "one"); code != http.StatusInternalServerError {
+		t.Fatalf("send = %d", code)
+	}
+	evs, _ := h.store.Events(id, 0)
+	if last := evs[len(evs)-1]; last.Kind != ChatKindError || !strings.Contains(last.Text, "Claude did not get the message above") {
+		t.Errorf("last event = %+v", last)
+	}
+}
+
+func TestForgetStopsAProcessStartedDuringTheDelete(t *testing.T) {
+	h := newRestartHarness(t)
+	id := h.create("claude-opus-5-5")
+	h.send(id, "one")
+	h.waitIdle(id, 1)
+	if err := h.store.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	h.r.Forget(id)
+	if h.r.Running(id) {
+		t.Error("the deleted conversation still has a process")
+	}
+	if _, err := h.store.AppendEvent(id, ChatEvent{Kind: ChatKindNotice}); !errors.Is(err, ErrConversationNotFound) {
+		t.Errorf("appending to a deleted conversation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(h.store.files.root, "conversations", id)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the conversation's directory: %v", err)
 	}
 }

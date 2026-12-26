@@ -481,7 +481,7 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision string) (*tools.Wrap
 	}
 	for _, c := range convs {
 		if c.Status == ChatStatusHeld {
-			r.resumeHeld(ctx, c.ID, text, decision == WrapupDecisionProceed)
+			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed)
 		}
 	}
 	return state, nil
@@ -489,8 +489,9 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision string) (*tools.Wrap
 
 // resumeHeld sends a held conversation text, or, with keepMessage, the
 // message it held when it has one.
-func (r *Runner) resumeHeld(ctx context.Context, id, text string, keepMessage bool) {
-	defer r.lockSend(id)()
+func (r *Runner) resumeHeld(id, text string, keepMessage bool) {
+	ctx, unlock := r.lockSend(id)
+	defer unlock()
 	c, err := r.store.Get(id)
 	if err != nil || c.Status != ChatStatusHeld {
 		return
@@ -818,7 +819,7 @@ func (r *Runner) checkWrapup(ctx context.Context) {
 	}
 	r.actOnWrapup(state, s)
 	if s.Resume && !r.shuttingDown.Load() {
-		r.resumeLimited(ctx, state)
+		r.resumeLimited(state)
 	}
 }
 
@@ -849,7 +850,7 @@ func (r *Runner) CancelResume(id string) {
 // resumeLimited resumes each limited conversation whose reset has passed,
 // unless the engagement is at hard. A failed resume is retried with
 // backoff.
-func (r *Runner) resumeLimited(ctx context.Context, state *tools.Wrapup) {
+func (r *Runner) resumeLimited(state *tools.Wrapup) {
 	w := r.wrapup
 	if state.Level == tools.WrapupHard {
 		return
@@ -867,12 +868,12 @@ func (r *Runner) resumeLimited(ctx context.Context, state *tools.Wrapup) {
 	for _, id := range due {
 		// An operator's send in progress cancels the resume, or fails and
 		// leaves it for the next check.
-		mu := r.sendLock(id)
-		if !mu.TryLock() {
+		g, stopped := r.sendGate(id)
+		if !g.TryLock() {
 			continue
 		}
-		r.resumeOneLimited(ctx, id)
-		mu.Unlock()
+		r.resumeOneLimited(stopped, id)
+		g.Unlock()
 	}
 }
 
@@ -905,7 +906,11 @@ func (r *Runner) resumeWith(ctx context.Context, c *Conversation, text string, e
 	if emit {
 		r.emit(c.ID, ChatEvent{Kind: ChatKindUser, Text: text})
 	}
-	return r.sendBounded(c.ID, text)
+	err := r.sendBounded(c.ID, text)
+	if err != nil && emit && !errors.Is(err, errSendTimeout) {
+		r.undelivered(c.ID, err)
+	}
+	return err
 }
 
 const shutdownReason = "the web UI is shutting down"

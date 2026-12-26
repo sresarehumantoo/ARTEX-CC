@@ -134,6 +134,11 @@ func (s *ChatStore) AppendEvent(id string, ev ChatEvent) (ChatEvent, error) {
 	defer s.mu.Unlock()
 	seq, ok := s.seqs[id]
 	if !ok {
+		// Delete forgets the sequence, so an event for a deleted conversation
+		// ends up here and must not bring its directory back.
+		if _, err := s.Get(id); err != nil {
+			return ev, err
+		}
 		lines, err := s.files.ReadJSONL(dir+"/events.jsonl", 0)
 		if err != nil {
 			return ev, err

@@ -183,6 +183,7 @@ func (r *Runner) shellEnvPath(id string) string {
 // workspace once the conversation is deleted: its shell wrapper, env file
 // and hook token.
 func (r *Runner) Forget(id string) {
+	r.stopProcess(id) // One a send started while the conversation was being deleted.
 	for _, p := range []string{r.shellScriptPath(id), r.shellEnvPath(id), r.hookTokenPath(id)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // id is a UUID-validated conversation id
 			slog.Warn("removing a deleted conversation's shell file", "path", p, "err", err)
