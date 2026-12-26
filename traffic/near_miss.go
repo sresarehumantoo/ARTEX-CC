@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/idna"
+
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -118,5 +120,9 @@ func redirectTarget(r *mproxy.Response) (string, int) {
 	if err != nil || (u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https") {
 		return "", 0
 	}
-	return u.Hostname(), portOf(u)
+	host := u.Hostname()
+	if a, err := idna.Lookup.ToASCII(host); err == nil {
+		host = a // what clients send for a Unicode name
+	}
+	return host, portOf(u)
 }

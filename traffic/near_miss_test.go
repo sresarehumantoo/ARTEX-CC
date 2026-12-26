@@ -205,6 +205,13 @@ func TestNearMissLocations(t *testing.T) {
 	}
 }
 
+func TestRedirectTargetUnicode(t *testing.T) {
+	r := &mproxy.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://Bücher.example/x"}}}
+	if host, port := redirectTarget(r); host != "xn--bcher-kva.example" || port != 443 {
+		t.Errorf("redirectTarget = %q, %d", host, port)
+	}
+}
+
 func TestRedirectTargetMalformed(t *testing.T) {
 	for _, l := range []string{"", "http://out.test:port/", "http://%zz/", "http://out.test/\x7f", "out.test:443/x", "://out.test", `\\out.test\x`, "mailto:a@out.test"} {
 		r := &mproxy.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {l}}}
@@ -262,6 +269,59 @@ func TestNearMissRedirectIsPerAddress(t *testing.T) {
 	}
 }
 
+// The label of a tag whose MAC fails is anyone's to write.
+func TestNearMissIgnoresInvalidTag(t *testing.T) {
+	tr := &Traffic{}
+	fa := &fakeAuditor{}
+	tr.SetAudit(fa)
+	tr.SetScope(nearScopeOf(1, "in.example.test"))
+	invalid := false
+	forged := Attribution{Identity: "chat/a", TagValid: &invalid, ClientAddr: "127.0.0.1"}
+	tr.redirects.add(redirectTo("out.test", tr.egressVerdict("out.test", 443), forged), "in.example.test", time.Now())
+	tr.checkEgress("out.test", 443, claimed("chat/a"))
+	tr.checkEgress("out.test", 443, Attribution{ClientAddr: "127.0.0.1"})
+	if got := severities(scopeAlerts(fa)); got != "out.test=warning out.test=notice" {
+		t.Errorf("the real client, then an untagged one: %s", got)
+	}
+}
+
+func TestRedirectsKeptAreOutOfScope(t *testing.T) {
+	port := redirector(t, false)
+	tr, _ := startTaggedProxy(t)
+	tr.SetScope(nearScopeOf(1, "localhost"))
+	tr.SetEgressPolicy(EgressAlert, []string{"allowed.test"})
+	client := taggedClient(t, tr, "chat/a")
+	for _, to := range []string{"http://localhost/x", "http://allowed.test/", "http://out.test/"} {
+		redirectVia(t, client, "http://localhost:"+port, to, http.StatusFound)
+	}
+	if _, ok := tr.redirects.seen[redirectTo("out.test", tr.egressVerdict("out.test", 80), claimed("chat/a"))]; !ok || len(tr.redirects.seen) != 1 {
+		t.Errorf("kept %v, want only the one out of scope", tr.redirects.seen)
+	}
+}
+
+func TestNearMissOverSOCKS5(t *testing.T) {
+	port := redirector(t, false)
+	out := "127.0.0.1:" + port
+	tr, fa := startTaggedProxy(t)
+	tr.SetScope(nearScopeOf(1, "localhost"))
+	proxy := startSOCKS5(t, tr, SOCKS5Config{})
+	mac, _ := MintProxyTag(testTagKey, "chat/a")
+	connect := func() {
+		t.Helper()
+		c, rep := socksConnect(t, proxy, out, "chat/a", mac)
+		if rep != socks5RepSuccess {
+			t.Fatalf("CONNECT = %#x", rep)
+		}
+		c.Close()
+	}
+	connect()
+	redirectVia(t, taggedClient(t, tr, "chat/a"), "http://localhost:"+port, "http://"+out, http.StatusFound)
+	connect()
+	if got := severities(scopeAlerts(fa)); got != "127.0.0.1=warning 127.0.0.1=notice" {
+		t.Errorf("before and after the redirect: %s", got)
+	}
+}
+
 func TestRedirectMemoryIsBounded(t *testing.T) {
 	var m redirectMemory
 	now := time.Unix(0, 0)
@@ -277,6 +337,15 @@ func TestRedirectMemoryIsBounded(t *testing.T) {
 	if len(m.seen) != 1 || m.from(key(maxRedirects), later) != "in" {
 		t.Errorf("%d kept once the others expired, want the new one", len(m.seen))
 	}
+	for i := range maxRedirects {
+		m.add(key(i), "in", later)
+	}
+	m.add(key(maxRedirects), "elsewhere", later.Add(time.Minute))
+	if got := m.from(key(maxRedirects), later.Add(redirectTTL)); got != "elsewhere" {
+		t.Errorf("a repeated redirect was not refreshed while full: %q", got)
+	}
+	clear(m.seen)
+	m.add(key(0), "in", later)
 	m.add(redirectKey{host: strings.Repeat("a", maxHostLen+1)}, "in", later)
 	if len(m.seen) != 1 {
 		t.Error("kept a host longer than a name can be")
