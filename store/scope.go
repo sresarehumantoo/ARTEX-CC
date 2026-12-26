@@ -794,30 +794,6 @@ func unmatchedScope(rules []scopeCheckRule, unscoped []string) tools.ScopeCheck 
 	return tools.ScopeCheck{Reason: "target does not match any scope rule"}
 }
 
-// tooBroadTaskScopeIDs returns the task's enforced scope entries that fail the
-// breadth checks, so queries that join task_scope directly can leave them out.
-func (s *Store) tooBroadTaskScopeIDs(ctx context.Context, taskID int64) (string, error) {
-	rows, err := s.QueryContext(ctx, `
-		SELECT id, kind, COALESCE(domain,''), COALESCE(net::text,'')
-		FROM task_scope WHERE task_id = $1 AND NOT pending`, taskID)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id int64
-		var kind, domain, netStr string
-		if err := rows.Scan(&id, &kind, &domain, &netStr); err != nil {
-			return "", err
-		}
-		if r := parseScopeCheckRule(kind, domain, netStr); r != nil && r.tooBroad {
-			ids = append(ids, strconv.FormatInt(id, 10))
-		}
-	}
-	return "{" + strings.Join(ids, ",") + "}", rows.Err()
-}
-
 type scopeCheckRule struct {
 	domain string
 	// registered is domain's registered domain, "" when it has none.

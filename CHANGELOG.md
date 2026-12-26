@@ -48,6 +48,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `goal_met` names the goals still open in its result (#798). It still completes the engagement, since stopping early can be intended.
 - The server log and the web UI's log page no longer show the full URL, with any token in its query, of the request that made the recording proxy stop intercepting a host (`MITM failed, falling back to passthrough`).
 - The recording proxy library's lines in the plain-text server log no longer show the full URL of a request that failed or was too large to buffer, with any token in it.
+- `list_untested_assets` lists the HTTP services and endpoints it missed, so an engagement no longer looks fully tested when it is not. One recorded with only a URL was listed under no scope entry, wildcard entries and a company's domain, IP and CIDR lines matched nothing, and an engagement without scope entries always got an empty list. Scope is now checked as `insert_assets` does, and apps, which have no host, are always listed. It returns only assets recorded in the engagement, no longer those another one recorded, with their details (part of #784). The order is oldest first, so recording an asset again no longer moves it to another page.
 
 ## [0.15.1] - 2026-12-25
 

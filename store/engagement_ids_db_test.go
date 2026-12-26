@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -657,8 +658,8 @@ func TestUntestedAssetOfAnotherEngagementAnchorsAfterInsertAssets(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ids := untested(); len(ids) != 1 || ids[0] != asset {
-		t.Fatalf("list_untested_assets = %v, want [%d]", ids, asset)
+	if ids := untested(); len(ids) != 0 {
+		t.Fatalf("list_untested_assets = %v, want none of the other engagement's", ids)
 	}
 
 	fact := map[string]any{"facts": []map[string]any{{"summary": "www answers", "asset_ids": []int64{asset}}}}
@@ -674,6 +675,9 @@ func TestUntestedAssetOfAnotherEngagementAnchorsAfterInsertAssets(t *testing.T) 
 	}
 	if err := json.Unmarshal([]byte(r.Content), &inserted); r.IsError || err != nil || len(inserted.Results) != 1 || inserted.Results[0].ID != asset {
 		t.Fatalf("insert_assets: %s", r.Content)
+	}
+	if ids := untested(); !slices.Equal(ids, []int64{asset}) {
+		t.Errorf("list_untested_assets after insert_assets = %v, want [%d]", ids, asset)
 	}
 	if r := run("record_fact", fact); r.IsError {
 		t.Errorf("record_fact after insert_assets: %s", r.Content)

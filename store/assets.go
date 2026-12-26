@@ -697,6 +697,11 @@ func scanAssetRow(row *sql.Row) (Asset, error) {
 	return a, nil
 }
 
+// ListUntestedAssets returns the task's own assets that no fact is anchored to
+// and that are in scope: the host of the URL, the IP or the domain passes the
+// scope check, there is no host to check, as for an app, or the asset belongs
+// to a company in scope. The order is by id, so that recording an asset again
+// does not move it to another page.
 func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType string, limit, offset int) ([]tools.Asset, int, error) {
 	if limit <= 0 {
 		limit = 50
@@ -704,61 +709,58 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 	if offset < 0 {
 		offset = 0
 	}
-
-	broad, err := s.tooBroadTaskScopeIDs(ctx, taskID)
+	scope, err := s.LoadScope(ctx, taskID)
 	if err != nil {
 		return nil, 0, err
 	}
-	typeFilter := ""
-	args := []any{taskID, broad}
-	nextArg := 3
-	if assetType != "" {
-		typeFilter = fmt.Sprintf(" AND a.type = $%d", nextArg)
-		args = append(args, assetType)
-		nextArg++
-	}
 
-	baseQ := `
-		WITH scope_assets AS (
-			SELECT DISTINCT a.id
-			FROM task_scope ts
-			JOIN assets a ON (
-				(ts.kind = 'root_domain' AND a.root_domain = ts.domain) OR
-				(ts.kind = 'subdomain' AND a.domain = ts.domain) OR
-				(ts.kind = 'ip' AND a.ip = host(ts.net)) OR
-				(ts.kind = 'cidr' AND try_inet(a.ip) <<= ts.net) OR
-				(ts.kind = 'company' AND a.company_id = ts.company_id)
-			)
-			WHERE ts.task_id = $1 AND NOT ts.pending AND ts.id <> ALL($2::bigint[])` + typeFilter + `
-		)
-		SELECT %s
+	rows, err := s.QueryContext(ctx, `
+		SELECT a.id, a.type, COALESCE(a.url,''), COALESCE(a.ip,''), COALESCE(a.domain,''),
+			COALESCE(a.company_id IN (`+scopeCompanyIDsSQL+`), false)
 		FROM assets a
-		WHERE a.id IN (SELECT id FROM scope_assets)
+		WHERE $1 = ANY(a.task_ids) AND ($2 = '' OR a.type = $2)
 		  AND a.id NOT IN (
 			SELECT ea.asset_id
 			FROM exploration_anchors ea
 			JOIN exploration_nodes en ON en.id = ea.node_id
 			JOIN tasks t ON t.exploration_id = en.exploration_id
 			WHERE t.id = $1 AND en.kind = 'fact'
-		  )`
-
-	countQ := fmt.Sprintf(baseQ, "COUNT(*)")
-	var total int
-	if err := s.QueryRowContext(ctx, countQ, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	selectCols := strings.Replace(assetSelectCols, "id,", "a.id,", 1)
-	dataQ := fmt.Sprintf(baseQ, selectCols) + " ORDER BY a.last_seen DESC"
-	dataQ += fmt.Sprintf(" LIMIT $%d OFFSET $%d", nextArg, nextArg+1)
-	dataArgs := append(append([]any{}, args...), limit, offset)
-
-	rows, err := s.QueryContext(ctx, dataQ, dataArgs...)
+		  )
+		ORDER BY a.id`, taskID, assetType)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	assets, err := scanAssets(rows)
+	var page []int64
+	total := 0
+	for rows.Next() {
+		var id int64
+		var typ, rawURL, ip, domain string
+		var ofCompany bool
+		if err := rows.Scan(&id, &typ, &rawURL, &ip, &domain, &ofCompany); err != nil {
+			return nil, 0, err
+		}
+		if !ofCompany && typ != AssetApp && !scope.coversAny(rawURL, ip, domain) {
+			continue
+		}
+		if total >= offset && len(page) < limit {
+			page = append(page, id)
+		}
+		total++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(page) == 0 {
+		return []tools.Asset{}, total, nil
+	}
+
+	pageRows, err := s.QueryContext(ctx, `SELECT `+assetSelectCols+` FROM assets WHERE id = ANY($1) ORDER BY id`, page)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer pageRows.Close()
+	assets, err := scanAssets(pageRows)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -767,6 +769,22 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 		out[i] = assetToTools(a)
 	}
 	return out, total, nil
+}
+
+// coversAny reports whether one of targets is in scope, or all are empty.
+func (sc *Scope) coversAny(targets ...string) bool {
+	named := false
+	for _, t := range targets {
+		host := extractScopeTarget(t)
+		if host == "" {
+			continue
+		}
+		named = true
+		if sc.Check(host).InScope {
+			return true
+		}
+	}
+	return !named
 }
 
 func (s *Store) DeleteAssetsByHost(host string) (int64, error) {

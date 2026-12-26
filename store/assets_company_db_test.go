@@ -70,17 +70,17 @@ func TestInsertAssetCompany(t *testing.T) {
 	shop := record("shop", &companyID)
 	missing := int64(1) << 40
 	stray := record("stray", &missing)
-	check("inserted", companyID, []int64{shop}, []int64{stray}, []int64{shop})
-	check("company that does not exist", missing, []int64{}, []int64{shop, stray}, []int64{shop})
+	check("inserted", companyID, []int64{shop}, []int64{stray}, []int64{shop, stray})
+	check("company that does not exist", missing, []int64{}, []int64{shop, stray}, []int64{shop, stray})
 
 	record("shop", nil)
-	check("recorded again without a company", companyID, []int64{shop}, []int64{stray}, []int64{shop})
+	check("recorded again without a company", companyID, []int64{shop}, []int64{stray}, []int64{shop, stray})
 
 	if _, err := s.ExecContext(ctx, `UPDATE assets SET company_source = 'scope' WHERE id = $1`, shop); err != nil {
 		t.Fatal(err)
 	}
 	record("shop", &missing)
-	check("known company, then an unknown one", companyID, []int64{shop}, []int64{stray}, []int64{shop})
+	check("known company, then an unknown one", companyID, []int64{shop}, []int64{stray}, []int64{shop, stray})
 	if got := assetData(t, s, taskID, stray); got["company_id"] != nil || got["unverified_company_id"] != float64(missing) {
 		t.Errorf("data = %v, want only unverified_company_id %d", got, missing)
 	}
