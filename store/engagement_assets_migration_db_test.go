@@ -555,7 +555,11 @@ func TestStoredAssetLoginsAreEncryptedAgain(t *testing.T) {
 	s.SetCredentialKeys(CredentialKeys{Current: second, Previous: first})
 	check("new key", s, 0)
 	for _, dryRun := range []bool{true, false, false} {
+		before := databaseState(t, s)
 		res, err := s.RekeyAssetAuth(ctx, dryRun)
+		if dryRun && databaseState(t, s) != before {
+			t.Error("a dry run changed the database")
+		}
 		if err != nil || len(res.Problems) > 0 || res.PreviousKey+res.Current != 10 {
 			t.Fatalf("rekey: %+v, %v", res, err)
 		}

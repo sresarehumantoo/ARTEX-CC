@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -13,7 +12,9 @@ import (
 )
 
 // authTables are the tables with logins, and what names a row's engagement.
-var authTables = []struct{ name, task string }{{"assets", "task_id"}, {"asset_set_aside", "0"}}
+var authTables = []authTable{{"assets", "task_id"}, {"asset_set_aside", "0"}}
+
+type authTable struct{ name, task string }
 
 // assetAuthPlace binds the logins of an asset to its row and engagement.
 func assetAuthPlace(taskID, assetID int64) string {
@@ -142,89 +143,33 @@ func (s *Store) BackfillAssetAuth(ctx context.Context) error {
 }
 
 func (s *Store) backfillAssetAuth(ctx context.Context, tx *sql.Tx) error {
-	const batch = 1000
-	encrypted := 0
+	if err := holdEngagements(ctx, tx); err != nil {
+		return err
+	}
+	var res RekeyResult
 	for _, table := range authTables {
-		for after := int64(0); ; {
-			rows, err := tx.QueryContext(ctx, `
-				SELECT id, `+table.task+`, auth FROM `+table.name+`
-				WHERE id > $1 AND EXISTS (SELECT 1 FROM unnest(auth) e WHERE e NOT LIKE 'enc:%')
-				ORDER BY id LIMIT $2 FOR UPDATE`, after, batch)
-			if err != nil {
-				return err
-			}
-			var ids []int64
-			var sealed []string
-			for rows.Next() {
-				var id, taskID int64
-				var auth stringArray
-				if err := rows.Scan(&id, &taskID, &auth); err != nil {
-					rows.Close()
-					return err
-				}
-				var res RekeyResult
-				if auth, err = s.rekeyAuth(auth, authPlace(table.name, taskID, id), &res); err != nil {
-					rows.Close()
-					return err
-				}
-				value, _ := auth.Value()
-				ids, sealed = append(ids, id), append(sealed, value.(string))
-				encrypted += res.Plaintext
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if len(ids) == 0 {
-				break
-			}
-			after = ids[len(ids)-1]
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE `+table.name+` t SET auth = v.auth::text[]
-				FROM unnest($1::bigint[], $2::text[]) v(id, auth) WHERE t.id = v.id`, ids, sealed); err != nil {
+		for after := int64(0); after >= 0; {
+			var err error
+			if after, err = s.rekeyAuthBatch(ctx, tx, table, after, true, false, &res); err != nil {
 				return err
 			}
 		}
 	}
-	if encrypted > 0 {
-		slog.Info("encrypted the asset logins stored in plaintext", "logins", encrypted)
+	if res.Plaintext > 0 {
+		slog.Info("encrypted the asset logins stored in plaintext", "logins", res.Plaintext)
 	}
 	return nil
 }
 
-// rekeyAuth encrypts the logins of a row with the current key and counts how
-// it found them. One it cannot decrypt stays as it is and goes to res.Problems.
-func (s *Store) rekeyAuth(auth []string, place string, res *RekeyResult) (stringArray, error) {
-	out := make(stringArray, len(auth))
-	for i, stored := range auth {
-		login, state, err := s.credentialKeys.Open(stored, place)
-		if err != nil {
-			res.Problems = append(res.Problems, err.Error())
-			out[i] = stored
-			continue
-		}
-		res.Count(state)
-		if state == SecretCurrent {
-			out[i] = stored
-			continue
-		}
-		if out[i], err = s.credentialKeys.Seal(login, place); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-// RekeyAssetAuth does for the logins of assets what RekeyCredentials does for
-// passwords, those that were set aside included.
+// RekeyAssetAuth does for the logins of assets, those that were set aside
+// included, what RekeyCredentials does for passwords, one batch and transaction
+// at a time.
 func (s *Store) RekeyAssetAuth(ctx context.Context, dryRun bool) (RekeyResult, error) {
 	var res RekeyResult
 	for _, table := range authTables {
-		for after := int64(0); ; {
+		for after := int64(0); after >= 0; {
 			var err error
-			if after, err = s.rekeyNextAuth(ctx, table.name, table.task, after, dryRun, &res); errors.Is(err, sql.ErrNoRows) {
-				break
-			} else if err != nil {
+			if after, err = s.rekeyAuthTx(ctx, table, after, dryRun, &res); err != nil {
 				return res, err
 			}
 		}
@@ -232,44 +177,104 @@ func (s *Store) RekeyAssetAuth(ctx context.Context, dryRun bool) (RekeyResult, e
 	return res, nil
 }
 
-func (s *Store) rekeyNextAuth(ctx context.Context, table, task string, after int64, dryRun bool, res *RekeyResult) (int64, error) {
+func (s *Store) rekeyAuthTx(ctx context.Context, table authTable, after int64, dryRun bool, res *RekeyResult) (int64, error) {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	query := `SELECT id, ` + task + `, auth FROM ` + table + ` WHERE id > $1 AND auth <> '{}' ORDER BY id LIMIT 1`
 	if !dryRun {
-		query += ` FOR UPDATE`
+		if err := holdEngagements(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
-	var id, taskID int64
-	var auth stringArray
-	if err := tx.QueryRowContext(ctx, query, after).Scan(&id, &taskID, &auth); err != nil {
-		return 0, err
-	}
-	var row RekeyResult
-	sealed, err := s.rekeyAuth(auth, authPlace(table, taskID, id), &row)
+	batch := *res
+	batch.Problems = slices.Clone(res.Problems)
+	last, err := s.rekeyAuthBatch(ctx, tx, table, after, false, dryRun, &batch)
 	if err != nil {
 		return 0, err
 	}
-	if !dryRun && !slices.Equal(sealed, auth) {
-		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET auth = $2::text[] WHERE id = $1`, id, sealed); err != nil {
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	*res = batch
+	return last, nil
+}
+
+// holdEngagements makes deletes of engagements wait for tx, which is about to
+// lock many assets: a delete locks them in another order.
+func holdEngagements(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT id FROM tasks ORDER BY id FOR KEY SHARE`)
+	return err
+}
+
+const authBatch = 1000
+
+// rekeyAuthBatch encrypts the logins of the next rows after an id with the
+// current key, only those of rows with a plaintext one if asked to, and counts
+// in res how it found them. One it cannot decrypt stays as it is and goes to
+// res.Problems. It returns the last id it read, or -1 when there are no more.
+func (s *Store) rekeyAuthBatch(ctx context.Context, tx *sql.Tx, table authTable, after int64, plaintextOnly, dryRun bool, res *RekeyResult) (int64, error) {
+	query := `SELECT id, ` + table.task + `, auth FROM ` + table.name + ` WHERE id > $1 AND auth <> '{}'`
+	if plaintextOnly {
+		query += ` AND EXISTS (SELECT 1 FROM unnest(auth) e WHERE e NOT LIKE 'enc:%')`
+	}
+	query += ` ORDER BY id LIMIT $2`
+	if !dryRun {
+		query += ` FOR UPDATE`
+	}
+	rows, err := tx.QueryContext(ctx, query, after, authBatch)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	last := int64(-1)
+	var ids []int64
+	var values []string
+	for rows.Next() {
+		var taskID int64
+		var auth stringArray
+		if err := rows.Scan(&last, &taskID, &auth); err != nil {
 			return 0, err
 		}
-		if err := tx.Commit(); err != nil {
+		place := authPlace(table.name, taskID, last)
+		changed := false
+		for i, stored := range auth {
+			login, state, err := s.credentialKeys.Open(stored, place)
+			if err != nil {
+				where := fmt.Sprintf("asset %d (engagement %d)", last, taskID)
+				if table.name == "asset_set_aside" {
+					where = fmt.Sprintf("set-aside asset %d", last)
+				}
+				res.Problems = append(res.Problems, "login of "+where+": "+err.Error())
+				continue
+			}
+			res.Count(state)
+			if state == SecretCurrent || dryRun {
+				continue
+			}
+			if auth[i], err = s.credentialKeys.Seal(login, place); err != nil {
+				return 0, err
+			}
+			changed = true
+		}
+		if changed {
+			value, err := auth.Value()
+			if err != nil {
+				return 0, err
+			}
+			ids, values = append(ids, last), append(values, value.(string))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(ids) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table.name+` t SET auth = v.auth::text[]
+			FROM unnest($1::bigint[], $2::text[]) v(id, auth) WHERE t.id = v.id`, ids, values); err != nil {
 			return 0, err
 		}
 	}
-	res.Current += row.Current
-	res.PreviousKey += row.PreviousKey
-	res.OldFormat += row.OldFormat
-	res.Plaintext += row.Plaintext
-	where := fmt.Sprintf("asset %d (engagement %d)", id, taskID)
-	if table == "asset_set_aside" {
-		where = fmt.Sprintf("set-aside asset %d", id)
-	}
-	for _, p := range row.Problems {
-		res.Problems = append(res.Problems, "login of "+where+": "+p)
-	}
-	return id, nil
+	return last, nil
 }

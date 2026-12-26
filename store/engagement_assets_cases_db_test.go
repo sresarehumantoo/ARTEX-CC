@@ -538,3 +538,121 @@ func TestStartSaysThatItWaitsForAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Both read a login, encrypt it and write it back. One recorded in between
+// must not be overwritten.
+func TestEncryptingLoginsKeepsOneRecordedMeanwhile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, second := testKey(1), testKey(2)
+	for name, encrypt := range map[string]func(*Store) error{
+		"first encryption": func(s *Store) error { return s.BackfillAssetAuth(ctx) },
+		"rekey": func(s *Store) error {
+			_, err := s.RekeyAssetAuth(ctx, false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := databaseAt(t, 21)
+			taskID, _ := testEngagement(t, s, "meanwhile")
+			in := tools.AssetInput{Type: AssetIP, IP: "192.0.2.1", Auth: []map[string]any{{"pass": "before"}}}
+			id, err := s.InsertAsset(ctx, taskID, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.SetCredentialKeys(CredentialKeys{Current: second, Previous: first})
+
+			tx, err := s.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback() //nolint:errcheck
+			if err := s.addAssetAuth(tx, taskID, id, []string{`{"pass":"meanwhile"}`}); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- encrypt(s) }()
+			waitForLock(t, s)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			s.SetCredentialKeys(CredentialKeys{Current: second})
+			got := assetData(t, s, taskID, id)
+			if want := []any{map[string]any{"pass": "before"}, map[string]any{"pass": "meanwhile"}}; !reflect.DeepEqual(got["auth"], want) || got["auth_error"] != nil {
+				t.Errorf("logins = %v, %v, want %v", got["auth"], got["auth_error"], want)
+			}
+			if n := plaintextLogins(t, s); n != 0 {
+				t.Errorf("%d logins in plaintext", n)
+			}
+		})
+	}
+}
+
+// A delete locks the engagement and then its assets in any order.
+func TestEncryptingLoginsWaitsForADelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := databaseAt(t, 21)
+	taskID, _ := testEngagement(t, s, "delete")
+	var ids []int64
+	for i := range 2 {
+		id, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetIP, IP: fmt.Sprintf("192.0.2.%d", i), Auth: []map[string]any{{"pass": "x"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	s.SetCredentialKeys(CredentialKeys{Current: testKey(1)})
+	for name, encrypt := range map[string]func() error{
+		"rekey":            func() error { _, err := s.RekeyAssetAuth(ctx, false); return err },
+		"first encryption": func() error { return s.BackfillAssetAuth(ctx) },
+	} {
+		tx, err := s.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec := func(q string, id int64) {
+			t.Helper()
+			if _, err := tx.ExecContext(ctx, q, id); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		exec(`SELECT id FROM tasks WHERE id = $1 FOR UPDATE`, taskID)
+		exec(`SELECT id FROM assets WHERE id = $1 FOR UPDATE`, ids[1])
+		done := make(chan error, 1)
+		go func() { done <- encrypt() }()
+		waitForLock(t, s)
+		exec(`SELECT id FROM assets WHERE id = $1 FOR UPDATE`, ids[0])
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		// So that the next one has something to encrypt.
+		if _, err := s.ExecContext(ctx, `UPDATE assets SET auth = '{1}'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// waitForLock returns once a query on the database of s waits for a lock.
+func waitForLock(t *testing.T, s *Store) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting bool
+		if err := s.QueryRowContext(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing waits")
+		}
+	}
+}
