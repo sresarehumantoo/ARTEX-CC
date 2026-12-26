@@ -2,9 +2,12 @@ package store
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	mathrand "math/rand"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -323,5 +326,64 @@ func TestSealWithoutKeyEscapesEncPrefix(t *testing.T) {
 				t.Errorf("%s: %q reads back as %q, %v, %v", name, secret, got, state, err)
 			}
 		}
+	}
+}
+
+// splitBoundSecret replaced this expression, which decided what is damaged.
+var boundSecretRE = regexp.MustCompile(`^enc:v2:([0-9a-f]{16}):([0-9a-f]{58,})$`)
+
+func TestSplitBoundSecretMatchesTheExpression(t *testing.T) {
+	t.Parallel()
+	check := func(s string) {
+		t.Helper()
+		m := boundSecretRE.FindStringSubmatch(s)
+		id, sealed, ok := splitBoundSecret(s)
+		if ok != (m != nil) || ok && (id != m[1] || sealed != m[2]) {
+			t.Errorf("%q: %q, %q, %v, the expression gives %q", s, id, sealed, ok, m)
+		}
+	}
+	valid := boundPrefix + strings.Repeat("0a", 8) + ":" + strings.Repeat("9f", 29)
+	if _, _, ok := splitBoundSecret(valid); !ok {
+		t.Fatal("a valid secret is refused")
+	}
+	check("")
+	check(valid + "\n")
+	check("\n" + valid)
+	check(valid + strings.Repeat("ab", 5000))
+	const alphabet = "09afgAFG:/`@\x00\n\xff é"
+	for i := range len(valid) + 1 {
+		check(valid[:i])
+		check(valid[i:])
+		for j := range len(alphabet) {
+			check(valid[:i] + alphabet[j:j+1] + valid[i:])
+			if i < len(valid) {
+				check(valid[:i] + alphabet[j:j+1] + valid[i+1:])
+			}
+		}
+	}
+	r := mathrand.New(mathrand.NewSource(1))
+	for range 20000 {
+		b := []byte(valid)
+		for range 1 + r.Intn(3) {
+			b[r.Intn(len(b))] = byte(r.Intn(256))
+		}
+		check(string(b[:len(b)-r.Intn(3)]))
+	}
+}
+
+func TestCredentialKeyIDIsTheSameEachTime(t *testing.T) {
+	t.Parallel()
+	mac := hmac.New(sha256.New, testKey(9))
+	mac.Write([]byte("artex-cc credential key id"))
+	want := hex.EncodeToString(mac.Sum(nil)[:8])
+	key := testKey(9)
+	for range 2 {
+		if got := CredentialKeyID(key); got != want {
+			t.Fatalf("key id %s, want %s", got, want)
+		}
+	}
+	key[0]++
+	if CredentialKeyID(key) == want {
+		t.Error("a changed key keeps its id")
 	}
 }

@@ -10,9 +10,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var errCiphertextTooShort = errors.New("ciphertext too short")
@@ -67,7 +67,25 @@ const (
 	escapedPrefix = "enc:plain:"
 )
 
-var boundSecret = regexp.MustCompile(`^enc:v2:([0-9a-f]{16}):([0-9a-f]{58,})$`)
+// splitBoundSecret returns the key id and the sealed value of a secret that is
+// boundPrefix, 16 lowercase hex digits, a colon and at least 58 more.
+func splitBoundSecret(stored string) (id, sealed string, ok bool) {
+	rest, ok := strings.CutPrefix(stored, boundPrefix)
+	if !ok || len(rest) < 16+1+58 || rest[16] != ':' {
+		return "", "", false
+	}
+	id, sealed = rest[:16], rest[17:]
+	return id, sealed, isLowerHex(id) && isLowerHex(sealed)
+}
+
+func isLowerHex(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // SecretState says how a stored secret is kept.
 type SecretState int
@@ -134,10 +152,18 @@ func CredentialKeyID(key []byte) string {
 	if key == nil {
 		return ""
 	}
+	if id, ok := credentialKeyIDs.Load(string(key)); ok {
+		return id.(string)
+	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("artex-cc credential key id"))
-	return hex.EncodeToString(mac.Sum(nil)[:8])
+	id := hex.EncodeToString(mac.Sum(nil)[:8])
+	credentialKeyIDs.Store(string(key), id)
+	return id
 }
+
+// credentialKeyIDs holds the id of each key, which every read of a secret needs.
+var credentialKeyIDs sync.Map
 
 // secretPlace encodes where a secret is stored so that no two places share an
 // encoding, whatever their parts contain.
@@ -206,11 +232,10 @@ func (k CredentialKeys) Open(stored, place string) (string, SecretState, error) 
 }
 
 func (k CredentialKeys) openBound(stored, place string) (string, SecretState, error) {
-	m := boundSecret.FindStringSubmatch(stored)
-	if m == nil {
+	id, sealed, ok := splitBoundSecret(stored)
+	if !ok {
 		return "", 0, errors.New("the encrypted value is damaged")
 	}
-	id, sealed := m[1], m[2]
 	key, state := k.Current, SecretCurrent
 	switch id {
 	case CredentialKeyID(k.Current):
