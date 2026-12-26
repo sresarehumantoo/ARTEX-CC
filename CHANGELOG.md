@@ -43,6 +43,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A goal no longer stays met on a scanner lead that lost what backs it (#798). `bind_finding_traffic` refuses to change the last `proof` or `verification` of a lead to a weaker role while the lead alone proves a met goal, and names the goal. `merge_findings` refuses a merge that would leave a met goal on a lead nothing backs, and `prove_goal` no longer takes a lead whose backing goes away at the same moment. When another proof of a goal is dismissed, or its intent reopened, an unbacked lead no longer keeps the goal met. The upgrade does not change goals already in this state.
 - Adding a goal with `set_goals` sets an engagement marked `achieved` back to `open` (#798). It stayed achieved with an open goal.
 - `goal_met` names the goals still open in its result (#798). It still completes the engagement, since stopping early can be intended.
+- The server log and the web UI's log page no longer show the full URL, with any token in its query, of the request that made the recording proxy stop intercepting a host (`MITM failed, falling back to passthrough`).
 
 ## [0.15.1] - 2026-12-25
 

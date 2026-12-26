@@ -37,8 +37,7 @@ func TestInitJSONLogging(t *testing.T) {
 	})
 	t.Setenv("OTEL_SERVICE_NAME", "artex-lab")
 	var buf bytes.Buffer
-	res := processResource(0)
-	initJSONLogging(&buf, false, res)
+	initServeLogging(&buf, "json", false)
 	slog.Debug("hidden")
 	slog.Info("from slog", "n", 1)
 	logrus.Info("from the proxy library")
@@ -64,6 +63,20 @@ func TestInitJSONLogging(t *testing.T) {
 		rec := records[msg]
 		if rec["level"] != "INFO" || rec["service.name"] != "artex-lab" || rec["service.instance.id"] != log.InstanceID() {
 			t.Errorf("record = %v, want msg %q and the audit log's service.instance.id %s", rec, msg, log.InstanceID())
+		}
+	}
+}
+
+func TestAnnounceWebUI(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	info := webInfo{URL: "http://localhost:9400", AuthRequired: true, SetupToken: "s3tup", DataDir: t.TempDir()}
+	for format, wantToken := range map[string]bool{"text": true, "json": false} {
+		var buf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+		announceWebUI(&buf, format, info)
+		if out := buf.String(); strings.Contains(out, "s3tup") != wantToken || !strings.Contains(out, info.URL) || json.Valid(buf.Bytes()) == wantToken {
+			t.Errorf("%s: %s", format, out)
 		}
 	}
 }

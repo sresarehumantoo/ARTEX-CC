@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	"github.com/sirupsen/logrus"
 )
 
@@ -114,5 +116,33 @@ func TestProxyLogJSONOfFailedRequest(t *testing.T) {
 		if !json.Valid([]byte(line)) {
 			t.Errorf("not JSON: %s", line)
 		}
+	}
+}
+
+func TestRedactURLs(t *testing.T) {
+	for in, want := range map[string]string{
+		`Get "http://h.test/s?q=\"><script>&sid=s3cret": EOF`:               `Get "http://h.test/s?q=REDACTED&sid=REDACTED": EOF`,
+		`Get "http://h.test/?q=a b&token=s3cret": EOF`:                      `Get "http://h.test/?q=REDACTED&token=REDACTED": EOF`,
+		`Get "ftp://bob:pw@h.test/f?token=s3cret": bad scheme`:              `Get "ftp://h.test/f?token=REDACTED": bad scheme`,
+		`Get "http://h.test/%zz?token=s3cret": bad`:                         `Get "[unparsable URL]": bad`,
+		`dial wss://h.test/a?k=s3cret and gopher://h.test/?x=s3cret failed`: `dial wss://h.test/a?k=REDACTED and gopher://h.test/?x=REDACTED failed`,
+		`"quoted" 127.0.0.1:443 a:b`:                                        `"quoted" 127.0.0.1:443 a:b`,
+	} {
+		if got := redactURLs(in); got != want {
+			t.Errorf("redactURLs(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// ARTEX logs the error that made it stop intercepting a host, which holds
+// the request's URL.
+func TestMITMFailureLogIsRedacted(t *testing.T) {
+	buf := captureLogs(t)
+	tr := openTestTraffic(t)
+	u, _ := url.Parse("https://h.test/reset?token=s3cret")
+	f := &mproxy.Flow{Request: &mproxy.Request{Method: http.MethodGet, URL: u}}
+	tr.maybePassthrough(f, &url.Error{Op: "Get", URL: u.String(), Err: errors.New("malformed HTTP response")})
+	if out := buf.String(); !strings.Contains(out, "MITM failed") || strings.Contains(out, "s3cret") {
+		t.Errorf("log = %s", out)
 	}
 }
