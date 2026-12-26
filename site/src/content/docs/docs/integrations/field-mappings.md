@@ -7,7 +7,7 @@ sidebar:
 
 ARTEX writes one set of names: OpenTelemetry semantic conventions where they exist and `artex.*` for everything else. It emits no alias fields, so rename in your shipper or parser, or at search time, when a backend expects another schema.
 
-This page covers audit schema version `1.2`, the `artex.schema_version` on each record. A minor version only adds fields, so the tables also hold for earlier 1.x records, and a test fails when the schema changes without this page. See [Compatibility](/docs/audit-schema/#compatibility).
+This page covers audit schema version `1.2`, the `artex.schema_version` on each record. A minor version only adds fields, events or values, so the tables also hold for earlier 1.x records. A test fails when the version above is out of date or a field in the JSON Schema is not listed here. It does not check that a mapping is right. See [Compatibility](/docs/audit-schema/#compatibility).
 
 | Target | Version checked | Source |
 |---|---|---|
@@ -31,11 +31,11 @@ Field names, types and enum values were checked against these sources in Decembe
 
 **Units.** `artex.duration_ns` is in nanoseconds. Only ECS and CPS use the same unit.
 
-**Time.** On traffic records `time` is when the exchange, tunnel or TCP stream ended. A WebSocket or SSE exchange is recorded when its stream starts, so there `time` and `artex.duration_ns` cover only the start. On `artex.tool_call`, `time` is when the call started.
+**Time.** On traffic records `time` is when the exchange, tunnel or TCP stream ended. The exception is an `artex.http` record for a WebSocket or SSE stream, which is written when the stream starts: its `time` and `artex.duration_ns` cover only the start, and it has no response size. A streamed `artex.model_request` is written when the stream ends, with its full duration, size and token counts. On `artex.tool_call`, `time` is when the call started.
 
 **Identity.** `artex.identity` on proxy and SOCKS5 records is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags), not an authenticated user. On `artex.tool_call` records and `audit.tamper` alerts it is verified. Keep `artex.attribution.identity_trust` beside any user field you fill from it.
 
-**Blocked requests.** A request the [scope policy](/docs/configuration/#scope-policy) blocks writes a `scope.out` alert and no `artex.http` or `artex.tcp` record.
+**Blocked requests.** A request or connection the [scope policy](/docs/configuration/#scope-policy) blocks writes no traffic record. It raises a `scope.out` alert, but `scope.out` is [deduplicated](/docs/audit-schema/#alerts): for an hour after a record, repeats with the same key only raise `artex.alert.count`. One alert record can therefore stand for many blocked requests.
 
 **Reserved fields.** Rows marked "reserved" name fields the schema declares but nothing emits yet.
 
@@ -99,7 +99,8 @@ Set the categorization fields from the event:
 | `artex.duration_ns` | `event.duration` | Both nanoseconds |
 | `error.type` | Same name | |
 | `artex.anthropic.request_id` | `http.request.id` | |
-| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons` | Same names | The `gen_ai` fields are beta in ECS |
+| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id` | Same names | The `gen_ai` fields are beta in ECS |
+| `gen_ai.response.finish_reasons` | Same name | ECS types it `nested`, which takes objects. ARTEX writes an array of strings, which a `nested` mapping rejects, so map it as `keyword` |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens` | Same names | Input includes cached tokens in both |
 | `gen_ai.usage.cache_creation.input_tokens` | `gen_ai.usage.cache_write.input_tokens` | Renamed |
 
@@ -146,7 +147,7 @@ The identity, duration and `error.type` rows above apply too.
 
 ## Splunk CIM
 
-CIM applies at search time, through field aliases and tags. [Splunk](/docs/integrations/splunk/) has the add-on files.
+CIM applies at search time, through field aliases and tags. The add-on files on the [Splunk](/docs/integrations/splunk/) page set only part of what follows: the main Web fields, `user`, and `app` on alerts. Add the rest, such as the CIM severity, the signature fields, the durations and the Network Traffic tags, if your content needs them.
 
 ### Web: `artex.http`, `artex.model_request`
 
@@ -167,7 +168,7 @@ Tags: `web` and `proxy`.
 | `artex.identity` | `user` | |
 | `artex.duration_ns` | `duration` | Milliseconds here: divide by 1,000,000 |
 
-Set `action` to `allowed` and `vendor_product` to a constant such as `ARTEX`. Splunk does not say from whose side `bytes_in` and `bytes_out` are counted in this model. The table takes the client's side, as for Network Traffic. In both models `app` describes the traffic, not the product that logged it, so do not set it to ARTEX.
+Set `action` to `allowed` and `vendor_product` to a constant such as `ARTEX`. Splunk does not say from whose side `bytes_in` and `bytes_out` are counted in this model. This page counts from the client's side. `app` is the application the server hosts, not the product that logged the request, so do not set it to ARTEX.
 
 ### Network Traffic: `artex.tunnel`, `artex.tcp`
 
@@ -187,7 +188,9 @@ Tags: `network` and `communicate`.
 | `artex.identity` | `user` | |
 | `artex.duration_ns` | `duration` | Seconds here: divide by 1,000,000,000 |
 
-Set `transport` to `tcp`, `vendor_product` as above, and `action` to `allowed` when `error.type` is absent.
+CIM defines `bytes_out` as what the reporting device transmitted and `bytes_in` as what it received. ARTEX relays both ways, so either reading is possible. This page counts from the client's side, with `bytes_out` going to the target. That is our choice, not Splunk's.
+
+Set `transport` to `tcp`, `vendor_product` as above, and `action` to `allowed` when `error.type` is absent. `app` is the application protocol here, which ARTEX does not record for these events.
 
 ### Alerts: `artex.alert`
 
@@ -295,12 +298,12 @@ The endpoint rows of HTTP Activity apply. Set `status_id` to 2 Failure when `err
 
 ### Scope fields (4001, 4002, 2004)
 
-These need the `security_control` profile, which requires `action_id` in 1.3.
+These need the `security_control` profile, which requires `action_id` in 1.3. Leave the profile off a record that has neither `artex.policy_action` nor `artex.egress.action`.
 
 | ARTEX | OCSF | Notes |
 |---|---|---|
-| `artex.policy_action` | `action_id`, `disposition_id` | `observe`: 1 Allowed, 17 Logged. `flag`: 1 Allowed, 19 Alert. `block`: 2 Denied, 2 Blocked |
-| `artex.egress.action` | `action_id`, `disposition_id` | `refused` and `dropped`: 2 Denied, 2 Blocked. `allowed`: 1 Allowed, 19 Alert. `proxy_only` has no equivalent |
+| `artex.policy_action` | `action_id`, `disposition_id` | `observe`: 1 Allowed, 17 Logged. `flag`: 1 Allowed, 19 Alert. `block`: 2 Denied, 2 Blocked. Later: 3 Observed, from 1.4, fits `observe` and `flag` better than 1 |
+| `artex.egress.action` | `action_id`, `disposition_id` | `refused` and `dropped`: 2 Denied, 2 Blocked. `allowed`: 1 Allowed, 19 Alert. `proxy_only`: 0 Unknown, with the ARTEX value in `action` |
 | `artex.scope_rule` | `firewall_rule.name` | A loose fit: OCSF 1.3 describes a firewall rule |
 | `artex.scope_rule_kind` | `firewall_rule.type` | |
 
@@ -339,7 +342,7 @@ These need the `security_control` profile, which requires `action_id` in 1.3.
 | `session.id` | `actor.session.uid` | |
 | `error.type` | `status_code`, `api.response.error` | With `status_id` 2 Failure |
 
-The class requires `src_endpoint`, and a tool call record has no client address. Fill it with the name of the ARTEX host.
+The class requires `src_endpoint`, and a tool call record has no client address. Fill it with the name of the ARTEX host. It also requires `actor` with at least one member. A call has neither `artex.identity` nor `session.id` when it comes over HTTP without a verified identity, so set `actor.app_name` to a constant such as `MCP client` (`actor.application.name` from 1.9).
 
 ### No OCSF counterpart
 
@@ -394,7 +397,9 @@ CPS 1.2.0 follows ECS 9.x, so the names are the ECS ones, with these rules on to
 | `artex.anthropic.request_id` | `http.request.id` |
 | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.tool.name`, `gen_ai.tool.call.id` | Same names |
 | `gen_ai.usage.cache_creation.input_tokens` | `gen_ai.usage.cache_write.input_tokens` |
-| `artex.claude_login.outcome` | `event.outcome` |
+| `artex.claude_login.outcome` | `event.outcome`: `success` as is, `failure` and `timeout` as `failure`; leave the others unset |
+
+For `artex.tunnel` and `artex.tcp`, set `network.transport` to `tcp`, and `event.outcome` to `failure` when `error.type` is present.
 
 ### Alerts
 
