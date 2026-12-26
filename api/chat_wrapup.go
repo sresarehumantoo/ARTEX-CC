@@ -382,7 +382,7 @@ func (r *Runner) hold(id string, row tools.WrapupRow) {
 		delete(w.holding, id)
 		w.mu.Unlock()
 	}()
-	slog.Info("holding a conversation that started over a wrap-up threshold", "conversation", id, "window", row.Window, "level", row.Level)
+	slog.Info("holding a conversation that started over a wrap-up threshold", "conversation", id, "window", row.Window, "wrapup_level", row.Level)
 	r.stopProcess(id)
 	r.markHeld(id, row, nil)
 }

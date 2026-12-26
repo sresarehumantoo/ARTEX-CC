@@ -417,14 +417,6 @@ func webMCPToken(dataDir, env string) (string, error) {
 	return tok, nil
 }
 
-func initLogging(debug bool) {
-	level := slog.LevelInfo
-	if debug {
-		level = slog.LevelDebug
-	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
-}
-
 func bearerAuth(token string, next http.Handler) http.Handler {
 	want := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -494,6 +486,7 @@ func cmdServe(args []string) {
 	webUI := fs.Bool("web", false, "enable web UI and REST API")
 	authFlag := fs.Bool("auth", false, "require password login for the web UI (or ARTEX_AUTH env; always on for non-loopback listeners)")
 	debug := fs.Bool("debug", false, "enable debug-level logging")
+	logFormatFlag := fs.String("log-format", "", "server log format: text or json (or ARTEX_LOG_FORMAT env, default text)")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	pg := pgDSN(fs)
 	dataDir := fs.String("data", ".", "data directory for traffic, evidence, etc.")
@@ -575,8 +568,6 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
-	initLogging(*debug)
-
 	dsn := resolvePG(*pg)
 	if dsn == "" {
 		fmt.Fprintln(os.Stderr, "error: PostgreSQL connection string is required")
@@ -588,6 +579,13 @@ func cmdServe(args []string) {
 		fmt.Fprintln(os.Stderr, "    export ARTEX_PG='postgres://user:pass@localhost/ccartex'")
 		os.Exit(1)
 	}
+
+	format, err := logFormat(*logFormatFlag, os.Getenv("ARTEX_LOG_FORMAT"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	initServeLogging(os.Stderr, format, *debug)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -1104,8 +1102,7 @@ func cmdServe(args []string) {
 		}
 		passwordSet, _ := api.LoginState(*dataDir)
 		egress := bannerEgress(execCfg.Drop, os.Getenv)
-		// Written to stderr directly so the setup token stays out of the /api/logs buffer.
-		printWebInfo(os.Stderr, webInfo{
+		announceWebUI(os.Stderr, format, webInfo{
 			URL:          publicURL(*listen),
 			AuthRequired: webAuth != "",
 			PasswordSet:  passwordSet,
@@ -1280,9 +1277,21 @@ func openAuditLog(dir string, heartbeat time.Duration, engagementID int64) (*aud
 	return audit.Open(audit.Options{
 		Dir:          dir,
 		Heartbeat:    heartbeat,
-		Resource:     audit.BuildResource(strings.TrimPrefix(version, "v"), engagementID),
+		Resource:     processResource(engagementID),
 		Correlations: []audit.Correlation{traffic.ExfilCorrelation},
 	})
+}
+
+var processInstanceID = sync.OnceValue(func() string { return audit.NewULID(time.Now()) })
+
+// processResource holds the resource attributes of this process's audit
+// records and JSON logs, with one service.instance.id for both.
+func processResource(engagementID int64) audit.Resource {
+	res := audit.BuildResource(strings.TrimPrefix(version, "v"), engagementID)
+	if res.InstanceID == "" {
+		res.InstanceID = processInstanceID()
+	}
+	return res
 }
 
 func cmdInit(args []string) {
@@ -1308,7 +1317,7 @@ func cmdInit(args []string) {
 		os.Exit(1)
 	}
 
-	initLogging(false)
+	initLogging(os.Stderr, false)
 
 	dsn := resolvePG(*pg)
 	if dsn == "" {

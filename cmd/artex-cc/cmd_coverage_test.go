@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"flag"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -298,11 +299,11 @@ func TestRunHealthChecks_InvalidDSN(t *testing.T) {
 }
 
 func TestInitLogging(t *testing.T) {
-	initLogging(false)
+	initLogging(io.Discard, false)
 	if !slog.Default().Enabled(context.TODO(), slog.LevelInfo) {
 		t.Fatal("info should be enabled")
 	}
-	initLogging(true)
+	initLogging(io.Discard, true)
 	if !slog.Default().Enabled(context.TODO(), slog.LevelDebug) {
 		t.Fatal("debug should be enabled in debug mode")
 	}
