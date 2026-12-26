@@ -260,11 +260,11 @@ function CollapsibleSection({ title, count, defaultOpen, children }: {
 
 function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const sections: { title: string; items: any[]; render: (item: any) => string; link: (item: any) => string }[] = [
-    { title: 'Untargeted assets', items: gaps.untargeted_assets, render: (a: CoverageGaps['untargeted_assets'][0]) => `${a.type}: ${a.label}`, link: (a) => `/assets?id=${a.id}` },
-    { title: 'Unresolved intents', items: gaps.unresolved_intents, render: (n: CoverageGaps['unresolved_intents'][0]) => (n.payload.label as string) || `Intent #${n.id}`, link: (n) => `/graph?focus=${n.id}` },
-    { title: 'Unproven goals', items: gaps.unproven_goals, render: (n: CoverageGaps['unproven_goals'][0]) => goalLabel(n), link: (n) => `/graph?focus=${n.id}` },
-    { title: 'Unenriched services', items: gaps.unenriched_services, render: (a: CoverageGaps['unenriched_services'][0]) => a.label, link: (a) => `/assets?id=${a.id}` },
+  const sections: { title: string; total: number; items: any[]; render: (item: any) => string; link: (item: any) => string }[] = [
+    { title: 'Untargeted assets', total: gaps.totals.untargeted_assets, items: gaps.untargeted_assets, render: (a: CoverageGaps['untargeted_assets'][0]) => `${a.type}: ${a.label}`, link: (a) => `/assets?id=${a.id}` },
+    { title: 'Unresolved intents', total: gaps.totals.unresolved_intents, items: gaps.unresolved_intents, render: (n: CoverageGaps['unresolved_intents'][0]) => (n.payload.label as string) || `Intent #${n.id}`, link: (n) => `/graph?focus=${n.id}` },
+    { title: 'Unproven goals', total: gaps.totals.unproven_goals, items: gaps.unproven_goals, render: (n: CoverageGaps['unproven_goals'][0]) => goalLabel(n), link: (n) => `/graph?focus=${n.id}` },
+    { title: 'Unenriched services', total: gaps.totals.unenriched_services, items: gaps.unenriched_services, render: (a: CoverageGaps['unenriched_services'][0]) => a.label, link: (a) => `/assets?id=${a.id}` },
   ]
 
   const totalGaps = sections.reduce((sum, s) => sum + s.items.length, 0)
@@ -274,9 +274,9 @@ function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
 
   return (
     <div className="space-y-3">
-      {sections.map(({ title, items, render, link }) => (
+      {sections.map(({ title, total, items, render, link }) => (
         items.length > 0 && (
-          <CollapsibleSection key={title} title={title} count={items.length}>
+          <CollapsibleSection key={title} title={title} count={total}>
             <div className="space-y-1">
               {items.map((item, i) => (
                 <Link
@@ -288,6 +288,11 @@ function StructuralGaps({ gaps }: { gaps: CoverageGaps }) {
                   <ArrowRight className="h-3 w-3 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150 shrink-0" />
                 </Link>
               ))}
+              {total > items.length && (
+                <p className="px-2 py-1 text-xs text-muted-foreground">
+                  Showing the first {items.length.toLocaleString()} of {total.toLocaleString()}
+                </p>
+              )}
             </div>
           </CollapsibleSection>
         )

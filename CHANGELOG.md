@@ -49,6 +49,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The server log and the web UI's log page no longer show the full URL, with any token in its query, of the request that made the recording proxy stop intercepting a host (`MITM failed, falling back to passthrough`).
 - The recording proxy library's lines in the plain-text server log no longer show the full URL of a request that failed or was too large to buffer, with any token in it.
 - `list_untested_assets` lists the HTTP services and endpoints it missed, so an engagement no longer looks fully tested when it is not. One recorded with only a URL matched no scope entry for a host or an IP, wildcard entries and a company's domain, IP and CIDR lines matched nothing, and an engagement without scope entries always got an empty list. An asset is now listed when the scope covers its URL's host, its IP or its domain, and apps, which have no host, always are. A `type` the tool does not know is an error and no longer an empty list. It returns only assets recorded in the engagement, no longer those another one recorded, with their details (part of #784). The order is oldest first, so recording an asset again no longer moves it to another page.
+- `list_coverage_gaps` and the web UI's Coverage page say how many gaps there are, in a new `totals` field. The lists of untargeted assets, unresolved intents and unenriched services stopped at 100 entries without a word, so a large engagement looked nearly covered. The list of unproven goals now stops at 100 as well.
 
 ## [0.15.1] - 2026-12-25
 

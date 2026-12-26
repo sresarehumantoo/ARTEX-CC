@@ -266,6 +266,7 @@ export interface CoverageStats {
 }
 
 export interface CoverageGaps {
+  totals: Record<'untargeted_assets' | 'unresolved_intents' | 'unproven_goals' | 'unenriched_services', number>
   untargeted_assets: Asset[]
   unresolved_intents: GraphNode[]
   unproven_goals: GraphNode[]

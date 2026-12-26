@@ -1029,6 +1029,12 @@
   "unexamined": []
  },
  "/api/coverage/gaps": {
+  "totals": {
+   "untargeted_assets": 7,
+   "unresolved_intents": 5,
+   "unproven_goals": 2,
+   "unenriched_services": 3
+  },
   "untargeted_assets": [
    {
     "id": 5,
@@ -2467,7 +2473,7 @@
   },
   {
    "name": "list_coverage_gaps",
-   "description": "Identify testing gaps in the current engagement: assets never targeted by an intent, intents with no recorded facts, goals not yet proven, and service ports discovered but not enriched.",
+   "description": "Identify testing gaps in the current engagement: assets never targeted by an intent, intents with no recorded facts, goals not yet proven, and service ports discovered but not enriched.\nEach list holds at most the first 100 entries; totals counts all of them. When a total is larger than its list, work through the listed ones and call this again: an entry leaves its list once an intent targets the asset, the intent yields a fact or ends, the goal is proven, or a fact names the service.",
    "read_only": true,
    "category": "coverage",
    "schema": {
