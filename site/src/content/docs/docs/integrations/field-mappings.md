@@ -303,7 +303,7 @@ These need the `security_control` profile, which requires `action_id` in 1.3. Le
 | ARTEX | OCSF | Notes |
 |---|---|---|
 | `artex.policy_action` | `action_id`, `disposition_id` | `observe`: 1 Allowed, 17 Logged. `flag`: 1 Allowed, 19 Alert. `block`: 2 Denied, 2 Blocked. Later: 3 Observed, from 1.4, fits `observe` and `flag` better than 1 |
-| `artex.egress.action` | `action_id`, `disposition_id` | `refused` and `dropped`: 2 Denied, 2 Blocked. `allowed`: 1 Allowed, 19 Alert. `proxy_only`: 0 Unknown, with the ARTEX value in `action` |
+| `artex.egress.action` | `action_id`, `disposition_id` | `refused` and `dropped`: 2 Denied, 2 Blocked. `allowed`: 1 Allowed, 19 Alert. `proxy_only`: 0 Unknown, with the ARTEX value kept in `unmapped` |
 | `artex.scope_rule` | `firewall_rule.name` | A loose fit: OCSF 1.3 describes a firewall rule |
 | `artex.scope_rule_kind` | `firewall_rule.type` | |
 

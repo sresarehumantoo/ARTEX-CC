@@ -178,7 +178,7 @@ index=artex
 
 On `artex:target`, `user` is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags). Each web UI chat conversation's `claude` and its `Bash` commands carry their own `chat/<conversation id>` tag and `capture_command_output` carries `artex/exec`, so the per-tag search separates chat conversations, ARTEX's other clients and sessions you tagged yourself; `user="chat/*"` matches every chat conversation. On `artex:agent`, `user` on a tool call or `audit.tamper` alert is the caller's verified identity when it has one. The gap search counts within the search window, so a gap at its edge shows up only in a window that covers both sides.
 
-In Enterprise Security 8, one event-based detection over `tag=alert app="artex-cc"` can map `artex.alert.severity` to a risk score, with `user` as the risk object where the alert carries one. `app` holds `service.name`, so use your own value if you set `OTEL_SERVICE_NAME`.
+In Enterprise Security 8, one event-based detection over `tag=alert app="artex-cc"` can map `artex.alert.severity` to a risk score, with `user` as the risk object where the alert carries one. `app` holds `service.name`, so use your own value if you set `OTEL_SERVICE_NAME`. An earlier version of this add-on set `app` to `artex` on every record: if you installed it, change `app=artex` in your searches when you update.
 
 ## Planned
 

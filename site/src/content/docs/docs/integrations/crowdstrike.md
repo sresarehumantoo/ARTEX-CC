@@ -55,11 +55,13 @@ sinks:
     url: <agent connector URL from the console>
 ```
 
-The collector advances its checkpoint only after the destination confirms receipt, so delivery is at least once; deduplicate on `log.record.uid`. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`. `proxy: none` keeps the collector's own traffic out of the ARTEX recording proxy. Use the URL exactly as the console shows it; third-party guides disagree on whether a `/services/collector` path belongs on it.
+The collector advances its checkpoint only after the destination confirms receipt, so delivery is at least once; deduplicate on `log.record.uid`, which the parser below keeps as `Vendor.log.record.uid`. Name only the active files: rotated generations (`target.jsonl.<UTC time>`, older ones `.gz`) must not match `include`. `proxy: none` keeps the collector's own traffic out of the ARTEX recording proxy. Use the URL exactly as the console shows it; third-party guides disagree on whether a `/services/collector` path belongs on it.
 
 ## Parser (CPS)
 
 CPS is based on ECS. An ARTEX parser needs to parse the JSON, set the required tags, keep every original field under `Vendor.`, and copy the ones with an ECS name. The script assigns tags by their plain names; list `Vendor`, `event.module`, `event.dataset`, `event.kind`, `event.outcome`, `observer.type`, `ecs.version` and `Cps.version` under the parser's Fields to tag, and LogScale adds the `#` prefix. Writing `#Vendor := ...` in the script instead creates an ordinary field named `#Vendor` that tag searches do not find.
+
+This parser was written from CrowdStrike's documentation and has not been run. Test it in the parser editor before you rely on it.
 
 ```
 parseJson(prefix="Vendor.")
