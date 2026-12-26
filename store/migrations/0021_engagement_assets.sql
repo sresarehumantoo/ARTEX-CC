@@ -167,7 +167,7 @@ FROM assets a
 JOIN asset_doubt d USING (id)
 CROSS JOIN LATERAL (SELECT pg_temp.clean_url(a.url) AS clean) u
 CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM asset_move m WHERE m.asset_id = a.id AND m.recorded AND m.rank IS NULL) AS lost) l
-WHERE d.reason = 'orphaned' OR l.lost OR a.auth <> '{}' OR a.url <> u.clean
+WHERE d.reason = 'orphaned' OR a.auth <> '{}' OR a.url <> u.clean
    OR (d.reason = 'shared' AND a.company_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM unnest(d.task_ids) t
         WHERE NOT EXISTS (SELECT 1 FROM task_company tc WHERE tc.task_id = t AND tc.company_id = a.company_id)))
@@ -299,6 +299,8 @@ CREATE UNIQUE INDEX uq_av2_service_other
 CREATE UNIQUE INDEX uq_av2_endpoint     ON assets(task_id, url, method) WHERE type = 'endpoint';
 CREATE INDEX idx_av2_task_seen    ON assets(task_id, last_seen DESC, id DESC);
 CREATE INDEX idx_av2_task_updated ON assets(task_id, updated_at, id);
+CREATE INDEX idx_av2_domain       ON assets(task_id, domain) WHERE domain IS NOT NULL;
+CREATE INDEX idx_av2_ip           ON assets(task_id, ip) WHERE ip IS NOT NULL;
 CREATE INDEX idx_av2_company      ON assets(company_id) WHERE company_id IS NOT NULL;
 
 -- Encrypting logins again is not a change to the asset.

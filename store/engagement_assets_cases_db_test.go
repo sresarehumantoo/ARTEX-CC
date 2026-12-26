@@ -299,6 +299,7 @@ func TestMigrationFindsWhoHasAnAsset(t *testing.T) {
 INSERT INTO assets (id, type, ip, task_ids, extra) SELECT g, 'ip', '192.0.2.' || g, '{2}', '{"auth":[{"pass":"own"}]}' FROM generate_series(1, 9) g;
 UPDATE assets SET created_at = (SELECT created_at FROM tasks WHERE id = 2) WHERE id = 1;
 UPDATE assets SET created_at = (SELECT created_at - interval '1 microsecond' FROM tasks WHERE id = 2) WHERE id = 2;
+UPDATE tasks SET created_at = now() + interval '1 day' WHERE id = 3;
 INSERT INTO findings (id, task_id, vulnclass, asset_ids) VALUES
 	(1, 1, 'xss', '[9,3,"4",5.0]'), (2, 1, 'xss', '"6"'), (3, 1, 'xss', '{"a":6}'), (4, 1, 'xss', '[-7,7.5,"x",null,[7],99999999999999999999,777]'), (5, 3, 'xss', '[9,3]');
 UPDATE exploration_nodes SET payload = '{"asset_ids":["8",3]}' WHERE id = 1;
@@ -318,7 +319,8 @@ UPDATE exploration_nodes SET payload = '{"asset_ids":"8"}' WHERE id = 3;`)
 	wantStrings(t, s, "values that are no ids", []string{`"6"`, `{"a": 6}`, `[-7, 7.5, "x", null, [7], 99999999999999999999, 777]`, `"8"`},
 		`SELECT v FROM (SELECT id, asset_ids::text AS v FROM findings WHERE id IN (2, 3, 4) UNION ALL SELECT 10, payload->>'asset_ids' FROM exploration_nodes WHERE id = 99
 			UNION ALL SELECT 11, (payload->'asset_ids')::text FROM exploration_nodes WHERE id = 3) x ORDER BY id`)
-	// An import creates the engagement and its assets at the same time.
+	// An import creates the engagement and its assets at the same time, and how
+	// old an engagement is that only refers to an asset says nothing.
 	wantStrings(t, s, "set aside", []string{"2 former {2}"}, `SELECT concat_ws(' ', asset_id, reason, task_ids) FROM asset_set_aside`)
 	wantStrings(t, s, "login of the asset as old as its engagement", []string{`{"{\"pass\": \"own\"}"}`}, `SELECT auth::text FROM assets WHERE id = 1`)
 }

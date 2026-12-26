@@ -394,6 +394,10 @@ func TestEngagementAssetsUpgradeInterrupted(t *testing.T) {
 	if _, err := s.ExecContext(ctx, backfillsTable); err != nil {
 		t.Fatal(err)
 	}
+	var disabled int
+	if err := s.QueryRowContext(ctx, `SELECT count(*) FROM pg_trigger WHERE tgenabled = 'D'`).Scan(&disabled); err != nil || disabled > 0 {
+		t.Errorf("the migration left %d triggers disabled, %v", disabled, err)
+	}
 	s.SetCredentialKeys(CredentialKeys{Current: testKey(1)})
 	stopped := errors.New("stopped")
 	migrated := databaseState(t, s)
