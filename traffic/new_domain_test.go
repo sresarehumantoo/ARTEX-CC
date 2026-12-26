@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 // openAt opens the store in dir with an engagement whose scope is hosts and
@@ -99,19 +103,21 @@ func TestDomainNewPerPolicy(t *testing.T) {
 	}
 }
 
-// Requests through the proxy reach the check for a CONNECT and for plain
-// HTTP, except to an Anthropic host.
-func TestDomainNewThroughProxy(t *testing.T) {
-	tr, fa := startTaggedProxy(t)
+// The check covers plain-HTTP requests and CONNECTs, except to an Anthropic
+// host.
+func TestDomainNewAtProxy(t *testing.T) {
+	tr, fa := openAt(t, t.TempDir(), 1)
 	tr.SetScope(func(string) ScopeCheck { return ScopeCheck{InScope: true, Open: true, Engagement: 1} })
-	client := taggedClient(t, tr, "chat/a")
-	client.Timeout = 2 * time.Second
-	for _, u := range []string{"http://a.plain.invalid/", "http://b.plain.invalid/", "https://a.tunnel.invalid/", "http://api.anthropic.com:1/"} {
-		if res, err := client.Get(u); err == nil {
-			res.Body.Close()
+	for _, h := range []string{"a.plain.test", "b.plain.test", "api.anthropic.com"} {
+		tr.gateRequest(&mproxy.Flow{Request: &mproxy.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "http", Host: h, Path: "/"}}})
+	}
+	for _, h := range []string{"a.tunnel.test:443", "api.anthropic.com:443"} {
+		req := httptest.NewRequest(http.MethodConnect, h, nil)
+		if ok, err := tr.admitConnect(httptest.NewRecorder(), req); !ok {
+			t.Fatal(err)
 		}
 	}
-	if got := newDomains(fa); got != "plain.invalid tunnel.invalid" {
+	if got := newDomains(fa); got != "plain.test tunnel.test" {
 		t.Errorf("domain.new for %q", got)
 	}
 }
