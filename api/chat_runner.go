@@ -1040,6 +1040,9 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 			h.RateLimit = rl
 		}
 		if p.background != nil {
+			if *p.background == 0 && h.BackgroundTasks > 0 && h.Refusal != "" && c.Status == ChatStatusIdle {
+				release = ReleaseRefused
+			}
 			h.BackgroundTasks = *p.background
 		}
 		if p.retry != nil {

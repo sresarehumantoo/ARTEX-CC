@@ -206,7 +206,17 @@ func TestRefusedTurnReleasesClaims(t *testing.T) {
 	if n := h.rel.count(); n != 0 {
 		t.Fatal("released claims a background subagent still works under")
 	}
-	h.feed(strings.Replace(busy, `{"task_id":"a","task_type":"local_agent"}`, "", 1), initLine, refusalLine, refusedLine)
+	done := strings.Replace(busy, `{"task_id":"a","task_type":"local_agent"}`, "", 1)
+	h.feed(done)
+	if n := h.rel.count(); n != 1 {
+		t.Fatalf("released claims %d times once the background work ended, want 1", n)
+	}
+	h.feed(done, initLine, busy, done, cleanLine, busy, done)
+	if n := h.rel.count(); n != 1 {
+		t.Fatalf("released claims %d times, though the last turn was not refused", n)
+	}
+	h = newRefusalHarness(t)
+	h.feed(initLine, refusalLine, refusedLine)
 	if got := h.rel.snapshot(); len(got) != 1 || got[0] != "id:chat/"+h.id {
 		t.Errorf("released %v, want the conversation's holder once", got)
 	}
