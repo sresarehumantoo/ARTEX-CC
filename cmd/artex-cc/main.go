@@ -1270,9 +1270,10 @@ func resolveAuditDir(dir, dataDir string) string {
 
 func openAuditLog(dir string, heartbeat time.Duration, engagementID int64) (*audit.Log, error) {
 	return audit.Open(audit.Options{
-		Dir:       dir,
-		Heartbeat: heartbeat,
-		Resource:  audit.BuildResource(strings.TrimPrefix(version, "v"), engagementID),
+		Dir:          dir,
+		Heartbeat:    heartbeat,
+		Resource:     audit.BuildResource(strings.TrimPrefix(version, "v"), engagementID),
+		Correlations: []audit.Correlation{traffic.ExfilCorrelation},
 	})
 }
 

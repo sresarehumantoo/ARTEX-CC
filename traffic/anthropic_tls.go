@@ -146,8 +146,16 @@ func dropConnectionClose(h http.Header) []string {
 // connection of a streamed response before the end of its chunked body, and
 // Claude Code reads an unexpected EOF. The client connection still closes
 // after the response, and Responseheaders puts the header back before the
-// exchange is recorded.
+// exchange is recorded. It also sees every body about to be sent, and one at
+// or over libraryStreamBody nowhere else, so the size check is here.
 func (s *sink) StreamRequestModifier(f *mproxy.Flow, in io.Reader) io.Reader {
+	if v := egressOf(f); v.checked {
+		size := int64(len(f.Request.Body))
+		if f.Stream {
+			size = max(f.Request.Raw().ContentLength, libraryStreamBody)
+		}
+		s.t.checkBodySize(v.host, v.port, "http.request.body.size", size, v, s.t.attributionOf(f))
+	}
 	if s.t.anthropicOwns(f) {
 		if orig := dropConnectionClose(f.Request.Header); orig != nil {
 			s.connHeader.Store(f, orig)

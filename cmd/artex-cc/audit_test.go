@@ -3,7 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
+	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
 func TestOpenAuditDirPrecedence(t *testing.T) {
@@ -48,5 +52,28 @@ func TestOpenAuditRejectsBadRetention(t *testing.T) {
 	t.Setenv("ARTEX_AUDIT_RETENTION_TARGET", "a week")
 	if _, err := openAudit(t.TempDir(), t.TempDir(), 0); err == nil {
 		t.Error("an unparsable retention was accepted")
+	}
+}
+
+func TestOpenAuditCorrelatesExfil(t *testing.T) {
+	dir := t.TempDir()
+	l, err := openAudit(dir, t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range traffic.ExfilCorrelation.Signals {
+		if err := l.Alert(audit.StreamTarget, audit.Alert{Rule: audit.Rule{Name: rule}, Severity: audit.AlertWarning, Identity: "chat/a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "target.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"artex.alert.correlation":"exfil.out_of_scope_body"`) {
+		t.Errorf("no correlated alert in %s", b)
 	}
 }

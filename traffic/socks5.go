@@ -360,6 +360,7 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		}
 	}
 	s.t.emitTCP(rec, id, anthropic, scope, nil)
+	s.t.checkBodySize(host, port, "artex.tcp.bytes_sent", rec.C2SBytes, scope, attr)
 }
 
 // negotiateAuth runs the RFC 1928 method selection and, when the client
