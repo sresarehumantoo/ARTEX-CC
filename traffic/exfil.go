@@ -201,7 +201,7 @@ func (t *Traffic) checkExfil(host string, port int, urlPath string, tunneled boo
 // expected reports whether host:port is on ARTEX_EGRESS_ALLOW or named by the
 // scope. A scope with no hosts, which allows every one, names none.
 func (t *Traffic) expected(host string, port int) bool {
-	if cfg := t.egressPolicy.Load(); cfg != nil && cfg.allow.has(host, port) {
+	if t.allowed(host, port) {
 		return true
 	}
 	fn := t.scope.Load()
@@ -210,4 +210,10 @@ func (t *Traffic) expected(host string, port int) bool {
 	}
 	sc := (*fn)(host)
 	return sc.InScope && !sc.Open && !sc.Stale
+}
+
+// allowed reports whether host:port is on ARTEX_EGRESS_ALLOW.
+func (t *Traffic) allowed(host string, port int) bool {
+	cfg := t.egressPolicy.Load()
+	return cfg != nil && cfg.allow.has(host, port)
 }

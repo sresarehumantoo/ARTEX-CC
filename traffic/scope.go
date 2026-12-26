@@ -289,12 +289,14 @@ func (v egressVerdict) addAttrs(attrs map[string]any) {
 
 // checkEgress applies the egress policy to a CONNECT, HTTP or SOCKS5, for
 // host:port that attr sent, raising scope.out for a destination the policy
-// flags or blocks and dest.exfil for a listed one, and returns its verdict.
+// flags or blocks, domain.new for a domain the engagement had not reached and
+// dest.exfil for a listed one, and returns its verdict.
 func (t *Traffic) checkEgress(host string, port int, attr Attribution) egressVerdict {
 	v := t.egressVerdict(host, port)
 	if v.action == actionFlag || v.action == actionBlock {
 		t.alertScope(host, port, v, attr)
 	}
+	t.checkNewDomain(host, port, v, attr)
 	t.checkExfil(host, port, "", false, v, attr)
 	return v
 }
@@ -322,6 +324,7 @@ func (t *Traffic) gateRequest(f *mproxy.Flow) bool {
 	if v.action == actionBlock || (v.action == actionFlag && !tunneled) {
 		t.alertScope(host, port, v, attr)
 	}
+	t.checkNewDomain(host, port, v, attr)
 	t.checkExfil(host, port, f.Request.URL.Path, tunneled, v, attr)
 	if v.action != actionBlock {
 		return false

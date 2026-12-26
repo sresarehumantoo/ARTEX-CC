@@ -336,6 +336,8 @@ type Traffic struct {
 	exfil atomic.Pointer[ExfilHosts]
 	// redirects is where in-scope hosts sent clients (near_miss.go).
 	redirects redirectMemory
+	// known is the domains domain.new need not look up (new_domain.go).
+	known knownDomains
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map
@@ -585,6 +587,9 @@ func (t *Traffic) initIndex() error {
 		return err
 	}
 	if err := ensureAttributionColumns(ctx, conn, "raw_tcp_streams"); err != nil {
+		return err
+	}
+	if err := ensureSeenDomains(ctx, conn); err != nil {
 		return err
 	}
 	if err := retemplateTokenRows(ctx, conn); err != nil {

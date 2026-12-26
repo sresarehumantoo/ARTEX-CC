@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit/schematest"
@@ -33,4 +34,22 @@ func TestScopeRecordsMatchSchema(t *testing.T) {
 	}
 	lines := schematest.ReadLines(t, path, 6)[3:]
 	schematest.Check(t, audit.EventAlert+".scope.out", lines)
+}
+
+func TestDomainAlertsMatchSchema(t *testing.T) {
+	log, path := openFixtureLog(t)
+	tr := openTestTraffic(t)
+	tr.SetAudit(log)
+	tr.SetScope(nearScopeOf(7, "app.example.test"))
+	tagged, untagged := claimed("chat/0b6f1c2e"), Attribution{ClientAddr: "127.0.0.1"}
+
+	tr.checkEgress("app.example.test", 443, tagged)
+	tr.checkEgress("cdn.example.test", 443, tagged)
+	tr.redirects.add(redirectTo("login.sso.test", tr.egressVerdict("login.sso.test", 443), untagged), "app.example.test", time.Now())
+	tr.SetEgressPolicy(EgressBlock, nil)
+	tr.checkEgress("login.sso.test", 443, untagged)
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	schematest.Check(t, audit.EventAlert+".domains", schematest.ReadLines(t, path, 3))
 }
