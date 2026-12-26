@@ -432,10 +432,11 @@ func (t *Traffic) alertScope(host string, port int, v egressVerdict, attr Attrib
 // and registered domain, or for a host without one, its hostGroup, so a busy
 // host raises one record an hour with a count and the distinct hosts it stands
 // for.
-func (t *Traffic) alertDestination(a audit.Alert, host string, port int, v egressVerdict, attr Attribution) {
+// It reports whether the audit log took the alert.
+func (t *Traffic) alertDestination(a audit.Alert, host string, port int, v egressVerdict, attr Attribution) bool {
 	ref := t.auditor.Load()
 	if ref == nil {
-		return
+		return false
 	}
 	if a.Attrs == nil {
 		a.Attrs = map[string]any{}
@@ -450,9 +451,11 @@ func (t *Traffic) alertDestination(a audit.Alert, host string, port int, v egres
 	if attr.TagValid != nil && *attr.TagValid {
 		a.Identity = attr.Identity
 	}
-	if err := ref.e.Alert(audit.StreamTarget, a); err != nil && !errors.Is(err, audit.ErrClosed) {
+	err := ref.e.Alert(audit.StreamTarget, a)
+	if err != nil && !errors.Is(err, audit.ErrClosed) {
 		slog.Warn("could not write an audit alert", "rule", a.Rule.Name, "host", host, "err", err)
 	}
+	return err == nil
 }
 
 // canonicalHost is host as destination alerts count it among the distinct

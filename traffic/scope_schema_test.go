@@ -44,6 +44,7 @@ func TestDomainAlertsMatchSchema(t *testing.T) {
 	tagged, untagged := claimed("chat/0b6f1c2e"), Attribution{ClientAddr: "127.0.0.1"}
 
 	tr.checkEgress("app.example.test", 443, tagged)
+	settle(tr)
 	tr.checkEgress("cdn.example.test", 443, tagged)
 	tr.redirects.add(redirectTo("login.sso.test", tr.egressVerdict("login.sso.test", 443), untagged), "app.example.test", time.Now())
 	tr.SetEgressPolicy(EgressBlock, nil)

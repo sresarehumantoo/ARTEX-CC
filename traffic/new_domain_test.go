@@ -2,15 +2,21 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -29,7 +35,28 @@ func openAt(t *testing.T, dir string, engagement int64, hosts ...string) (*Traff
 	return tr, fa
 }
 
-func newDomains(fa *fakeAuditor) string {
+// settle waits until the alerts of the requests so far are written: the worker
+// takes its jobs under wmu and holds it until it is done with them.
+func settle(tr *Traffic) {
+	for {
+		tr.domains.mu.Lock()
+		n := len(tr.domains.jobs)
+		tr.domains.mu.Unlock()
+		if n == 0 {
+			tr.wmu.Lock()
+			tr.wmu.Unlock() //nolint:staticcheck // only waits
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func newDomains(tr *Traffic, fa *fakeAuditor) string {
+	settle(tr)
+	return raisedDomains(fa)
+}
+
+func raisedDomains(fa *fakeAuditor) string {
 	var out []string
 	for _, ev := range alertsOf(fa, "domain.new") {
 		out = append(out, fmt.Sprint(ev.Attrs["artex.registered_domain"]))
@@ -49,7 +76,7 @@ func TestDomainNew(t *testing.T) {
 			tr.checkEgress(h, 443, claimed("chat/a"))
 		}
 	}
-	if got := newDomains(fa); got != "example.co.uk one.github.io two.github.io" {
+	if got := newDomains(tr, fa); got != "example.co.uk one.github.io two.github.io" {
 		t.Fatalf("domain.new for %q", got)
 	}
 	a := alertsOf(fa, "domain.new")[0]
@@ -63,7 +90,7 @@ func TestDomainNew(t *testing.T) {
 	// An out-of-scope request does not use up the domain's domain.new.
 	tr.SetScope(nearScopeOf(1, "evil.test"))
 	tr.checkEgress("evil.test", 443, claimed("chat/a"))
-	if got := newDomains(fa); got != "example.co.uk one.github.io two.github.io evil.test" {
+	if got := newDomains(tr, fa); got != "example.co.uk one.github.io two.github.io evil.test" {
 		t.Errorf("once in scope: %q", got)
 	}
 }
@@ -73,7 +100,7 @@ func TestDomainNewWithoutEngagement(t *testing.T) {
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
 	tr.SetScope(nil)
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
-	if got := newDomains(fa); got != "" {
+	if got := newDomains(tr, fa); got != "" {
 		t.Errorf("domain.new for %q", got)
 	}
 }
@@ -97,7 +124,7 @@ func TestDomainNewPerPolicy(t *testing.T) {
 		tr.SetEgressPolicy(tc.policy, nil)
 		tr.checkEgress("app.example.test", 443, claimed("chat/a"))
 		tr.checkEgress("app.other.test", 443, claimed("chat/a"))
-		if got := newDomains(fa); got != tc.want {
+		if got := newDomains(tr, fa); got != tc.want {
 			t.Errorf("%s, open scope %v: domain.new for %q, want %q", tc.policy, tc.open, got, tc.want)
 		}
 	}
@@ -117,7 +144,7 @@ func TestDomainNewAtProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := newDomains(fa); got != "plain.test tunnel.test" {
+	if got := newDomains(tr, fa); got != "plain.test tunnel.test" {
 		t.Errorf("domain.new for %q", got)
 	}
 }
@@ -126,13 +153,13 @@ func TestDomainNewSurvivesRestartAndClear(t *testing.T) {
 	dir := t.TempDir()
 	tr, fa := openAt(t, dir, 1, "app.example.test", "app.other.test")
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
-	if got := newDomains(fa); got != "example.test" {
+	if got := newDomains(tr, fa); got != "example.test" {
 		t.Fatalf("domain.new for %q", got)
 	}
 
 	other, fb := openAt(t, dir, 1, "app.example.test") // another process on the data directory
 	other.checkEgress("app.example.test", 443, claimed("chat/a"))
-	if got := newDomains(fb); got != "" {
+	if got := newDomains(other, fb); got != "" {
 		t.Errorf("a second process raised %q", got)
 	}
 	other.Close()
@@ -150,7 +177,7 @@ func TestDomainNewSurvivesRestartAndClear(t *testing.T) {
 	tr, fa = openAt(t, dir, 1, "app.example.test", "app.other.test")
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
 	tr.checkEgress("app.other.test", 443, claimed("chat/a"))
-	if got := newDomains(fa); got != "other.test" {
+	if got := newDomains(tr, fa); got != "other.test" {
 		t.Errorf("after traffic_clear and a restart: domain.new for %q", got)
 	}
 }
@@ -173,7 +200,7 @@ func TestDomainNewAfterUpgrade(t *testing.T) {
 		for _, h := range []string{"www.example.test", "ssh.tcp.test", "app.fresh.test"} {
 			tr.checkEgress(h, 443, claimed("chat/a"))
 		}
-		if got := newDomains(fa); got != "fresh.test" {
+		if got := newDomains(tr, fa); got != "fresh.test" {
 			t.Errorf("engagement %d: domain.new for %q, want only the one not in the old traffic", engagement, got)
 		}
 		tr.Close()
@@ -194,6 +221,7 @@ func TestDomainNewAfterSwitch(t *testing.T) {
 		tr.SetScope(nearScopeOf(engagement, "app.example.test"))
 		tr.checkEgress("app.example.test", 443, a)
 	}
+	settle(tr)
 	if got := ruleSeverities(sink.written()); got != "domain.new=info domain.new=info" {
 		t.Errorf("raised %s, want one for each engagement", got)
 	}
@@ -204,6 +232,7 @@ func TestDomainNewAfterSwitch(t *testing.T) {
 func TestDomainNewLooksUpOnce(t *testing.T) {
 	tr, fa := openAt(t, t.TempDir(), 1, "app.example.test", "app.other.test")
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	settle(tr)
 	if _, err := tr.db.Exec(`DROP TABLE seen_domains`); err != nil {
 		t.Fatal(err)
 	}
@@ -211,23 +240,161 @@ func TestDomainNewLooksUpOnce(t *testing.T) {
 		tr.checkEgress("app.example.test", 443, claimed("chat/a"))
 		tr.checkEgress("app.other.test", 443, claimed("chat/a"))
 	}
-	if got := newDomains(fa); got != "example.test other.test" {
+	if got := newDomains(tr, fa); got != "example.test other.test" {
 		t.Errorf("domain.new for %q", got)
 	}
 }
 
 func TestKnownDomainsAreBounded(t *testing.T) {
-	tr, fa := openAt(t, t.TempDir(), 1, "app.example.test")
+	tr, fa := openAt(t, t.TempDir(), 1, "app.example.test", "app.other.test")
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
-	for i := range maxKnownDomains {
-		tr.known.add(engagementDomain{1, strconv.Itoa(i)})
+	settle(tr)
+	for i := range maxKnownDomains - 1 {
+		tr.domains.known[engagementDomain{1, strconv.Itoa(i)}] = struct{}{}
 	}
-	if n := len(tr.known.seen); n != 1 {
+	tr.checkEgress("app.other.test", 443, claimed("chat/a"))
+	settle(tr)
+	if n := len(tr.domains.known); n != 1 {
 		t.Errorf("%d domains in memory, want it to start over", n)
 	}
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
-	if got := newDomains(fa); got != "example.test" {
+	if got := newDomains(tr, fa); got != "example.test other.test" {
 		t.Errorf("a forgotten domain was raised again: %q", got)
+	}
+}
+
+// A clear or a prune can hold the store for minutes. The request goes out
+// meanwhile, and its alert follows with the time of the request.
+func TestDomainNewDoesNotHoldRequests(t *testing.T) {
+	defer func(l func(context.Context, string, string) ([]netip.Addr, error)) { lookupNetIP = l }(lookupNetIP)
+	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	tr, fa := openAt(t, t.TempDir(), 1, "app.example.test", "app.socks.test")
+	tr.SetRefusals(&Refusals{})
+	proxy := startSOCKS5(t, tr, SOCKS5Config{})
+
+	tr.wmu.Lock()
+	release := sync.OnceFunc(tr.wmu.Unlock)
+	defer release()
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	}()
+	select {
+	case <-checked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("checkEgress waited for the store")
+	}
+	_, rep := socksConnect(t, proxy, "app.socks.test:22", "", "")
+	answered := time.Now()
+	raised := raisedDomains(fa)
+	release()
+	if rep != socks5RepHostUnreachable {
+		t.Errorf("CONNECT = %#x, want it to reach the lookup", rep)
+	}
+	if raised != "" {
+		t.Errorf("raised %q without looking the domains up", raised)
+	}
+	if got := newDomains(tr, fa); got != "example.test socks.test" {
+		t.Fatalf("once the store was free: domain.new for %q", got)
+	}
+	for _, a := range alertsOf(fa, "domain.new") {
+		if a.Time.IsZero() || a.Time.After(answered) {
+			t.Errorf("%v alert is of %v, want the time of the request, before %v", a.Attrs["server.address"], a.Time, answered)
+		}
+	}
+}
+
+func TestDomainNewQueueIsBounded(t *testing.T) {
+	var logs strings.Builder
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	tr, fa := openAt(t, t.TempDir(), 1)
+	tr.SetScope(func(string) ScopeCheck { return ScopeCheck{InScope: true, Open: true, Engagement: 1} })
+	const over = 3
+	tr.wmu.Lock()
+	for i := range maxQueuedDomains + over {
+		tr.checkEgress(fmt.Sprintf("app.d%d.test", i), 443, claimed("chat/a"))
+	}
+	direct := len(alertsOf(fa, "domain.new"))
+	warned := strings.Count(logs.String(), "cannot queue more new domains")
+	tr.wmu.Unlock()
+	settle(tr)
+	if n := len(alertsOf(fa, "domain.new")); direct != over || n != maxQueuedDomains+over {
+		t.Errorf("%d alerts while the store was busy and %d in all, want %d and %d", direct, n, over, maxQueuedDomains+over)
+	}
+	if warned != 1 {
+		t.Errorf("logged the full queue %d times, want once", warned)
+	}
+	tr.checkEgress(strings.Repeat("a.", maxHostLen/2)+"long.test", 443, claimed("chat/a"))
+	settle(tr)
+	if n := len(alertsOf(fa, "domain.new")); n != maxQueuedDomains+over {
+		t.Error("kept a host longer than a name can be")
+	}
+}
+
+func TestDomainNewCloseFinishesTheQueue(t *testing.T) {
+	dir := t.TempDir()
+	tr, fa := openAt(t, dir, 1, "app.example.test")
+	tr.domains.close()
+	q := &domainQueue{t: tr, exited: make(chan struct{})}
+	q.cond = sync.NewCond(&q.mu)
+	tr.domains = q
+	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	q.closed = true
+	q.run() // a worker that gets to run only once Close has been called
+	tr.Close()
+	if got := raisedDomains(fa); got != "example.test" {
+		t.Errorf("domain.new for %q", got)
+	}
+	tr, fa = openAt(t, dir, 1, "app.example.test")
+	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	if got := newDomains(tr, fa); got != "" {
+		t.Errorf("raised %q again after a clean stop", got)
+	}
+}
+
+func TestDomainNewCloseWithBusyStore(t *testing.T) {
+	dir := t.TempDir()
+	tr, fa := openAt(t, dir, 1, "app.example.test", "app.late.test")
+	tr.domains.closeWait = 0
+	tr.wmu.Lock()
+	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		tr.domains.close()
+	}()
+	fa.wait(t, audit.EventAlert, 1)
+	tr.checkEgress("app.late.test", 443, claimed("chat/a"))
+	if got := raisedDomains(fa); got != "example.test late.test" {
+		t.Errorf("while the store was busy: domain.new for %q", got)
+	}
+	tr.wmu.Unlock()
+	<-closed
+	tr.Close()
+	if got := raisedDomains(fa); got != "example.test late.test" {
+		t.Errorf("after close: domain.new for %q", got)
+	}
+}
+
+type brokenAuditor struct{ fakeAuditor }
+
+func (*brokenAuditor) Alert(audit.Stream, audit.Alert) error { return errors.New("disk full") }
+
+// A domain counts as seen once its alert is written, not before.
+func TestDomainNewRepeatsAnAlertThatWasNotWritten(t *testing.T) {
+	dir := t.TempDir()
+	tr, _ := openAt(t, dir, 1, "app.example.test")
+	tr.SetAudit(&brokenAuditor{})
+	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	tr.Close()
+	tr, fa := openAt(t, dir, 1, "app.example.test")
+	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
+	if got := newDomains(tr, fa); got != "example.test" {
+		t.Errorf("domain.new for %q", got)
 	}
 }
 
@@ -243,7 +410,7 @@ func TestDomainNewConcurrent(t *testing.T) {
 	for range 8 {
 		<-done
 	}
-	if got := newDomains(fa); got != "example.test" {
+	if got := newDomains(tr, fa); got != "example.test" {
 		t.Errorf("domain.new for %q", got)
 	}
 }

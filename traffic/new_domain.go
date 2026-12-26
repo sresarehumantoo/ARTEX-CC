@@ -5,78 +5,205 @@ import (
 	"database/sql"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 )
 
 var domainNewRule = audit.Rule{Name: "domain.new", Description: "First request to a registered domain in the engagement", Category: "scope"}
 
-// maxKnownDomains bounds the domains kept in memory. Past it they start over,
-// and each costs one more write to seen_domains, which knows it already.
-const maxKnownDomains = 4096
+const (
+	// maxKnownDomains bounds the domains kept in memory. Past it they start
+	// over, and each costs one more lookup in seen_domains.
+	maxKnownDomains = 4096
+	// maxQueuedDomains bounds the domains waiting for the store. Past it an
+	// alert is raised without the lookup, so it may repeat.
+	maxQueuedDomains = 1024
+	// domainCloseWait is how long Close waits for the store before it raises
+	// what is still queued without the lookup.
+	domainCloseWait = 2 * time.Second
+)
 
 type engagementDomain struct {
 	engagement int64
 	domain     string
 }
 
-// knownDomains is the domains this process has looked up in seen_domains.
-type knownDomains struct {
-	mu   sync.Mutex
-	seen map[engagementDomain]struct{}
+// newDomain is a request to a domain this process had not seen, as its alert
+// reports it.
+type newDomain struct {
+	engagementDomain
+	at     time.Time
+	host   string
+	port   int
+	egress egressVerdict
+	attr   Attribution
 }
 
-// add reports whether d was missing.
-func (k *knownDomains) add(d engagementDomain) bool {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if _, ok := k.seen[d]; ok {
-		return false
+// domainQueue looks new domains up in seen_domains and raises domain.new on
+// one background goroutine, since the store's lock can be held for minutes and
+// the request must not wait for it.
+type domainQueue struct {
+	t         *Traffic
+	closeWait time.Duration
+	exited    chan struct{}
+
+	mu     sync.Mutex
+	cond   *sync.Cond
+	known  map[engagementDomain]struct{}
+	jobs   []newDomain
+	full   bool
+	closed bool
+}
+
+func newDomainQueue(t *Traffic) *domainQueue {
+	q := &domainQueue{t: t, closeWait: domainCloseWait, exited: make(chan struct{})}
+	q.cond = sync.NewCond(&q.mu)
+	go q.run()
+	return q
+}
+
+func (q *domainQueue) add(j newDomain) {
+	q.mu.Lock()
+	if _, ok := q.known[j.engagementDomain]; ok {
+		q.mu.Unlock()
+		return
 	}
-	if k.seen == nil || len(k.seen) >= maxKnownDomains {
-		k.seen = map[engagementDomain]struct{}{}
+	if q.known == nil || len(q.known) >= maxKnownDomains {
+		q.known = map[engagementDomain]struct{}{}
 	}
-	k.seen[d] = struct{}{}
-	return true
+	q.known[j.engagementDomain] = struct{}{}
+	queued := !q.closed && len(q.jobs) < maxQueuedDomains
+	if queued {
+		q.jobs = append(q.jobs, j)
+		q.cond.Signal()
+	}
+	warn := !queued && !q.full
+	q.full = !queued
+	q.mu.Unlock()
+	if queued {
+		return
+	}
+	if warn {
+		slog.Warn("cannot queue more new domains; raising domain.new without checking whether they were seen before", "queued", maxQueuedDomains)
+	}
+	q.t.raiseNewDomain(j)
+}
+
+func (q *domainQueue) take() []newDomain {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	jobs := q.jobs
+	q.jobs = nil
+	return jobs
+}
+
+func (q *domainQueue) run() {
+	defer close(q.exited)
+	for {
+		q.mu.Lock()
+		for len(q.jobs) == 0 && !q.closed {
+			q.cond.Wait()
+		}
+		done := len(q.jobs) == 0
+		q.mu.Unlock()
+		if done {
+			return
+		}
+		q.flush()
+	}
+}
+
+// flush handles what is queued once it has the store's lock. Until then the
+// jobs stay in the queue, where close can still raise them.
+func (q *domainQueue) flush() {
+	q.t.wmu.Lock()
+	defer q.t.wmu.Unlock()
+	if jobs := q.take(); len(jobs) > 0 {
+		if err := q.t.raiseUnseen(jobs); err != nil {
+			slog.Warn("could not record domains as seen; domain.new may repeat for them", "domains", len(jobs), "err", err)
+		}
+	}
+}
+
+// close lets the worker finish the queue, or raises what is left itself when
+// the store stays locked, and returns once the worker has ended.
+func (q *domainQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
+	select {
+	case <-q.exited:
+		return
+	case <-time.After(q.closeWait):
+	}
+	if jobs := q.take(); len(jobs) > 0 {
+		slog.Warn("the traffic store is busy; raising domain.new without checking whether the domains were seen before", "domains", len(jobs))
+		for _, j := range jobs {
+			q.t.raiseNewDomain(j)
+		}
+	}
+	<-q.exited
 }
 
 // checkNewDomain raises domain.new for the engagement's first request to an
 // in-scope host of a registered domain. One outside the scope raises
 // scope.out instead and does not make its domain a known one.
 func (t *Traffic) checkNewDomain(host string, port int, v egressVerdict, attr Attribution) {
-	if !v.inScope || v.engagement == 0 || t.auditor.Load() == nil || t.allowed(host, port) {
+	if !v.inScope || v.engagement == 0 || len(canonicalHost(host)) > maxHostLen || t.auditor.Load() == nil || t.allowed(host, port) {
 		return
 	}
-	d := engagementDomain{v.engagement, audit.RegisteredDomain(host)}
-	if d.domain == "" || !t.known.add(d) {
-		return
+	if d := audit.RegisteredDomain(host); d != "" {
+		t.domains.add(newDomain{engagementDomain{v.engagement, d}, time.Now(), host, port, v, attr})
 	}
-	first, err := t.firstSeen(d)
-	if err != nil {
-		slog.Warn("could not record a domain as seen; domain.new may repeat for it", "domain", d.domain, "err", err)
-	} else if !first {
-		return
-	}
-	t.alertDestination(audit.Alert{
-		Rule:     domainNewRule,
-		Severity: audit.AlertInfo,
-		Reason:   "first request to " + d.domain + " in this engagement",
-		NoDedup:  true,
-	}, host, port, v, attr)
 }
 
-// firstSeen records d and reports whether it was new, to every process on the
-// data directory.
-func (t *Traffic) firstSeen(d engagementDomain) (bool, error) {
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
-	res, err := t.db.Exec(`INSERT OR IGNORE INTO seen_domains(engagement, domain)
-SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM seen_domains WHERE engagement = 0 AND domain = ?2)`, d.engagement, d.domain)
+// raiseNewDomain reports whether the alert was written.
+func (t *Traffic) raiseNewDomain(j newDomain) bool {
+	return t.alertDestination(audit.Alert{
+		Time:     j.at,
+		Rule:     domainNewRule,
+		Severity: audit.AlertInfo,
+		Reason:   "first request to " + j.domain + " in this engagement",
+		NoDedup:  true,
+	}, j.host, j.port, j.egress, j.attr)
+}
+
+// raiseUnseen raises domain.new for each of jobs whose domain no process on
+// the data directory has recorded, then records it. Any failure in between
+// leaves the domain unrecorded, so the alert repeats rather than get lost.
+// Callers hold wmu.
+func (t *Traffic) raiseUnseen(jobs []newDomain) error {
+	tx, err := t.db.Begin()
 	if err != nil {
-		return false, err
+		for _, j := range jobs {
+			t.raiseNewDomain(j)
+		}
+		return err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback() //nolint:errcheck // no-op once committed
+	var failed error
+	for _, j := range jobs {
+		var seen bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM seen_domains WHERE engagement IN (0, ?) AND domain = ?)`, j.engagement, j.domain).Scan(&seen)
+		if err == nil && seen {
+			continue
+		}
+		if !t.raiseNewDomain(j) {
+			continue
+		}
+		if err == nil {
+			_, err = tx.Exec(`INSERT INTO seen_domains(engagement, domain) VALUES(?, ?)`, j.engagement, j.domain)
+		}
+		if err != nil {
+			failed = err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return failed
 }
 
 // ensureSeenDomains creates seen_domains, which outlives the exchanges it was

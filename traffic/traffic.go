@@ -336,8 +336,8 @@ type Traffic struct {
 	exfil atomic.Pointer[ExfilHosts]
 	// redirects is where in-scope hosts sent clients (near_miss.go).
 	redirects redirectMemory
-	// known is the domains domain.new need not look up (new_domain.go).
-	known knownDomains
+	// domains raises domain.new off the request path (new_domain.go).
+	domains *domainQueue
 	// tunnels holds each passthrough CONNECT until its client connection
 	// closes: *mproxy.ClientConn -> *tunnel.
 	tunnels sync.Map
@@ -470,6 +470,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	}
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
+	t.domains = newDomainQueue(t)
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
 	slog.Info("traffic store opened", "dir", dir)
 	opened = true
@@ -1023,6 +1024,9 @@ func (t *Traffic) Close() error {
 	}
 	if t.ln != nil {
 		_ = t.ln.Close()
+	}
+	if t.domains != nil {
+		t.domains.close()
 	}
 	t.sweeping.Wait() // a prune in it may start a reclamation
 	t.reaping.Wait()
