@@ -96,6 +96,12 @@ describe('healthSignals', () => {
     expect(labels).toEqual(['Near usage limit (91%)', 'Retrying (2)', 'Refused: cyber', 'Stopped: model_error x3'])
   })
 
+  it('shows the background tasks an idle conversation still runs', () => {
+    expect(healthSignals('idle', { background_tasks: 2 }).map(s => s.label)).toEqual(['2 background tasks'])
+    expect(healthSignals('idle', { background_tasks: 1 }).map(s => s.label)).toEqual(['1 background task'])
+    expect(healthSignals('running', { background_tasks: 2 })).toEqual([])
+  })
+
   it('names the choices after a refusal instead of an API error', () => {
     const [badge, ...rest] = healthSignals('idle', { refusal: 'cyber', terminal_reason: 'api_error', error_results: 1 })
     expect(rest).toEqual([])

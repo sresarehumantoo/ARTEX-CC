@@ -104,6 +104,14 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
   if (health.refusal) {
     out.push({ label: `Refused: ${health.refusal}`, variant: 'high', title: refusalText(health.refusal) })
   }
+  if (health.background_tasks && status === 'idle') {
+    const n = health.background_tasks
+    out.push({
+      label: `${n} background ${n === 1 ? 'task' : 'tasks'}`,
+      variant: 'default',
+      title: "Still running. They end with Claude's process: when you end it, or when a message restarts it on another model.",
+    })
+  }
   const fb = health.fallback
   if (fb) {
     const category = fb.category ? ` (${fb.category})` : ''

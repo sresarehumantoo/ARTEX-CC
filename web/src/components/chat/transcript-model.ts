@@ -62,7 +62,7 @@ export function buildTranscript(events: ChatEvent[]): TranscriptModel {
       rows.push(e)
     }
   }
-  const withdrawn = new Set(events.flatMap(e => e.supersedes ?? []))
+  const withdrawn = new Set(events.flatMap(e => e.supersedes?.filter(id => id !== e.message_id) ?? []))
   return { rows, results, subagentRows, abandoned, withdrawn, lastHold: events.findLast(e => e.kind === 'wrapup_hold')?.seq }
 }
 

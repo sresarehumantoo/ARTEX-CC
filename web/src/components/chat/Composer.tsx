@@ -16,6 +16,8 @@ const SEND_BUTTON = 'pointer-coarse:size-11'
 // Phone keyboards have no Shift+Enter, so Enter there is always a newline.
 const hasTouchKeyboard = () => window.matchMedia?.('(pointer: coarse)').matches ?? false
 
+export const MESSAGE_BOX_ID = 'chat-message'
+
 const MENTION_RE = /(^|\s)@([\w.-]*)$/
 
 interface ComposerProps {
@@ -104,6 +106,7 @@ export function Composer({
         {open && <MentionPopover results={results} active={active} onSelect={insert} onHover={setActive} />}
         <Textarea
           ref={ref}
+          id={MESSAGE_BOX_ID}
           rows={1}
           value={text}
           disabled={disabled}

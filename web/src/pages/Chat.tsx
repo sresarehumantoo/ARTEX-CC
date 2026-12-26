@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, MessageSquare, Power, Square } from 'lucide-react'
 import { ConversationSignInNotice } from '../components/claude/ConversationSignInNotice'
 import { NoBinaryPanel, SignInPanel } from '../components/claude/SignInPanel'
-import { Composer } from '../components/chat/Composer'
+import { Composer, MESSAGE_BOX_ID } from '../components/chat/Composer'
 import { ModelOptions } from '../components/chat/ModelOptions'
 import { ConversationList, RunningDot } from '../components/chat/ConversationList'
 import { UsageBar } from '../components/chat/UsageBar'
@@ -143,7 +143,11 @@ export default function Chat() {
                 size="icon-xs"
                 variant="ghost"
                 className="text-muted-foreground pointer-coarse:size-10"
-                onClick={() => composer.stop.mutate()}
+                onClick={e => {
+                  composer.stop.mutate()
+                  // The button goes away with the process. A keyboard press (detail 0) must not lose its place.
+                  if (e.detail === 0) document.getElementById(MESSAGE_BOX_ID)?.focus()
+                }}
                 disabled={composer.stop.isPending}
                 aria-label="Stop Claude's process"
                 title={stopProcessTitle(conversation)}
