@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"testing"
 	"testing/fstest"
@@ -229,5 +231,15 @@ func TestLoadEmbeddedMigrations(t *testing.T) {
 		if migs[i].version <= migs[i-1].version {
 			t.Errorf("migrations not sorted: version %d after %d", migs[i].version, migs[i-1].version)
 		}
+	}
+}
+
+// Open applies schema.sql again when its checksum changes, which fails on a
+// database that has migration 0021: assets lost columns that schema.sql indexes.
+func TestSchemaIsFrozen(t *testing.T) {
+	t.Parallel()
+	sum := sha256.Sum256([]byte(schemaSQL))
+	if got := hex.EncodeToString(sum[:]); got != "e8431babab9c202b6c69da0347e06b09131ae6c8a5da41a9ba9d31b9650e6e81" {
+		t.Errorf("schema.sql changed (%s): leave it as it is and add a migration", got)
 	}
 }

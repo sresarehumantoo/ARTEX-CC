@@ -57,7 +57,7 @@ github.com/SREsAreHumanToo/ARTEX-CC
 
 ## Database
 
-PostgreSQL is the only backend. Connection string comes from `--pg` or `ARTEX_PG`. The schema (`store/schema.sql`) is applied on connect whenever its checksum differs from the last one applied. Migrations in `store/migrations/` are embedded via `//go:embed`, checksummed, and applied in order. Add new migrations as `store/migrations/NNNN_slug.sql` with the next sequence number.
+PostgreSQL is the only backend. Connection string comes from `--pg` or `ARTEX_PG`. `store/schema.sql` is the baseline the migrations build on, applied before them. It is frozen: older versions edited it, but it cannot be applied again to a database that has migration 0021, which a new checksum would cause, so every change goes in a migration. Migrations in `store/migrations/` are embedded via `//go:embed`, checksummed, and applied in order. Add new migrations as `store/migrations/NNNN_slug.sql` with the next sequence number.
 
 ## Key interfaces
 
