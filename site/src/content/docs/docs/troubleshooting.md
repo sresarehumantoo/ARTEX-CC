@@ -73,7 +73,7 @@ Something on the host already listens on `127.0.0.1:9400` or `127.0.0.1:8788`: a
 
 ## No banner, or the setup token scrolled away
 
-`docker compose up` on a stack that is already running attaches to it without replaying earlier output, so the banner from its start is not shown. Print it again from the running container:
+`docker compose up` on a stack that is already running attaches to it without replaying earlier output, so the banner from its start is not shown, and with `ARTEX_LOG_FORMAT=json` there is none. Print it from the running container:
 
 ```sh
 docker compose exec artex artex-cc web-info --data /app/data

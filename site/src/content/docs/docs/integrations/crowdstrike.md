@@ -121,7 +121,7 @@ CrowdStrike also offers its own controls for AI coding agents that hook Claude C
 
 ## ARTEX's own log
 
-NG-SIEM is not a metrics backend. ARTEX's server log is plain text on stderr; the LogScale Collector can tail it from a file or the journal like any other log.
+NG-SIEM is not a metrics backend. ARTEX's server log goes to stderr, as plain text or with [`--log-format json`](/docs/configuration/#server-log) as JSON; the LogScale Collector can tail it from a file or the journal like any other log.
 
 ## Planned
 

@@ -99,10 +99,10 @@ ArtexAudit_CL
 ## Planned
 
 :::note[Not built yet]
-ARTEX has no metrics endpoint or structured server log today.
+ARTEX has no metrics endpoint today.
 :::
 
-With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), an OTel Collector with the `azure_auth` extension could send them to Azure Monitor. JSON server logs ([#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)) could take the same route as audit records; today ARTEX's server log is plain text on stderr.
+With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), an OTel Collector with the `azure_auth` extension could send them to Azure Monitor. ARTEX's server log goes to stderr, and with [`--log-format json`](/docs/configuration/#server-log) it could take the same route as audit records.
 
 ## Validation
 

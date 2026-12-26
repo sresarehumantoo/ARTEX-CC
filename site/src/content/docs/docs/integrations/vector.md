@@ -182,15 +182,15 @@ Vector 0.62.0 interpolates `${VAR}` in config files only when started with `--da
 
 ## ARTEX's own log
 
-ARTEX's server log is plain text on stderr. Collect it with the `docker_logs` or `journald` source if you want it next to the audit log.
+ARTEX's server log goes to stderr, as plain text or with [`--log-format json`](/docs/configuration/#server-log) as JSON. Collect it with the `docker_logs` or `journald` source if you want it next to the audit log.
 
 ## Planned
 
 :::note[Not built yet]
-ARTEX has no metrics endpoint or structured server log today.
+ARTEX has no metrics endpoint today.
 :::
 
-With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), Vector's `prometheus_scrape` source could read ARTEX's `/metrics` and forward it with your backend's metrics sink. JSON server logs are tracked in [#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398).
+With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), Vector's `prometheus_scrape` source could read ARTEX's `/metrics` and forward it with your backend's metrics sink.
 
 ## Validation
 

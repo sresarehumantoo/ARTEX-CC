@@ -97,15 +97,15 @@ The custom table and the data collection rule must exist first; see [Microsoft S
 
 ## ARTEX's own log
 
-ARTEX's server log is plain text on stderr. Read it with the `systemd` input or from the container runtime's log files if you want it next to the audit log.
+ARTEX's server log goes to stderr, as plain text or with [`--log-format json`](/docs/configuration/#server-log) as JSON. Read it with the `systemd` input or from the container runtime's log files if you want it next to the audit log.
 
 ## Planned
 
 :::note[Not built yet]
-ARTEX has no metrics endpoint or structured server log today.
+ARTEX has no metrics endpoint today.
 :::
 
-With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), Fluent Bit's `prometheus_scrape` input could read ARTEX's `/metrics` and the `opentelemetry` output forward it. JSON server logs are tracked in [#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398).
+With metrics ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)), Fluent Bit's `prometheus_scrape` input could read ARTEX's `/metrics` and the `opentelemetry` output forward it.
 
 ## Validation
 

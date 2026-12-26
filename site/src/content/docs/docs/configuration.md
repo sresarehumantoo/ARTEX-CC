@@ -57,6 +57,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--require-identity` | Refuse intent claims from callers without a verified `X-Artex-Identity` (or `ARTEX_REQUIRE_IDENTITY`). HTTP only; `serve --stdio` refuses to start with it. See [Requiring an identity](/docs/mcp-clients/#requiring-an-identity) | off |
 | `--timeout N` | Graceful shutdown timeout in seconds | `30` |
 | `--debug` | Debug-level logging | off |
+| `--log-format FORMAT` | Format of the [server log](#server-log) on stderr, `text` or `json` (or `ARTEX_LOG_FORMAT`) | `text` |
 | `--version` | Print the version and exit | off |
 
 Without `--proxy`, the `traffic_*` tools, `bind_finding_traffic` and `bind_fact_traffic` are not registered. `artex-cc tools` marks the proxy-only ones.
@@ -129,6 +130,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_MCP_MASK_CREDENTIALS` | | Mask the stored passwords of the current engagement, and of one a call names in `task_id`, in MCP tool results and the `artex://engagement` resource (`1`/`true`). Any value that is not a boolean is a startup error. See [Credential masking](#credential-masking) | off |
 | `ARTEX_PROXY_AUTH` | | `user:password` the recording proxy and the SOCKS5 listener require, as Basic `Proxy-Authorization` or SOCKS5 username and password, from clients other than loopback. Required when `--proxy` or `--socks5` is not a loopback address | none |
 | `ARTEX_PROXY_REQUIRE_TAG` | | Answer `407` to every CONNECT or plain-HTTP request through the recording proxy that carries no valid [attribution tag](#attribution-tags), loopback clients included, and refuse such SOCKS5 clients during authentication (`1`/`true`). Any value that is not a boolean is a startup error | off |
+| `ARTEX_LOG_FORMAT` | `--log-format` | Format of the [server log](#server-log): `text` or `json`. Any other value stops `serve` | `text` |
 | `ARTEX_SOCKS5` | `--socks5` | Address of the [SOCKS5 listener](#socks5-listener) | off |
 | `ARTEX_AGENT_PROXY` | | Give each web UI chat conversation's `claude` the recording proxy and CA variables, tagged `chat/<conversation id>`, so its own HTTP traffic is recorded and its Anthropic API traffic goes to the [Anthropic stream](#claude-codes-own-api-traffic) (`0`/`false` to opt out; its `Bash` commands use the proxy either way). Needs `--proxy`. Observational only: tools that ignore the proxy variables, non-HTTP protocols and DNS bypass it. Any value that is not a boolean is a startup error. See [Agent traffic](/docs/web-ui/#agent-traffic) | on |
 | `ARTEX_AUTONOMOUS` | | Make `graph_overview` results open with `operating_mode`, which tells the agent to keep working without asking for hints or to be stopped, until every goal is proven, every surface is tested or a wrap-up says to stop (`1`/`true`). For unattended runs; leave it off for interactive sessions and web UI chats, whose prompt asks the operator what to focus on. Any value that is not a boolean is a startup error. See [Hands-free mode](/docs/hands-free/) | off |
@@ -186,7 +188,7 @@ The image also sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` and `ARTEX_PUB
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXFIL_DOMAINS`, `ARTEX_TRAFFIC_RETENTION`, `ARTEX_TRAFFIC_RETENTION_ANTHROPIC`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXFIL_DOMAINS`, `ARTEX_TRAFFIC_RETENTION`, `ARTEX_TRAFFIC_RETENTION_ANTHROPIC`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN`, `ARTEX_LOG_FORMAT` and `ARTEX_CLAUDE_LOGIN_URL`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -288,6 +290,17 @@ The same record, with `artex.audit_pruned.store`, reports what [traffic retentio
 **Permissions.** The directory is created `0750` and the files `0640`, owned by the user `serve` runs as and that user's primary group (`root` in the Docker image). A sidecar shipper reads them as the same user or as a member of that group. A data directory ARTEX created is `0711`, so a group member can reach `<data>/audit` by its path; under a data directory that is `0700`, set `--audit-dir` outside it.
 
 **Backfill.** Several backends reject events older than a limit, for example about 18 hours for Datadog, about 72 hours for Dynatrace and about 14 days for CloudWatch Logs. After a long shipper outage, lines older than that stay only in the files.
+
+## Server log
+
+`serve` writes its own log to stderr: startup, settings, warnings and errors. It is for operating ARTEX and is not the [audit log](#audit-log): it has no schema, nothing numbers its lines, and messages can change between versions. Alert on audit records, not on this log.
+
+`--log-format json` (or `ARTEX_LOG_FORMAT=json`) writes each line as one JSON object with `time`, `level` (`DEBUG`, `INFO`, `WARN` or `ERROR`), `msg` and the line's own fields. Every line also carries `service.name`, `service.namespace`, `service.version`, `service.instance.id` and, when set, `deployment.environment`, with the values the audit records of the same process have, so a backend can join the two. In this format:
+
+- The startup banner is one line with the web UI's URL, without the setup token. Run `artex-cc web-info --data DIR` for the token, in Docker `docker compose exec artex artex-cc web-info --data /app/data`.
+- The lines of the proxy library, go-mitmproxy, are JSON too, and URLs in them lose their credentials, query values and token-like path segments. An error can still quote what a target sent, such as a malformed response header.
+- Durations are in nanoseconds.
+- An invalid setting that stops `serve` before logging starts, a Go crash dump, and the Docker image's entrypoint lines (they start with `[artex]`) are still plain text, so let your shipper pass a line that is not JSON.
 
 ## Claude accounts
 

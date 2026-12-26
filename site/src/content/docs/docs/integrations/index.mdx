@@ -98,7 +98,7 @@ Rules that apply everywhere:
 
 Claude Code's own telemetry from web UI chat conversations carries `artex.*` resource attributes that join it with the audit log: see [Claude Code telemetry](/docs/configuration/#claude-code-telemetry).
 
-ARTEX's own server log is plain text on stderr (`docker logs`, journald). Any of these shippers can collect it as text alongside the audit log.
+ARTEX's own [server log](/docs/configuration/#server-log) goes to stderr (`docker logs`, journald), as plain text or, with `--log-format json`, one JSON object per line. Any of these shippers can collect it alongside the audit log.
 
 ## How these examples were checked
 
@@ -124,6 +124,6 @@ Nothing in this section exists in ARTEX today. It records what the guides will c
 - **OTLP export** of the audit streams ([#395](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/395)), so a backend with an OTLP intake can take records without a file shipper. The vendor pages keep their OTLP notes under their own Planned sections.
 - **HTTP sink** ([#386](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/386)): batched NDJSON posts with static headers, also usable as an alert webhook.
 - **Metrics** ([#396](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/396)): operational and audit metrics over OTLP and a Prometheus `/metrics` endpoint.
-- **Structured server logs** ([#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)): JSON output and an OpenTelemetry log bridge for ARTEX's own log.
+- **Server logs over OTLP** ([#398](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/398)): an OpenTelemetry log bridge for ARTEX's own log, which can already be written as JSON.
 - **Hook events** ([#390](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/390)): `artex.hook` records on the `agent` stream, with Claude Code's `agent_id` and `parent_agent_id`.
 - **Egress detectors** ([#373](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/373), [#374](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/374), [#377](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/377)): `domain.new` and `secret.leak` alerts on the `target` stream, with `artex.subject_event_id` on the alerts. The schema already declares that field; nothing emits it yet.
