@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -220,38 +221,42 @@ func (s *Store) CoverageStats(taskID int64) (*CoverageStats, error) {
 }
 
 func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationID int64) (*tools.CoverageGaps, error) {
-	gaps := &tools.CoverageGaps{
-		UntargetedAssets:   []tools.Asset{},
-		UnresolvedIntents:  []tools.Node{},
-		UnprovenGoals:      []tools.Node{},
-		UnenrichedServices: []tools.Asset{},
+	gaps := &tools.CoverageGaps{}
+	assets := func(from string) ([]tools.Asset, int, error) {
+		out := []tools.Asset{}
+		total, err := s.queryGap(ctx, assetSelectCols, from, "a.id", func(rows *sql.Rows) (int, error) {
+			found, err := scanAssets(rows)
+			for _, a := range found {
+				out = append(out, assetToTools(a))
+			}
+			return len(found), err
+		}, taskID, explorationID)
+		return out, total, err
+	}
+	nodes := func(from, order string) ([]tools.Node, int, error) {
+		out := []tools.Node{}
+		total, err := s.queryGap(ctx, nodeSelectCols, from, order, func(rows *sql.Rows) (int, error) {
+			found, err := scanNodes(rows)
+			for _, n := range found {
+				out = append(out, nodeToTools(n))
+			}
+			return len(found), err
+		}, explorationID)
+		return out, total, err
 	}
 
-	untargetedRows, err := s.QueryContext(ctx, `
-		SELECT `+assetSelectCols+`
+	var err error
+	if gaps.UntargetedAssets, gaps.Totals.UntargetedAssets, err = assets(`
 		FROM assets a
 		WHERE $1 = ANY(a.task_ids)
 		  AND a.id NOT IN (
 			SELECT ea.asset_id FROM exploration_anchors ea
 			JOIN exploration_nodes en ON en.id = ea.node_id
 			WHERE en.exploration_id = $2 AND en.kind = 'intent'
-		  )
-		ORDER BY a.id
-		LIMIT 100`, taskID, explorationID)
-	if err != nil {
+		  )`); err != nil {
 		return nil, fmt.Errorf("untargeted assets: %w", err)
 	}
-	defer untargetedRows.Close()
-	untargeted, err := scanAssets(untargetedRows)
-	if err != nil {
-		return nil, fmt.Errorf("untargeted assets scan: %w", err)
-	}
-	for _, a := range untargeted {
-		gaps.UntargetedAssets = append(gaps.UntargetedAssets, assetToTools(a))
-	}
-
-	unresolvedRows, err := s.QueryContext(ctx, `
-		SELECT `+nodeSelectCols+`
+	if gaps.UnresolvedIntents, gaps.Totals.UnresolvedIntents, err = nodes(`
 		FROM exploration_nodes n
 		WHERE n.exploration_id = $1
 		  AND n.kind = 'intent'
@@ -259,23 +264,10 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 		  AND n.id NOT IN (
 			SELECT e.src_id FROM exploration_edges e
 			WHERE e.exploration_id = $1 AND e.rel = 'yields'
-		  )
-		ORDER BY n.priority DESC, n.id
-		LIMIT 100`, explorationID)
-	if err != nil {
+		  )`, "n.priority DESC, n.id"); err != nil {
 		return nil, fmt.Errorf("unresolved intents: %w", err)
 	}
-	defer unresolvedRows.Close()
-	unresolvedNodes, err := scanNodes(unresolvedRows)
-	if err != nil {
-		return nil, fmt.Errorf("unresolved intents scan: %w", err)
-	}
-	for _, n := range unresolvedNodes {
-		gaps.UnresolvedIntents = append(gaps.UnresolvedIntents, nodeToTools(n))
-	}
-
-	unprovenRows, err := s.QueryContext(ctx, `
-		SELECT `+nodeSelectCols+`
+	if gaps.UnprovenGoals, gaps.Totals.UnprovenGoals, err = nodes(`
 		FROM exploration_nodes n
 		WHERE n.exploration_id = $1
 		  AND n.kind = 'goal'
@@ -283,22 +275,10 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 		  AND n.id NOT IN (
 			SELECT e.dst_id FROM exploration_edges e
 			WHERE e.exploration_id = $1 AND e.rel = 'proves'
-		  )
-		ORDER BY n.id`, explorationID)
-	if err != nil {
+		  )`, "n.id"); err != nil {
 		return nil, fmt.Errorf("unproven goals: %w", err)
 	}
-	defer unprovenRows.Close()
-	unprovenNodes, err := scanNodes(unprovenRows)
-	if err != nil {
-		return nil, fmt.Errorf("unproven goals scan: %w", err)
-	}
-	for _, n := range unprovenNodes {
-		gaps.UnprovenGoals = append(gaps.UnprovenGoals, nodeToTools(n))
-	}
-
-	unenrichedRows, err := s.QueryContext(ctx, `
-		SELECT `+assetSelectCols+`
+	if gaps.UnenrichedServices, gaps.Totals.UnenrichedServices, err = assets(`
 		FROM assets a
 		WHERE $1 = ANY(a.task_ids)
 		  AND a.type = 'service'
@@ -306,20 +286,25 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 			SELECT ea.asset_id FROM exploration_anchors ea
 			JOIN exploration_nodes en ON en.id = ea.node_id
 			WHERE en.exploration_id = $2 AND en.kind = 'fact'
-		  )
-		ORDER BY a.id
-		LIMIT 100`, taskID, explorationID)
-	if err != nil {
+		  )`); err != nil {
 		return nil, fmt.Errorf("unenriched services: %w", err)
 	}
-	defer unenrichedRows.Close()
-	unenriched, err := scanAssets(unenrichedRows)
-	if err != nil {
-		return nil, fmt.Errorf("unenriched services scan: %w", err)
-	}
-	for _, a := range unenriched {
-		gaps.UnenrichedServices = append(gaps.UnenrichedServices, assetToTools(a))
-	}
-
 	return gaps, nil
+}
+
+// queryGap passes the first tools.CoverageGapLimit rows of from to scan, which
+// returns how many it read, and returns how many rows there are in all.
+func (s *Store) queryGap(ctx context.Context, cols, from, order string, scan func(*sql.Rows) (int, error), args ...any) (int, error) {
+	rows, err := s.QueryContext(ctx, fmt.Sprintf("SELECT %s %s ORDER BY %s LIMIT %d", cols, from, order, tools.CoverageGapLimit), args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n, err := scan(rows)
+	if err != nil || n < tools.CoverageGapLimit {
+		return n, err
+	}
+	rows.Close()
+	err = s.QueryRowContext(ctx, "SELECT COUNT(*) "+from, args...).Scan(&n)
+	return n, err
 }

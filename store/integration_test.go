@@ -1176,19 +1176,47 @@ func TestListCoverageGaps(t *testing.T) {
 	s := testDB(t)
 	ctx := context.Background()
 	taskID, expID := testEngagement(t, s, "coverage-gaps")
-
-	_, _ = s.InsertAsset(ctx, taskID, tools.AssetInput{
-		Type:   "service",
-		URL:    fmt.Sprintf("https://gaps-test-%d.com/api", os.Getpid()),
-		Domain: fmt.Sprintf("gaps-test-%d.com", os.Getpid()),
-	})
+	services := tools.CoverageGapLimit + 5
+	for i := range services {
+		if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "service", URL: fmt.Sprintf("https://gaps-%d-%d.example/", taskID, i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "ip", IP: "198.51.100.77"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(`INSERT INTO exploration_nodes (exploration_id, kind, state) SELECT $1, 'intent', 'open' FROM generate_series(1, $2)`, expID, tools.CoverageGapLimit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddGoals(ctx, expID, []tools.GoalInput{{Text: "gap goal"}}, false); err != nil {
+		t.Fatal(err)
+	}
 
 	gaps, err := s.ListCoverageGaps(ctx, taskID, expID)
 	if err != nil {
-		t.Fatalf("ListCoverageGaps: %v", err)
+		t.Fatal(err)
 	}
-	if gaps == nil {
-		t.Fatal("ListCoverageGaps returned nil")
+	if want := (tools.CoverageGapTotals{UntargetedAssets: services + 1, UnresolvedIntents: tools.CoverageGapLimit, UnprovenGoals: 1, UnenrichedServices: services}); gaps.Totals != want {
+		t.Errorf("totals = %+v, want %+v", gaps.Totals, want)
+	}
+	for name, n := range map[string][2]int{
+		"untargeted assets":   {len(gaps.UntargetedAssets), tools.CoverageGapLimit},
+		"unresolved intents":  {len(gaps.UnresolvedIntents), tools.CoverageGapLimit},
+		"unproven goals":      {len(gaps.UnprovenGoals), 1},
+		"unenriched services": {len(gaps.UnenrichedServices), tools.CoverageGapLimit},
+	} {
+		if n[0] != n[1] {
+			t.Errorf("%d %s listed, want %d", n[0], name, n[1])
+		}
+	}
+
+	empty, emptyExp := testEngagement(t, s, "coverage-gaps-empty")
+	gaps, err = s.ListCoverageGaps(ctx, empty, emptyExp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gaps.Totals != (tools.CoverageGapTotals{}) || gaps.UntargetedAssets == nil || gaps.UnprovenGoals == nil {
+		t.Errorf("gaps of an empty engagement = %+v, want zero totals and empty lists", gaps)
 	}
 }
 

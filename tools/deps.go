@@ -603,12 +603,26 @@ type CoverageEntry struct {
 	IntentID int64  `json:"intent_id,omitempty"`
 }
 
+// CoverageGapLimit is how many assets or intents each list of CoverageGaps
+// holds at most. Its Totals count all of them.
+const CoverageGapLimit = 100
+
+// CoverageGapTotals counts the entries of each list of CoverageGaps, those
+// past CoverageGapLimit included.
+type CoverageGapTotals struct {
+	UntargetedAssets   int `json:"untargeted_assets"`
+	UnresolvedIntents  int `json:"unresolved_intents"`
+	UnprovenGoals      int `json:"unproven_goals"`
+	UnenrichedServices int `json:"unenriched_services"`
+}
+
 // CoverageGaps summarizes what hasn't been tested or recorded in the engagement.
 type CoverageGaps struct {
-	UntargetedAssets   []Asset `json:"untargeted_assets"`
-	UnresolvedIntents  []Node  `json:"unresolved_intents"`
-	UnprovenGoals      []Node  `json:"unproven_goals"`
-	UnenrichedServices []Asset `json:"unenriched_services"`
+	Totals             CoverageGapTotals `json:"totals"`
+	UntargetedAssets   []Asset           `json:"untargeted_assets"`
+	UnresolvedIntents  []Node            `json:"unresolved_intents"`
+	UnprovenGoals      []Node            `json:"unproven_goals"`
+	UnenrichedServices []Asset           `json:"unenriched_services"`
 }
 
 // EngagementSummary is a lightweight view of an engagement for list endpoints.
