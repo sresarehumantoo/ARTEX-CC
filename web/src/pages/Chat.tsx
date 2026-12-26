@@ -111,7 +111,7 @@ export default function Chat() {
             </Button>
             <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{conversation.title}</h2>
             <div className="flex min-w-0 items-center gap-2 max-lg:order-last max-lg:w-full">
-              <Badge className="px-1.5 py-0 text-xs">{staleModel(conversation) ?? conversation.model}</Badge>
+              <Badge className="px-1.5 py-0 text-xs whitespace-nowrap">{staleModel(conversation) ?? conversation.model}</Badge>
               {(conversation.account_id || accounts.length > 0) && (
                 <Badge variant="outline" className="px-1.5 py-0 text-xs" title="Claude account">
                   {signIn.labelOf(conversation.account_id || HOST_ACCOUNT)}
