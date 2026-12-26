@@ -26,7 +26,7 @@ func (m *mockStore) CountAssetsByType(_ context.Context, _ int64) (map[string]in
 	return nil, nil
 }
 
-func (m *mockStore) ListCompanies(_ context.Context) ([]Company, error) {
+func (m *mockStore) ListCompanies(_ context.Context, _ int64) ([]Company, error) {
 	return nil, nil
 }
 

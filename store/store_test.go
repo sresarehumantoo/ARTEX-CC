@@ -186,7 +186,7 @@ func TestCompanyScope(t *testing.T) {
 		t.Errorf("added = %d, want 1", added)
 	}
 
-	companies, err := s.ListCompanies(ctx)
+	companies, err := s.ListCompanies(ctx, 0)
 	if err != nil {
 		t.Fatalf("ListCompanies: %v", err)
 	}

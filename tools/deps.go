@@ -20,7 +20,7 @@ type Store interface {
 	CountAssetsByType(ctx context.Context, taskID int64) (map[string]int, error)
 
 	// Companies
-	ListCompanies(ctx context.Context) ([]Company, error)
+	ListCompanies(ctx context.Context, taskID int64) ([]Company, error)
 	GetOrCreateCompany(ctx context.Context, name, logo string) (int64, error)
 	AddCompanyScope(ctx context.Context, companyID int64, lines []string, reason string) (added, pending, invalid int, errors []string, err error)
 
@@ -241,7 +241,8 @@ type Asset struct {
 	Data  map[string]any `json:"data,omitempty"`
 }
 
-// Company is a company with its scope rules and asset count.
+// Company is a company with its scope rules and how many assets of the current
+// engagement are attributed to it.
 type Company struct {
 	ID         int64    `json:"id"`
 	Name       string   `json:"name"`

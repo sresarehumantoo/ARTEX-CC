@@ -71,7 +71,7 @@ func (m *mockStore) ListUntestedAssets(context.Context, int64, string, int, int)
 func (m *mockStore) CountAssetsByType(context.Context, int64) (map[string]int, error) {
 	return nil, nil
 }
-func (m *mockStore) ListCompanies(context.Context) ([]tools.Company, error) { return nil, nil }
+func (m *mockStore) ListCompanies(context.Context, int64) ([]tools.Company, error) { return nil, nil }
 func (m *mockStore) GetOrCreateCompany(context.Context, string, string) (int64, error) {
 	return 0, nil
 }

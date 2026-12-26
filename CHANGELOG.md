@@ -29,6 +29,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The graph keeps its layout and your view when nodes change, and opens fitted to the window.
 - Notifications appear at the top of the window, clear of the chat composer.
 - Animations follow the system's reduced motion setting, and the saved theme applies before the first paint.
+- Each engagement has its own assets (#784). An asset recorded by several engagements was stored once, so each saw and overwrote what the others recorded about it, logins included, and a finished engagement changed when another one worked on the same hosts. What an engagement recorded now stays as it left it, `delete_engagement` deletes its assets, and `list_assets`, counts, changes, coverage, reports and exports show only its own. The logins recorded in `auth` are encrypted with `ARTEX_CREDENTIAL_KEY`, and `credentials rekey` covers them.
+- **Back up the database before this upgrade**: earlier versions cannot use it afterwards, and refuse to start. The first start copies assets that several engagements recorded, which can take minutes on a database with hundreds of thousands. Those copies get new asset ids, except in the engagement created first. Logins on shared assets, and everything left of assets whose engagements were deleted, are set aside, since nothing says which engagement they belong to: they stay in the database, `serve` logs how many there are, and no tool, page or export shows them.
+- `insert_assets` and `list_assets` need an engagement. Without one, `list_assets` showed the assets of all of them.
 
 ### Removed
 - The Dashboard's Finding Timeline, which covered only the activity it had loaded. Findings keeps its timeline.

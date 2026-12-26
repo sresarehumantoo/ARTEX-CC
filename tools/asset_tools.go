@@ -11,7 +11,7 @@ import (
 func RegisterAssetTools(reg *Registry, store Store, taskID int64) {
 	reg.Register(makeInsertAssets(store, taskID))
 	reg.Register(makeListAssets(store, taskID))
-	reg.Register(makeListCompanies(store))
+	reg.Register(makeListCompanies(store, taskID))
 	reg.Register(makeAddCompanyScope(store))
 	reg.Register(makeAddTaskScope(store, taskID))
 	reg.Register(makeListUntestedAssets(store, taskID))
@@ -21,7 +21,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "insert_assets",
 		Category: CategoryAssets,
-		Description: "Register newly discovered assets in bulk; multiple types can be mixed in one call (see the type enum).\n" +
+		Description: "Register newly discovered assets in bulk for this engagement; multiple types can be mixed in one call (see the type enum). Each engagement has its own assets, so what another one recorded about the same host is neither shown nor changed.\n" +
 			"Required fields per type: root_domain->domain; ip->ip (must be IPv4/IPv6, not a hostname); subdomain->domain; app->app_name; service(HTTP)->url; service(non-HTTP)->service_name+port (at least one of ip/domain); endpoint->url+method. See each field's own description for the rest.\n" +
 			"auth/technologies/params are append-merged, not overwritten. Any other value you give for an asset already recorded replaces the stored one. Fields you leave out keep their value, and so do ones given as null, an empty string, an empty list or port 0.\n" +
 			"Returns: {results:[{index,id,type}], errors:[{index,error}]}",
@@ -58,7 +58,7 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					"page_title":     str("page <title> content (optional)"),
 					"favicon_mmh3":   str("favicon MMH3 hash (optional)"),
 					"technologies":   arr(map[string]any{"type": "string"}, "tech-stack list (optional)"),
-					"auth":           map[string]any{"type": "array", "description": "discovered credentials (optional)", "items": map[string]any{"type": "object"}},
+					"auth":           map[string]any{"type": "array", "description": "discovered logins (optional); list_assets shows them but cannot search them", "items": map[string]any{"type": "object"}},
 					"service_name":   str("service name, e.g. ssh/mysql/redis (required for non-HTTP service)"),
 					"service_ip":     str("optional enrichment IP"),
 					"port":           intp("port number (required for non-HTTP service)"),
@@ -68,6 +68,9 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 			},
 		}, "assets"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			if taskID <= 0 {
+				return errResult("insert_assets requires a task context"), nil
+			}
 			var a struct {
 				Assets []AssetInput `json:"assets"`
 			}
@@ -132,7 +135,7 @@ func makeListAssets(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "list_assets",
 		Category: CategoryAssets,
-		Description: "Query the asset library: search by DSL expression, or fetch directly by id/ids; supports pagination.\n" +
+		Description: "Query this engagement's assets: search by DSL expression, or fetch directly by id/ids; supports pagination.\n" +
 			"DSL: field=value fuzzy (ILIKE) | field==value exact | field!=value exclusion | numeric fields support > >= < <= | a bare word = full-text fuzzy; combine with AND/OR (AND binds tighter), parentheses for grouping.\n" +
 			"When neither id nor ids is passed, dsl must be non-empty.\n" +
 			"Available fields: domain, root_domain, ip, url, page_title, icp, service_name, app_name, method, service_type, record_type, technology, port, status_code, company_id.",
@@ -146,6 +149,9 @@ func makeListAssets(store Store, taskID int64) Tool {
 			"offset": intp("pagination offset, default 0"),
 		}),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			if taskID <= 0 {
+				return errResult("list_assets requires a task context"), nil
+			}
 			var a struct {
 				DSL    string  `json:"dsl"`
 				Type   string  `json:"type"`
@@ -185,11 +191,11 @@ func makeListAssets(store Store, taskID int64) Tool {
 	}
 }
 
-func makeListCompanies(store Store) Tool {
+func makeListCompanies(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "list_companies",
 		Category: CategoryAssets,
-		Description: "List the companies in the asset library with their asset scopes and attributed asset counts. " +
+		Description: "List the companies with their asset scopes and how many of this engagement's assets are attributed to each. " +
 			"The optional search fuzzy-filters by company name (case-insensitive); empty returns all.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
@@ -203,7 +209,7 @@ func makeListCompanies(store Store) Tool {
 				return errResult("invalid input: " + err.Error()), nil
 			}
 
-			cos, err := store.ListCompanies(ctx)
+			cos, err := store.ListCompanies(ctx, taskID)
 			if err != nil {
 				return errResult(err.Error()), nil
 			}

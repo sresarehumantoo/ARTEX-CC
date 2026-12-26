@@ -39,16 +39,18 @@ func companyNKey(name string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(name))), " ")
 }
 
-func (s *Store) ListCompanies(ctx context.Context) ([]tools.Company, error) {
+// ListCompanies returns every company, with how many assets of the task are
+// attributed to it.
+func (s *Store) ListCompanies(ctx context.Context, taskID int64) ([]tools.Company, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT c.id, c.name,
-			COALESCE((SELECT COUNT(*) FROM assets a WHERE a.company_id = c.id), 0),
+			COALESCE((SELECT COUNT(*) FROM assets a WHERE a.company_id = c.id AND a.task_id = $1), 0),
 			COALESCE(
 				(SELECT array_agg(COALESCE(cs.domain, cs.net::text, cs.value, cs.raw))
 				 FROM company_scope cs WHERE cs.company_id = c.id AND NOT cs.pending),
 				'{}'::text[]
 			)
-		FROM companies c ORDER BY c.name`)
+		FROM companies c ORDER BY c.name`, taskID)
 	if err != nil {
 		return nil, err
 	}

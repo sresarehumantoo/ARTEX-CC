@@ -363,3 +363,32 @@ func TestAssetLoginsAreEncrypted(t *testing.T) {
 		}
 	}
 }
+
+func TestListCompaniesCountsTheEngagementsAssets(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	first, _ := testEngagement(t, s, "company count")
+	second, _ := testEngagement(t, s, "company count other")
+	companyID, err := s.GetOrCreateCompany(ctx, fmt.Sprintf("Counted %d", first), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for taskID, n := range map[int64]int{first: 2, second: 1} {
+		for i := range n {
+			if _, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetApp, AppName: fmt.Sprintf("app %d", i), CompanyID: &companyID}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for taskID, want := range map[int64]int{first: 2, second: 1, 0: 0} {
+		companies, err := s.ListCompanies(ctx, taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(companies, func(c tools.Company) bool { return c.ID == companyID })
+		if i < 0 || companies[i].AssetCount != want {
+			t.Errorf("engagement %d: %+v, want %d assets", taskID, companies, want)
+		}
+	}
+}

@@ -17,9 +17,9 @@ func TestListCompaniesDB(t *testing.T) {
 		AddRow(int64(1), "Acme Corp", 42, `{example.com,"10.0.0.0/24"}`).
 		AddRow(int64(2), "Beta Inc", 0, "{}")
 
-	mock.ExpectQuery("SELECT .+ FROM companies").WillReturnRows(rows)
+	mock.ExpectQuery("SELECT .+ FROM companies").WithArgs(int64(1)).WillReturnRows(rows)
 
-	companies, err := s.ListCompanies(ctx)
+	companies, err := s.ListCompanies(ctx, 1)
 	if err != nil {
 		t.Fatalf("ListCompanies: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestListCompaniesEmpty(t *testing.T) {
 	mock.ExpectQuery("SELECT .+ FROM companies").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "asset_count", "scope"}))
 
-	companies, err := s.ListCompanies(ctx)
+	companies, err := s.ListCompanies(ctx, 1)
 	if err != nil {
 		t.Fatalf("ListCompanies: %v", err)
 	}

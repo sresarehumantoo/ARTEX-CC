@@ -38,7 +38,7 @@ func (m *assetMockStore) ListAssets(_ context.Context, _ AssetFilter) ([]Asset, 
 	return m.listAssets, m.listTotal, m.listErr
 }
 
-func (m *assetMockStore) ListCompanies(_ context.Context) ([]Company, error) {
+func (m *assetMockStore) ListCompanies(_ context.Context, _ int64) ([]Company, error) {
 	return m.companies, m.companiesErr
 }
 
@@ -796,5 +796,24 @@ func TestInsertAssetsOutOfScopeRedactsUserinfo(t *testing.T) {
 	}
 	if !strings.Contains(r.Content, "out of scope (https://evil.com/x)") || strings.Contains(r.Content, "pa/ss") {
 		t.Errorf("expected redacted out of scope error, got: %s", r.Content)
+	}
+}
+
+func TestAssetToolsNeedAnEngagement(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterAssetTools(reg, &assetMockStore{inScope: true}, 0)
+	for name, in := range map[string]string{
+		"insert_assets": `{"assets":[{"type":"ip","ip":"192.0.2.1"}]}`,
+		"list_assets":   `{"dsl":"ip=192"}`,
+	} {
+		tool, _ := reg.Lookup(name)
+		r, err := tool.Run(context.Background(), json.RawMessage(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.IsError || r.Content != name+" requires a task context" {
+			t.Errorf("%s: %s", name, r.Content)
+		}
 	}
 }
