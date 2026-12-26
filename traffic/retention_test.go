@@ -621,9 +621,11 @@ func TestPruneKeepsBodyBeingRecorded(t *testing.T) {
 	done := make(chan struct{})
 	t.Cleanup(func() { <-done })
 	var p Pruned
+	deadline := time.Now().Add(10 * time.Second)
 	go func() {
 		defer close(done)
-		for range 40 {
+		// 40 rounds can end before the first body is recorded and old enough.
+		for i := 0; i < 40 || (p.BodyFiles == 0 && time.Now().Before(deadline)); i++ {
 			if _, err := other.pruneExchanges(t.Context(), time.Now().Add(-pruneAge).Unix(), cites(), pruneChunk, &p); err != nil {
 				t.Error(err)
 			}
