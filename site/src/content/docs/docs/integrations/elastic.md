@@ -11,7 +11,7 @@ Written against the [`artex.audit/v1` schema](/docs/audit-schema/). Routes here 
 
 ## Route 1: Filebeat or Elastic Agent, filestream with ndjson (recommended)
 
-Filebeat writes each stream to its own data stream under `logs-*-*`, which picks up the built-in `ecs@mappings` template. The `ndjson` parser puts keys at the event root and `expand_keys` turns dotted keys into objects. The optional `rename` processor moves the OTel names that differ from ECS (see [Field mappings](/docs/integrations/field-mappings/)), so Elastic Security content that expects `destination.*` works.
+Filebeat writes each stream to its own data stream under `logs-*-*`, which picks up the built-in `ecs@mappings` template. The `ndjson` parser puts keys at the event root and `expand_keys` turns dotted keys into objects. The optional `rename` processors move the OTel names that differ from ECS (see [Field mappings](/docs/integrations/field-mappings/)), so Elastic Security content that expects `destination.*` works.
 
 ```yaml
 filebeat.inputs:
@@ -36,8 +36,6 @@ filebeat.inputs:
       # Optional: ECS names for Elastic Security content. See the field mapping page.
       - rename:
           fields:
-            - from: "server.address"
-              to: "destination.domain"
             - from: "server.port"
               to: "destination.port"
             - from: "http.request.body.size"
@@ -46,6 +44,24 @@ filebeat.inputs:
               to: "http.response.body.bytes"
           ignore_missing: true
           fail_on_error: false
+      # server.address is a host name or an IP address, and destination.ip rejects names.
+      - if:
+          network:
+            server.address: ["0.0.0.0/0", "::/0"]
+        then:
+          - rename:
+              fields:
+                - from: "server.address"
+                  to: "destination.ip"
+              ignore_missing: true
+              fail_on_error: false
+        else:
+          - rename:
+              fields:
+                - from: "server.address"
+                  to: "destination.domain"
+              ignore_missing: true
+              fail_on_error: false
   - type: filestream
     id: artex-agent
     paths:
@@ -118,7 +134,8 @@ ARTEX has no OTLP exporter or metrics endpoint today, and of the egress detector
 
 ## Validation
 
-- `filebeat test config` with Filebeat 9.5.6, placeholder host and key: "Config OK", including the `rename` processor and the global `add_fields` processor.
+- `filebeat test config` with Filebeat 9.5.6, placeholder host and key: "Config OK", including the `rename` processors and the global `add_fields` processor.
 - A Filebeat run with a console output against `agent.jsonl` alert records: both got `event.kind: alert`, `event.module: artex` and the record time as `@timestamp`.
+- A Filebeat run with a console output against the schema's golden fixtures for `target.jsonl`: host names went to `destination.domain`, IPv4 and IPv6 addresses to `destination.ip`.
 - API key privileges, data stream lifecycle and the rule table were written from Elastic documentation only.
 - Not run against a real cluster.

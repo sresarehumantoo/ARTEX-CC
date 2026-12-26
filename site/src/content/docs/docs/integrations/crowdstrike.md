@@ -59,24 +59,50 @@ The collector advances its checkpoint only after the destination confirms receip
 
 ## Parser (CPS)
 
-CPS is based on ECS. An ARTEX parser needs to parse the JSON, set the required tags, and move ARTEX-specific fields under `Vendor.`. The script assigns tags by their plain names; list `Vendor`, `event.module`, `event.dataset`, `event.kind`, `event.outcome`, `observer.type`, `ecs.version` and `Cps.version` under the parser's Fields to tag, and LogScale adds the `#` prefix. Writing `#Vendor := ...` in the script instead creates an ordinary field named `#Vendor` that tag searches do not find.
+CPS is based on ECS. An ARTEX parser needs to parse the JSON, set the required tags, keep every original field under `Vendor.`, and copy the ones with an ECS name. The script assigns tags by their plain names; list `Vendor`, `event.module`, `event.dataset`, `event.kind`, `event.outcome`, `observer.type`, `ecs.version` and `Cps.version` under the parser's Fields to tag, and LogScale adds the `#` prefix. Writing `#Vendor := ...` in the script instead creates an ordinary field named `#Vendor` that tag searches do not find.
 
 ```
-parseJson()
+parseJson(prefix="Vendor.")
+| parseTimestamp(field="Vendor.time")
 | Vendor := "artex"
 | event.module := "artex"
-| event.dataset := format("artex.%s", field=["artex.stream"])
-| event.kind := if(event_name == "artex.alert", then="alert", else="event")
+| event.dataset := format("artex.%s", field=[Vendor.artex.stream])
 | ecs.version := "9.0.0"
 | Cps.version := "1.2.0"
 | Parser.version := "0.1.0"
-| destination.domain := rename("server.address")
-| destination.port := rename("server.port")
-| Vendor.artex.engagement_id := rename("artex.engagement_id")
-| Vendor.artex.identity := rename("artex.identity")
+| destination.port := Vendor.server.port
+| case {
+    cidr(Vendor.server.address, subnet=["0.0.0.0/0", "::/0"])
+      | destination.ip := Vendor.server.address;
+    Vendor.server.address = *
+      | destination.domain := lower(Vendor.server.address);
+    *
+  }
+| rule.id := Vendor.security_rule.name
+| Vendor.artex.alert.severity match {
+    "info" => event.severity := 10;
+    "notice" => event.severity := 30;
+    "warning" => event.severity := 50;
+    "high" => event.severity := 70;
+    "critical" => event.severity := 90;
+    * => *
+  }
+| case {
+    Vendor.event_name = "artex.alert" AND event.severity = *
+      | event.kind := "alert"
+      | array:append(array="event.category[]", values=["intrusion_detection"]);
+    * | event.kind := "event"
+  }
+| case {
+    event.kind = "alert" AND (Vendor.artex.policy_action = "block" OR Vendor.artex.egress.action = "refused" OR Vendor.artex.egress.action = "dropped")
+      | array:append(array="event.type[]", values=["denied"]);
+    event.kind = "alert"
+      | array:append(array="event.type[]", values=["info"]);
+    *
+  }
 ```
 
-Fill in `event.category`, `event.type` and `observer.type` per the CPS guidelines, and use the parser editor's CPS validation with sample records. See [Field mappings](/docs/integrations/field-mappings/) for the rest of the fields.
+CPS allows `event.kind` to be `alert` only with `event.category`, `event.type` and an `event.severity` from 1 to 100, so an alert record that lost its severity to truncation stays an `event`. Fill in `event.category` and `event.type` for the other events, and `observer.type`, per the CPS guidelines, and use the parser editor's CPS validation with sample records. See [Field mappings](/docs/integrations/field-mappings/) for the rest of the fields.
 
 ## Detections
 
@@ -84,7 +110,7 @@ Correlation rules are scheduled CQL queries, so latency equals the schedule. ART
 
 ```
 #event.module="artex" #event.kind="alert"
-| groupBy([security_rule.name, Vendor.artex.identity])
+| groupBy([rule.id, Vendor.artex.identity])
 ```
 
 Map rule ids to ATT&CK where useful, for example `audit.tamper` to T1070 (Indicator Removal). `Vendor.artex.identity` on an `audit.tamper` alert is the caller's verified identity; on target traffic it is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags), such as `chat/<conversation id>` for a web UI chat conversation's traffic or `artex/exec` for `capture_command_output`. The value of sending ARTEX here rather than to a plain log store is joining it with Falcon sensor data from the host that runs the agents; keep the host name consistent between the two.

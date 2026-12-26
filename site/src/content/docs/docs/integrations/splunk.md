@@ -39,7 +39,7 @@ TIME_PREFIX = "time":"
 MAX_TIMESTAMP_LOOKAHEAD = 40
 KV_MODE = json
 FIELDALIAS-artex_cim = server.address AS dest server.port AS dest_port http.request.method AS http_method url.full AS url http.response.status_code AS status http.request.body.size AS bytes_out http.response.body.size AS bytes_in artex.identity AS user
-EVAL-app = "artex"
+EVAL-app = if(event_name="artex.alert", 'service.name', null())
 
 [artex:agent]
 SHOULD_LINEMERGE = false
@@ -48,10 +48,10 @@ TIME_PREFIX = "time":"
 MAX_TIMESTAMP_LOOKAHEAD = 40
 KV_MODE = json
 FIELDALIAS-artex_cim = artex.identity AS user
-EVAL-app = "artex"
+EVAL-app = if(event_name="artex.alert", 'service.name', null())
 ```
 
-Use search-time `KV_MODE = json` or forwarder-side `INDEXED_EXTRACTIONS = json`, not both, or fields are extracted twice. Note the byte direction: CIM `bytes_out` is client to server, the request body.
+Use search-time `KV_MODE = json` or forwarder-side `INDEXED_EXTRACTIONS = json`, not both, or fields are extracted twice. The byte aliases count from the client's side, so `bytes_out` is the request body. That is our choice: the CIM Web model does not say which side it counts from. `app` is set on alerts only, since on web and network traffic CIM uses it for the application or protocol. [Field mappings](/docs/integrations/field-mappings/#splunk-cim) has the full CIM tables, including the fields this add-on does not set.
 
 `eventtypes.conf` and `tags.conf`, so CIM Web and Alerts searches find the data:
 
@@ -178,7 +178,7 @@ index=artex
 
 On `artex:target`, `user` is the claimed label of an [attribution tag](/docs/configuration/#attribution-tags). Each web UI chat conversation's `claude` and its `Bash` commands carry their own `chat/<conversation id>` tag and `capture_command_output` carries `artex/exec`, so the per-tag search separates chat conversations, ARTEX's other clients and sessions you tagged yourself; `user="chat/*"` matches every chat conversation. On `artex:agent`, `user` on a tool call or `audit.tamper` alert is the caller's verified identity when it has one. The gap search counts within the search window, so a gap at its edge shows up only in a window that covers both sides.
 
-In Enterprise Security 8, one event-based detection over `tag=alert app=artex` can map `artex.alert.severity` to a risk score, with `user` as the risk object where the alert carries one.
+In Enterprise Security 8, one event-based detection over `tag=alert app="artex-cc"` can map `artex.alert.severity` to a risk score, with `user` as the risk object where the alert carries one. `app` holds `service.name`, so use your own value if you set `OTEL_SERVICE_NAME`.
 
 ## Planned
 

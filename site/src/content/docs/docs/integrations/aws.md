@@ -35,7 +35,7 @@ CloudWatch rejects events older than 14 days or more than 2 hours in the future.
 
 ## Security Lake
 
-Security Lake custom sources take OCSF only (version 1.3 or earlier), as Parquet on S3, partitioned by region, account and day, with one OCSF class per source. ARTEX's records would map to HTTP Activity (4002), Network Activity (4001) for tunnels, and Detection Finding (2004) for alerts, so three custom sources. No generic output feeds this today: it needs an OCSF mapping in a pipeline (Vector's `aws_s3` sink with Parquet encoding and a remap, or a Cribl pack). ARTEX has no OCSF output.
+Security Lake custom sources take OCSF only (version 1.3 or earlier), as Parquet on S3, partitioned by region, account and day, with one OCSF class per source. ARTEX's records would [map to](/docs/integrations/field-mappings/#ocsf) HTTP Activity (4002), Network Activity (4001) for tunnels and TCP streams, Detection Finding (2004) for alerts and API Activity (6003) for tool calls, so up to four custom sources. No generic output feeds this today: it needs an OCSF mapping in a pipeline (Vector's `aws_s3` sink with Parquet encoding and a remap, or a Cribl pack). ARTEX has no OCSF output.
 
 ## Planned
 
