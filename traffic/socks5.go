@@ -322,7 +322,9 @@ func (s *socks5Server) handleConn(client net.Conn) {
 	if anthropic {
 		keep = 0
 	}
-	c2sCap := &limitedCapture{max: keep}
+	c2sCap := &limitedCapture{max: keep, onLarge: func(sent int64) {
+		s.t.checkBodySize(host, port, "artex.tcp.bytes_sent", sent, scope, attr)
+	}}
 	s2cCap := &limitedCapture{max: keep}
 
 	rl := newRelay(s.cfg)
@@ -360,7 +362,6 @@ func (s *socks5Server) handleConn(client net.Conn) {
 		}
 	}
 	s.t.emitTCP(rec, id, anthropic, scope, nil)
-	s.t.checkBodySize(host, port, "artex.tcp.bytes_sent", rec.C2SBytes, scope, attr)
 }
 
 // negotiateAuth runs the RFC 1928 method selection and, when the client
@@ -639,6 +640,9 @@ type limitedCapture struct {
 	total     int64
 	buf       []byte
 	truncated bool
+	// onLarge, when set, is called once, with the bytes so far, when they
+	// pass largeBody.
+	onLarge func(total int64)
 }
 
 func (c *limitedCapture) record(p []byte) {
@@ -646,6 +650,10 @@ func (c *limitedCapture) record(p []byte) {
 		return
 	}
 	c.total += int64(len(p))
+	if c.onLarge != nil && c.total > largeBody {
+		c.onLarge(c.total)
+		c.onLarge = nil
+	}
 	rem := c.max - int64(len(c.buf))
 	if rem <= 0 {
 		c.truncated = true

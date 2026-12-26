@@ -61,6 +61,61 @@ func TestSOCKS5Exfil(t *testing.T) {
 	}
 }
 
+// The alert does not wait for the connection to close, so a receiver that
+// holds it open cannot delay it or keep it from being correlated.
+func TestSOCKS5BodyLargeWhileOpen(t *testing.T) {
+	target := echoServer(t)
+	tr, log, sink := exfilLog(t)
+	proxy := startSOCKS5(t, tr, SOCKS5Config{})
+	mac, _ := MintProxyTag(testTagKey, "chat/a")
+	c, rep := socksConnect(t, proxy, target, "chat/a", mac)
+	if rep != socks5RepSuccess {
+		t.Fatalf("CONNECT = %#x", rep)
+	}
+	echo(t, c, strings.Repeat("S", largeBody))
+	if got := ruleSeverities(sink.written()); got != "scope.out=warning" {
+		t.Fatalf("at the threshold: %s", got)
+	}
+	echo(t, c, "S")
+	if got := ruleSeverities(sink.written()); got != "scope.out=warning body.large=high" {
+		t.Fatalf("past the threshold, still open: %s", got)
+	}
+	echo(t, c, strings.Repeat("S", largeBody))
+	c.Close()
+	time.Sleep(50 * time.Millisecond)
+	if err := log.Close(); err != nil { // writes any repeat it counted
+		t.Fatal(err)
+	}
+	if n := len(sink.written()); n != 2 {
+		t.Errorf("%d alerts after more bytes and the close, want 2", n)
+	}
+}
+
+func TestExfilCorrelationWindow(t *testing.T) {
+	_, log, sink := exfilLog(t)
+	start := time.Now()
+	for id, gap := range map[string]time.Duration{"chat/in": 5 * time.Minute, "chat/out": 5*time.Minute + time.Second} {
+		for _, a := range []audit.Alert{
+			{Rule: scopeOutRule, Time: start},
+			{Rule: bodyLargeRule, Time: start.Add(gap)},
+		} {
+			a.Severity, a.Identity = audit.AlertWarning, id
+			if err := log.Alert(audit.StreamTarget, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, ev := range sink.written() {
+		want := "warning"
+		if ev.Attrs["security_rule.name"] == "body.large" && ev.Attrs["artex.identity"] == "chat/in" {
+			want = "high"
+		}
+		if got := ev.Attrs["artex.alert.severity"]; got != want {
+			t.Errorf("%v of %v is %v, want %s", ev.Attrs["security_rule.name"], ev.Attrs["artex.identity"], got, want)
+		}
+	}
+}
+
 func TestBodyLarge(t *testing.T) {
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
