@@ -13,7 +13,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
@@ -451,5 +453,88 @@ INSERT INTO assets (type, app_name, task_ids, extra) SELECT 'app', 'gone ' || g,
 	assets, _, err := s.ListAssets(context.Background(), tools.AssetFilter{TaskID: 1, DSL: `app_name=="app 1777"`})
 	if err != nil || len(assets) != 1 || fmt.Sprint(assets[0].Data["auth"]) != "[1777]" {
 		t.Errorf("asset = %+v, %v", assets, err)
+	}
+}
+
+func TestSetAsideCountsNameTheEngagements(t *testing.T) {
+	t.Parallel()
+	s, _ := databaseAt(t, 21)
+	ctx := context.Background()
+	count := func(want SetAsideCounts) {
+		t.Helper()
+		if got, err := s.CountSetAside(ctx); err != nil || got != want {
+			t.Errorf("counts = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	count(SetAsideCounts{})
+	if _, err := s.ExecContext(ctx, `INSERT INTO asset_set_aside (asset_id, reason, task_ids, asset, auth) VALUES
+		(1, 'shared', '{7,3}', '{}', '{a,b}'), (2, 'former', '{3}', '{}', '{c}'), (3, 'orphaned', '{}', '{}', '{d}'), (4, 'shared', '{8,9}', '{}', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	count(SetAsideCounts{Entries: 4, Shared: 2, Former: 1, Orphaned: 1, Logins: 4, Engagements: "3, 7"})
+	if _, err := s.ExecContext(ctx, `INSERT INTO asset_set_aside (asset_id, reason, task_ids, asset, auth) SELECT g, 'former', ARRAY[g], '{}', '{x}' FROM generate_series(1, 25) g`); err != nil {
+		t.Fatal(err)
+	}
+	count(SetAsideCounts{Entries: 29, Shared: 2, Former: 26, Orphaned: 1, Logins: 29,
+		Engagements: "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 and 5 more"})
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// Not parallel: it replaces the default logger.
+func TestStartSaysThatItWaitsForAnother(t *testing.T) {
+	ctx := context.Background()
+	old, dsn := databaseAt(t, 20)
+	conn, err := old.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey); err != nil {
+		t.Fatal(err)
+	}
+
+	var log lockedBuffer
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(logger)
+	done := make(chan error, 1)
+	go func() {
+		s, err := Open(ctx, dsn)
+		if err == nil {
+			s.Close()
+		}
+		done <- err
+	}()
+	for deadline := time.Now().Add(20 * time.Second); !strings.Contains(log.String(), "waiting for another artex-cc"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no line about waiting:\n%s", log.String())
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("it started while another held the lock: %v", err)
+	default:
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, schemaMigrationLockKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

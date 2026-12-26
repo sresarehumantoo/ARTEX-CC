@@ -197,7 +197,7 @@ Read the [upgrade notes](/changelog/#upgrade-notes) in the changelog, then:
 1. Lower `ARTEX_APPROVAL_TIMEOUT` to `1h` or less if you set it higher. `serve` does not start with a longer one.
 2. Stop every `serve` that uses the database, including those that Claude Code or another MCP client started over stdio.
 3. Back up the database and the data directory together. An older version does not start on a database that a newer one has migrated, so restoring both backups is the only way back.
-4. Install the new version and start it.
+4. Install the new version and start it. If an MCP client starts `serve` for you, first run `artex-cc serve` once in a terminal, without `--stdio`, and stop it when it logs `serving`. The first start updates the database, which can take minutes when it is large, and a client that gives up on a slow server stops the update each time.
 
 <Tabs syncKey="upgrade">
 <TabItem label="Docker">

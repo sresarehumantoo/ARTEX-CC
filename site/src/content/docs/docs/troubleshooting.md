@@ -33,6 +33,14 @@ If `serve` logs `the engagement in .artex.json does not exist in this database` 
 
 A newer version of ARTEX has migrated this database, and an older one cannot use it. Install the newer version again. To go back to the older one, restore the backups of the database and the data directory from before the [upgrade](/docs/getting-started/#upgrade).
 
+## `serve` does not come up after an upgrade
+
+The first start of a new version updates the database, which can take minutes when it holds hundreds of thousands of assets. The log says when it begins, and a second `serve` logs `waiting for another artex-cc` meanwhile. An MCP client that starts `serve --stdio` can give up and stop it, and since an interrupted update changes nothing, each start begins again. Stop every client and server, run `artex-cc serve` once in a terminal without `--stdio`, wait until it logs `serving`, then stop it and start your client.
+
+## Logins of an asset are gone after upgrading
+
+Since each engagement has its own assets, logins recorded on an asset that several engagements shared are set aside, as nothing says which of them recorded each one. That includes an engagement you deleted and created again: its logins can be its own, but the asset was first recorded by the deleted one. Nothing is lost. The logins stay in the database, and `serve` logs how many there are and which engagements they can belong to. A login you still know can be recorded again with `insert_assets` or `save_task_credential`.
+
 ## Assets show no company after upgrading
 
 0.14.2 and earlier stored a `company_id` given to `insert_assets` without checking it. After the upgrade such an id is only shown as `unverified_company_id`, so `company_id` queries and `list_companies` counts leave the asset out. Record the asset again with an id that `list_companies` returns.

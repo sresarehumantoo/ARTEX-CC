@@ -163,8 +163,15 @@ func withSchemaMigrationLock(ctx context.Context, db *sql.DB, fn func(*sql.Conn)
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey); err != nil {
+	var locked bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, schemaMigrationLockKey).Scan(&locked); err != nil {
 		return fmt.Errorf("advisory lock: %w", err)
+	}
+	if !locked {
+		slog.Info("waiting for another artex-cc to finish updating the database, which can take minutes after an upgrade")
+		if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaMigrationLockKey); err != nil {
+			return fmt.Errorf("advisory lock: %w", err)
+		}
 	}
 	defer func() {
 		if _, unlockErr := conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, schemaMigrationLockKey); unlockErr != nil && err == nil {
