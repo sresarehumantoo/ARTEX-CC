@@ -359,7 +359,7 @@ func TestDomainNewCloseFinishesTheQueue(t *testing.T) {
 func TestDomainNewCloseWithBusyStore(t *testing.T) {
 	dir := t.TempDir()
 	tr, fa := openAt(t, dir, 1, "app.example.test", "app.late.test")
-	tr.domains.closeWait = 0
+	tr.domains.closeWait = 100 * time.Millisecond // for the worker to reach the lock
 	tr.wmu.Lock()
 	tr.checkEgress("app.example.test", 443, claimed("chat/a"))
 	closed := make(chan struct{})
@@ -372,11 +372,57 @@ func TestDomainNewCloseWithBusyStore(t *testing.T) {
 	if got := raisedDomains(fa); got != "example.test late.test" {
 		t.Errorf("while the store was busy: domain.new for %q", got)
 	}
+	<-closed // with the store still busy
 	tr.wmu.Unlock()
-	<-closed
 	tr.Close()
 	if got := raisedDomains(fa); got != "example.test late.test" {
 		t.Errorf("after close: domain.new for %q", got)
+	}
+}
+
+type blockingAuditor struct {
+	fakeAuditor
+	entered, release chan struct{}
+}
+
+func (a *blockingAuditor) Alert(s audit.Stream, al audit.Alert) error {
+	if al.Domain == "first.test" {
+		close(a.entered)
+		<-a.release
+	}
+	return a.fakeAuditor.Alert(s, al)
+}
+
+// The worker uses the database for the jobs it took, so Close must not close
+// it under them, whatever else is queued.
+func TestDomainNewCloseWaitsForTheWorker(t *testing.T) {
+	tr, _ := openAt(t, t.TempDir(), 1, "app.first.test", "app.second.test")
+	fa := &blockingAuditor{entered: make(chan struct{}), release: make(chan struct{})}
+	tr.SetAudit(fa)
+	tr.domains.closeWait = 0
+	tr.checkEgress("app.first.test", 443, claimed("chat/a"))
+	<-fa.entered
+	tr.checkEgress("app.second.test", 443, claimed("chat/a"))
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		tr.Close()
+	}()
+	fa.wait(t, audit.EventAlert, 1)
+	select {
+	case <-closed:
+		t.Error("Close returned while the worker was handling a domain")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(fa.release)
+	<-closed
+	select {
+	case <-tr.domains.exited:
+	default:
+		t.Error("Close left the worker running")
+	}
+	if got := raisedDomains(&fa.fakeAuditor); got != "second.test first.test" {
+		t.Errorf("domain.new for %q", got)
 	}
 }
 

@@ -52,6 +52,7 @@ type domainQueue struct {
 	cond   *sync.Cond
 	known  map[engagementDomain]struct{}
 	jobs   []newDomain
+	busy   bool // the worker is handling jobs it took
 	full   bool
 	closed bool
 }
@@ -90,14 +91,6 @@ func (q *domainQueue) add(j newDomain) {
 	q.t.raiseNewDomain(j)
 }
 
-func (q *domainQueue) take() []newDomain {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	jobs := q.jobs
-	q.jobs = nil
-	return jobs
-}
-
 func (q *domainQueue) run() {
 	defer close(q.exited)
 	for {
@@ -119,15 +112,25 @@ func (q *domainQueue) run() {
 func (q *domainQueue) flush() {
 	q.t.wmu.Lock()
 	defer q.t.wmu.Unlock()
-	if jobs := q.take(); len(jobs) > 0 {
-		if err := q.t.raiseUnseen(jobs); err != nil {
-			slog.Warn("could not record domains as seen; domain.new may repeat for them", "domains", len(jobs), "err", err)
-		}
+	q.mu.Lock()
+	jobs := q.jobs
+	q.jobs, q.busy = nil, len(jobs) > 0
+	q.mu.Unlock()
+	if len(jobs) == 0 {
+		return
 	}
+	if err := q.t.raiseUnseen(jobs); err != nil {
+		slog.Warn("could not record domains as seen; domain.new may repeat for them", "domains", len(jobs), "err", err)
+	}
+	q.mu.Lock()
+	q.busy = false
+	q.mu.Unlock()
 }
 
 // close lets the worker finish the queue, or raises what is left itself when
-// the store stays locked, and returns once the worker has ended.
+// the store stays locked. It then does not wait for a worker that still waits
+// for the store, which a clear can hold for minutes: with the queue empty and
+// closed, that worker ends without using the database.
 func (q *domainQueue) close() {
 	q.mu.Lock()
 	q.closed = true
@@ -138,13 +141,19 @@ func (q *domainQueue) close() {
 		return
 	case <-time.After(q.closeWait):
 	}
-	if jobs := q.take(); len(jobs) > 0 {
+	q.mu.Lock()
+	jobs, busy := q.jobs, q.busy
+	q.jobs = nil
+	q.mu.Unlock()
+	if len(jobs) > 0 {
 		slog.Warn("the traffic store is busy; raising domain.new without checking whether the domains were seen before", "domains", len(jobs))
 		for _, j := range jobs {
 			q.t.raiseNewDomain(j)
 		}
 	}
-	<-q.exited
+	if busy || len(jobs) == 0 {
+		<-q.exited
+	}
 }
 
 // checkNewDomain raises domain.new for the engagement's first request to an
