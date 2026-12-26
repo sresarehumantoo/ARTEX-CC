@@ -79,6 +79,9 @@ interface Signal {
 
 export function fallbackSummary(fb: ChatModelFallback) {
   const category = fb.category ? ` (${fb.category})` : ''
+  if (fb.scope === 'local') {
+    return `Safeguards moved a subagent's request from ${fb.original_model} to ${fb.fallback_model}${category}. The conversation stays on its own model`
+  }
   return `Safeguards moved this conversation from ${fb.original_model} to ${fb.fallback_model}${category}`
 }
 

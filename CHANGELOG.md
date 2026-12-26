@@ -37,6 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Deleting conversations in the web UI works again. The per-conversation menu and multi-select both send one `DELETE /api/conversations` request, which had no route and failed silently; the route now removes each id and returns 204.
 - Picking another model in a chat takes effect with the next message once the current turn is over: the conversation's `claude` process restarts on it and resumes the session. The pick was ignored while the process lived, though the header showed the new model. The composer now says when the new model takes over.
 - The **Refused** badge of a chat covers only its current or last turn. It stayed beside a later turn's own error, and showed for a subagent's refusal. A refusal that only the turn's result or Claude Code's refusal event reports now shows too.
+- A chat no longer shows the whole conversation as moved to another model when only a subagent's request was. The transcript names the subagent and the header badge stays off.
 - A chat message sent while the conversation's process was stopping no longer gets lost, and a held conversation that cannot be resumed says so in its transcript.
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.

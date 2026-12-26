@@ -973,7 +973,7 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 		if p.initModel {
 			h.Refusal = ""
 		}
-		if p.fallback != nil {
+		if p.fallback != nil && p.fallback.Scope != localScope {
 			// The other model answers the request this one refused.
 			h.Fallback, h.Refusal = p.fallback, ""
 		}
@@ -1402,6 +1402,10 @@ func parseBackgroundTasks(line []byte) *int {
 	}
 	return &n
 }
+
+// localScope is the scope of a fallback that answered only one subagent or
+// side request. Any other, a missing one included, moved the session.
+const localScope = "local"
 
 func parseModelFallback(line []byte) *ChatModelFallback {
 	var f struct {

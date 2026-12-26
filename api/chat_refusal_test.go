@@ -150,3 +150,24 @@ func TestRefusalWithoutAFallbackReachesTheTranscript(t *testing.T) {
 		t.Errorf("refusal events = %+v", evs)
 	}
 }
+
+func TestLocalFallbackIsNotTheConversations(t *testing.T) {
+	h := newRefusalHarness(t)
+	local := strings.Replace(sessionFallback, `"scope":"session"`, `"scope":"local"`, 1)
+	if got := h.feed(initLine, leadLine, local); got.Fallback != nil {
+		t.Fatalf("a subagent's fallback set the badge: %+v", got.Fallback)
+	}
+	if evs := h.events(ChatKindModelFallback); len(evs) != 1 || evs[0].Fallback == nil || evs[0].Fallback.Scope != "local" {
+		t.Errorf("fallback events = %+v", evs)
+	}
+	if got := h.feed(refusalLine, local); got.Refusal != "cyber" {
+		t.Errorf("a subagent's fallback cleared the conversation's refusal: %+v", got)
+	}
+	if got := h.feed(initLine, sessionFallback, local); got.Fallback == nil || got.Fallback.Scope != "session" {
+		t.Errorf("a subagent's fallback replaced the session's: %+v", got.Fallback)
+	}
+	h = newRefusalHarness(t)
+	if got := h.feed(initLine, strings.Replace(sessionFallback, `"scope":"session",`, "", 1)); got.Fallback == nil {
+		t.Error("a fallback without a scope is not the session's")
+	}
+}

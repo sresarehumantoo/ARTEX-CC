@@ -85,7 +85,8 @@ type ChatHealth struct {
 }
 
 // ChatModelFallback is a model_refusal_fallback event: Claude Code withdrew
-// a response its safeguards flagged and moved to another model.
+// a response its safeguards flagged and moved to another model. Scope is
+// "local" when only a subagent's or side request's answer came from it.
 type ChatModelFallback struct {
 	OriginalModel string `json:"original_model"`
 	FallbackModel string `json:"fallback_model"`

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { HealthBar, healthSignals, resetTime } from '../HealthBar'
+import { HealthBar, fallbackSummary, healthSignals, resetTime } from '../HealthBar'
 import { Transcript } from '../Transcript'
 import type { ChatEvent, ChatHealth } from '../../../lib/chat-types'
 
@@ -134,6 +134,13 @@ describe('healthSignals', () => {
     const badge = screen.getByText('Fallback: opus-4-8 (cyber)')
     expect(badge).not.toHaveClass('hidden')
     expect(badge.getAttribute('title')).toContain('Opus 4.8 is answering instead.')
+  })
+
+  it('words a subagent-only fallback as the subagent\'s', () => {
+    const fb = { original_model: 'claude-opus-5-5', fallback_model: 'claude-opus-4-8', category: 'cyber', scope: 'local' }
+    expect(fallbackSummary(fb)).toBe(
+      "Safeguards moved a subagent's request from claude-opus-5-5 to claude-opus-4-8 (cyber). The conversation stays on its own model",
+    )
   })
 
   it('shows no model badge when no model was requested', () => {
