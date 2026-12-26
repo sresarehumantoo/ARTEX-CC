@@ -478,6 +478,17 @@ func (s *Store) ProveGoal(ctx context.Context, explorationID, goalID, evidenceID
 	if state == "dismissed" || deadFinding {
 		return tools.ErrDeadEvidence
 	}
+	// prove_goal checked the backing before this transaction. The evidence
+	// node's lock keeps a bind from weakening it between here and the commit.
+	var unbacked bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM findings f WHERE f.node_id = $1 AND `+unbackedLead+`)`, evidenceID,
+	).Scan(&unbacked); err != nil {
+		return fmt.Errorf("backing of evidence node %d: %w", evidenceID, err)
+	}
+	if unbacked {
+		return tools.ErrUnbackedLead
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
 		 VALUES ($1, $2, $3, $4)

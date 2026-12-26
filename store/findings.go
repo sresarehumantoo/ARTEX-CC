@@ -254,11 +254,32 @@ func (s *Store) ListFindingsForReport(ctx context.Context, explorationID int64) 
 	return out, rows.Err()
 }
 
+// BindFindingTraffic binds an exchange or raw TCP stream to a finding. Binding
+// it again replaces its role, note and position, except that a role which backs
+// a scanner lead is not weakened while a met goal rests on it.
 func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64, snapshotID, role, note string, position int) error {
+	tx, err := s.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	if err := lockTaskExploration(ctx, tx, taskID); err != nil {
+		return err
+	}
+	var weakens bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT $3 NOT IN ('proof', 'verification') AND EXISTS (
+			SELECT 1 FROM finding_traffic_bindings
+			WHERE finding_id = $1 AND snapshot_id = $2 AND role IN ('proof', 'verification'))`,
+		findingID, snapshotID, role).Scan(&weakens); err != nil {
+		return fmt.Errorf("current role of traffic %s: %w", snapshotID, err)
+	}
+
 	// Locking the finding before inserting waits out a merge copying bindings
 	// onto it; the foreign key check would lock it only after the insert, and
 	// the merge's copy of the same exchange would then wait on that insert.
-	res, err := s.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO finding_traffic_bindings (finding_id, snapshot_id, role, note, position)
 		SELECT id, $2, $3, $4, $5 FROM findings WHERE id = $1 AND task_id = $6 FOR KEY SHARE
 		ON CONFLICT (finding_id, snapshot_id) DO UPDATE
@@ -274,7 +295,62 @@ func (s *Store) BindFindingTraffic(ctx context.Context, taskID, findingID int64,
 	if n == 0 {
 		return fmt.Errorf("finding %d not found", findingID)
 	}
-	return nil
+	if weakens {
+		// ProveGoal holds the finding's node from its backing check to its
+		// commit, so once this lock is taken either its goal shows as met here
+		// or it will see the weaker role.
+		if err := lockProofNodesTx(ctx, tx, []int64{findingID}); err != nil {
+			return err
+		}
+		goals, err := goalsRestingOnTx(ctx, tx, findingID, []int64{findingID})
+		if err != nil {
+			return err
+		}
+		if len(goals) > 0 {
+			return fmt.Errorf("traffic %s was not changed to %s: it is all that backs scanner lead %d, which alone proves met goal %s; "+
+				"bind other traffic to the finding as proof or verification first, or its captured output with bind_finding_evidence, "+
+				"or dismiss_finding it if it is a false positive, which reopens the goal",
+				snapshotID, role, findingID, tools.GoalList(goals))
+		}
+	}
+	return tx.Commit()
+}
+
+// goalsRestingOnTx returns the met goals that would have no live proof if lead
+// carried the goal proofs and bindings of findingIDs. It returns none when lead
+// is not a scanner lead or anything in findingIDs, or bound to lead, backs it.
+// The caller holds the exploration row lock and those of lockProofNodesTx.
+func goalsRestingOnTx(ctx context.Context, tx *sql.Tx, lead int64, findingIDs []int64) ([]tools.GoalRef, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT g.id, COALESCE(g.payload->>'text', ''), g.state FROM exploration_nodes g
+		WHERE g.kind = $4 AND g.state = 'met'
+		  AND EXISTS (SELECT 1 FROM findings f WHERE f.id = $1 AND `+unbackedLead+`)
+		  AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings WHERE finding_id = ANY($2) AND role IN ('proof', 'verification'))
+		  AND NOT EXISTS (SELECT 1 FROM finding_evidence_bindings WHERE finding_id = ANY($2) AND role IN ('proof', 'verification'))
+		  AND g.id IN (
+			SELECT e.dst_id FROM exploration_edges e JOIN findings p ON p.node_id = e.src_id
+			WHERE p.id = ANY($2) AND e.rel = $3)
+		  AND NOT EXISTS (
+			SELECT 1 FROM exploration_edges pe
+			JOIN exploration_nodes src ON src.id = pe.src_id
+			WHERE pe.dst_id = g.id AND pe.rel = $3
+			  AND pe.src_id NOT IN (SELECT node_id FROM findings WHERE id = ANY($2) AND node_id IS NOT NULL)
+			  AND `+liveProofSource+`)
+		ORDER BY g.id`,
+		lead, findingIDs, RelProves, KindGoal)
+	if err != nil {
+		return nil, fmt.Errorf("goals resting on lead %d: %w", lead, err)
+	}
+	defer rows.Close()
+	var goals []tools.GoalRef
+	for rows.Next() {
+		var g tools.GoalRef
+		if err := rows.Scan(&g.ID, &g.Text, &g.State); err != nil {
+			return nil, err
+		}
+		goals = append(goals, g)
+	}
+	return goals, rows.Err()
 }
 
 // CitedTraffic returns the ids of the exchanges (seconds and a sequence) and raw
@@ -750,8 +826,30 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 	if err := checkPreLeadCapturesTx(ctx, tx, primary, merging); err != nil {
 		return nil, err
 	}
-	if err := lockMergeNodesTx(ctx, tx, merging); err != nil {
+	if err := lockProofNodesTx(ctx, tx, merging); err != nil {
 		return nil, err
+	}
+	if primary.Status == FindingStatusLead {
+		goals, err := goalsRestingOnTx(ctx, tx, rootID, merging)
+		if err != nil {
+			return nil, err
+		}
+		if len(goals) > 0 {
+			return nil, fmt.Errorf("finding %d is a scanner lead that nothing backs, so the merge would leave met goal %s without evidence; "+
+				"merge with the finding that proves it as primary_id instead, or bind the traffic or captured output that reproduces finding %d as proof or verification first",
+				rootID, tools.GoalList(goals), rootID)
+		}
+	}
+
+	// Every binding moves before any goal proof does, since what backs a lead
+	// can come from a different finding than its proofs.
+	for _, secID := range merging {
+		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
+			return nil, err
+		}
+		if err := moveFindingEvidenceTx(ctx, tx, secID, rootID); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, secID := range merging {
@@ -787,12 +885,6 @@ func (s *Store) mergeFindings(ctx context.Context, taskID, primaryID int64, seco
 			}
 		}
 		if err := revokeGoalProofsTx(ctx, tx, secID); err != nil {
-			return nil, err
-		}
-		if err := copyTrafficBindingsTx(ctx, tx, secID, rootID); err != nil {
-			return nil, err
-		}
-		if err := moveFindingEvidenceTx(ctx, tx, secID, rootID); err != nil {
 			return nil, err
 		}
 	}
@@ -892,11 +984,11 @@ func lockTaskExploration(ctx context.Context, tx *sql.Tx, taskID int64) error {
 	return nil
 }
 
-// lockMergeNodesTx locks the nodes of the merging findings, then every goal
-// they prove, each set in one statement in id order. ProveGoal and
-// DismissFinding also lock an evidence node before its goals, so taking all
-// of them up front keeps every merge, proof and dismissal in one lock order.
-func lockMergeNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error {
+// lockProofNodesTx locks the nodes of findings, then every goal they prove,
+// each set in one statement in id order. ProveGoal and DismissFinding also
+// lock an evidence node before its goals, so taking all of them up front keeps
+// every merge, bind, proof and dismissal in one lock order.
+func lockProofNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error {
 	if len(findingIDs) == 0 {
 		return nil
 	}
@@ -905,7 +997,7 @@ func lockMergeNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error
 		WHERE f.id = ANY($1)
 		ORDER BY n.id FOR NO KEY UPDATE OF n`,
 		findingIDs); err != nil {
-		return fmt.Errorf("lock nodes of merged findings: %w", err)
+		return fmt.Errorf("lock nodes of findings %v: %w", findingIDs, err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		SELECT g.id FROM exploration_nodes g
@@ -914,7 +1006,7 @@ func lockMergeNodesTx(ctx context.Context, tx *sql.Tx, findingIDs []int64) error
 			WHERE f.id = ANY($1) AND e.rel = $2)
 		ORDER BY g.id FOR NO KEY UPDATE`,
 		findingIDs, RelProves, KindGoal); err != nil {
-		return fmt.Errorf("lock goals proved by merged findings: %w", err)
+		return fmt.Errorf("lock goals proved by findings %v: %w", findingIDs, err)
 	}
 	return nil
 }

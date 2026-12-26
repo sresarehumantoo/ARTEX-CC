@@ -38,6 +38,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Leaving a filtered page quickly no longer sends you back to it.
 - Failed requests for a finding's or an exchange's details show an error with a retry instead of loading forever.
 - The audit schema, `audit/schema/v1.json`, accepts `artex.tunnel` records in `anthropic.jsonl`. ARTEX already wrote them there for unrecorded tunnels to Anthropic hosts, as the docs say, but validating them against the schema failed.
+- A goal no longer stays met on a scanner lead that lost what backs it (#798). `bind_finding_traffic` refuses to change the last `proof` or `verification` of a lead to a weaker role while the lead alone proves a met goal, and names the goal. `merge_findings` refuses a merge that would leave a met goal on a lead nothing backs, and `prove_goal` no longer takes a lead whose backing goes away at the same moment. When another proof of a goal is dismissed, or its intent reopened, an unbacked lead no longer keeps the goal met. The upgrade does not change goals already in this state.
 
 ## [0.15.1] - 2026-12-25
 

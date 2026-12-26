@@ -266,9 +266,17 @@ func TestBindFindingTrafficMock(t *testing.T) {
 	s, mock := newRegexpMockStore(t)
 	ctx := context.Background()
 
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT id FROM explorations`).
+		WithArgs(int64(3)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT .+ FROM finding_traffic_bindings`).
+		WithArgs(int64(1), "snap-123", "request").
+		WillReturnRows(sqlmock.NewRows([]string{"weakens"}).AddRow(false))
 	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
 		WithArgs(int64(1), "snap-123", "request", "login attempt", 0, int64(3)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	err := s.BindFindingTraffic(ctx, 3, 1, "snap-123", "request", "login attempt", 0)
 	if err != nil {
@@ -474,6 +482,15 @@ func TestMergeFindingsMock(t *testing.T) {
 	mock.ExpectExec(`SELECT g.id FROM exploration_nodes g`).
 		WithArgs([]int64{20}, RelProves, KindGoal).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE finding_traffic_bindings p SET role`).
+		WithArgs(int64(20), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
+		WithArgs(int64(20), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE finding_evidence_bindings b`).
+		WithArgs(int64(20), int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`UPDATE findings SET merged_into`).
 		WithArgs(int64(10), FindingStatusDuplicate, int64(20)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -486,15 +503,6 @@ func TestMergeFindingsMock(t *testing.T) {
 	mock.ExpectQuery(`WITH revoked AS`).
 		WithArgs(int64(20), RelProves, KindGoal).
 		WillReturnRows(sqlmock.NewRows([]string{"exploration_id"}))
-	mock.ExpectExec(`UPDATE finding_traffic_bindings p SET role`).
-		WithArgs(int64(20), int64(10)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`INSERT INTO finding_traffic_bindings`).
-		WithArgs(int64(20), int64(10)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`UPDATE finding_evidence_bindings b`).
-		WithArgs(int64(20), int64(10)).
-		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	mock.ExpectExec(`UPDATE findings p SET fingerprint`).
 		WithArgs(int64(10), sqlmock.AnyArg()).

@@ -735,6 +735,9 @@ func makeProveGoal(store Store, explorationID int64) Tool {
 				if errors.Is(err, ErrDeadEvidence) {
 					return errResult(fmt.Sprintf("prove_goal refused: node %d is dismissed or merged; prove the goal with a live finding or fact", ev)), nil
 				}
+				if errors.Is(err, ErrUnbackedLead) {
+					return errResult(fmt.Sprintf("prove_goal refused: node %d is a scanner lead and nothing bound to it is proof or verification now; bind what demonstrates the issue, then prove the goal", ev)), nil
+				}
 				return errResult("prove_goal failed: " + err.Error()), nil
 			}
 

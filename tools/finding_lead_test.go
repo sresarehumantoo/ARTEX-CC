@@ -129,6 +129,19 @@ func TestProveGoalAcceptsLeadFindingWithVerification(t *testing.T) {
 	}
 }
 
+func TestProveGoalRefusesLeadWeakenedMeanwhile(t *testing.T) {
+	t.Parallel()
+	reg, ms := newLeadSetup([]TrafficBinding{
+		{ID: 1, FindingID: 42, SnapshotID: "snap-proof", Role: "proof"},
+	}, nil, leadPayload())
+	ms.proveErr = ErrUnbackedLead
+
+	r := runProveGoal(t, reg)
+	if !r.IsError || !strings.Contains(r.Content, "prove_goal refused: node 2 is a scanner lead") {
+		t.Errorf("result = %q, want a refusal naming the lead", r.Content)
+	}
+}
+
 // TestProveGoalLeavesReportedFindingsAlone: a finding an agent reported is not
 // a lead, so the new rule does not touch it.
 func TestProveGoalLeavesReportedFindingsAlone(t *testing.T) {

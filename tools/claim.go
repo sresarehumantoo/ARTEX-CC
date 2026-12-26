@@ -94,6 +94,10 @@ func CheckIdentity(ctx context.Context) error {
 // ErrDeadEvidence means prove_goal was given a dismissed or merged node.
 var ErrDeadEvidence = errors.New("evidence node is dismissed or merged")
 
+// ErrUnbackedLead means prove_goal was given a scanner lead with nothing bound
+// to it as proof or verification.
+var ErrUnbackedLead = errors.New("evidence is a scanner lead with nothing bound as proof or verification")
+
 type sessionIDKey struct{}
 
 // WithSessionID returns a context carrying the calling MCP session ID.

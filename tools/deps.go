@@ -496,6 +496,24 @@ type GoalsResult struct {
 }
 
 const (
+	maxListedGoals    = 10
+	maxListedGoalText = 80
+)
+
+// GoalList names goals by id and shortened text for a message, at most
+// maxListedGoals of them, then how many more.
+func GoalList(goals []GoalRef) string {
+	parts := make([]string, 0, min(len(goals), maxListedGoals)+1)
+	for _, g := range goals[:min(len(goals), maxListedGoals)] {
+		parts = append(parts, fmt.Sprintf("#%d %q", g.ID, firstLine(g.Text, maxListedGoalText)))
+	}
+	if len(goals) > maxListedGoals {
+		parts = append(parts, fmt.Sprintf("and %d more", len(goals)-maxListedGoals))
+	}
+	return strings.Join(parts, ", ")
+}
+
+const (
 	GoalSkipDuplicate  = "duplicate"
 	GoalSkipAlreadySet = "goals_already_set"
 )

@@ -235,7 +235,8 @@ func makeBindFindingTraffic(store Store, taskID int64, cite citeFunc, stream fun
 		Description: "Link a traffic exchange (snapshot) or a raw TCP stream to a finding as evidence. " +
 			"Use traffic_search to find the snapshot_id, read it with traffic_get, then bind it here with a role describing how it supports the finding: " +
 			"proof for the exchange that demonstrates the issue, verification for a repeat of it, baseline for the normal behavior it differs from, supporting for context. " +
-			"An id that was never recorded is refused, and so is a stream the target sent nothing in as proof or verification, but whether the traffic shows the issue is for you to check.",
+			"An id that was never recorded is refused, and so is a stream the target sent nothing in as proof or verification, but whether the traffic shows the issue is for you to check. " +
+			"Binding the same id again replaces its role and note. That is refused when it would take away the last proof or verification of a scanner lead that alone proves a met goal: bind other proof first, or dismiss_finding a false positive.",
 		Schema: obj(map[string]any{
 			"finding_id":  intp("finding id"),
 			"snapshot_id": str("exchange or TCP stream id from traffic_search/traffic_get"),
@@ -312,6 +313,7 @@ func makeMergeFindings(store Store, taskID int64) Tool {
 			"Evidence, bound traffic, bound captures and assets from secondary findings are folded into the primary: " +
 			"traffic bindings are copied and capture bindings move, since one capture backs one finding. " +
 			"A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
+			"So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. " +
 			"Secondary findings are marked as duplicates with a pointer to the primary. " +
 			"If primary_id was already merged, the merge goes to the live finding it now points to: " +
 			"the result's id is that finding and requested_primary_id is the one you passed. " +

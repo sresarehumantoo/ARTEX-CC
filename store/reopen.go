@@ -17,10 +17,18 @@ var reopenOutcomeKeys = []string{"result", "completed_by", "cancelled_by", "canc
 const historyFieldLimit = 2000
 
 // liveProofSource holds for a proves edge source src that still supports a
-// goal: not dismissed, not yielded by an intent since reopened, and, for an
-// intent used as its own evidence, still done.
+// goal: not dismissed, not yielded by an intent since reopened, for an intent
+// used as its own evidence, still done, and for a scanner lead, still backed.
 const liveProofSource = `src.state <> 'dismissed' AND NOT (src.payload ? 'superseded_by_reopen')
-	AND (src.kind <> 'intent' OR src.state = 'done')`
+	AND (src.kind <> 'intent' OR src.state = 'done')
+	AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.node_id = src.id AND ` + unbackedLead + `)`
+
+// unbackedLead holds for a finding f that is a scanner lead with neither
+// traffic nor captured output bound as proof or verification, which
+// tools.leadFindingsBacking reports as not backed.
+const unbackedLead = `(f.status = 'lead'
+	AND NOT EXISTS (SELECT 1 FROM finding_traffic_bindings WHERE finding_id = f.id AND role IN ('proof', 'verification'))
+	AND NOT EXISTS (SELECT 1 FROM finding_evidence_bindings WHERE finding_id = f.id AND role IN ('proof', 'verification')))`
 
 // ReopenNode moves a done or stopped intent, or a met goal, back to open so
 // agents redo it. The old outcome moves into a payload history entry. An

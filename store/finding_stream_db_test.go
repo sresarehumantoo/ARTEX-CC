@@ -91,6 +91,7 @@ func TestTCPStreamBacksLead(t *testing.T) {
 	want("prove_goal", prove, true, "only baseline or supporting")
 	want("bind_finding_traffic", map[string]any{"finding_id": first, "snapshot_id": proof, "role": "proof"}, false, "as proof")
 	want("prove_goal", prove, false, "marked met")
+	want("bind_finding_traffic", map[string]any{"finding_id": first, "snapshot_id": proof, "role": "supporting"}, true, `"read the cache"`)
 	want("list_findings", map[string]any{}, false, `"traffic_count":2`)
 
 	want("merge_findings", map[string]any{"finding_ids": []int64{first, second}, "primary_id": second}, false, "")
