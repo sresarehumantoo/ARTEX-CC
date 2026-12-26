@@ -126,11 +126,15 @@ func TestRedactURLs(t *testing.T) {
 		`Get "ftp://bob:pw@h.test/f?token=s3cret": bad scheme`:              `Get "ftp://h.test/f?token=REDACTED": bad scheme`,
 		`Get "http://h.test/%zz?token=s3cret": bad`:                         `Get "[unparsable URL]": bad`,
 		`dial wss://h.test/a?k=s3cret and gopher://h.test/?x=s3cret failed`: `dial wss://h.test/a?k=REDACTED and gopher://h.test/?x=REDACTED failed`,
+		`Get "https://h.test/?a=\"&t=s3cret`:                                `Get "[unparsable URL]"`,
 		`"quoted" 127.0.0.1:443 a:b`:                                        `"quoted" 127.0.0.1:443 a:b`,
 	} {
 		if got := redactURLs(in); got != want {
 			t.Errorf("redactURLs(%q)\n got %q\nwant %q", in, got, want)
 		}
+	}
+	if got := redactURLs(strings.Repeat(`\"a://b?k=s3cret `, 1<<16)); strings.Contains(got, "s3cret") {
+		t.Error("quotes that never close left a secret")
 	}
 }
 

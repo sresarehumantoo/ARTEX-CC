@@ -51,8 +51,9 @@ func (f proxyLogJSON) Format(e *logrus.Entry) ([]byte, error) {
 }
 
 // loggedURL matches a quoted URL to its closing quote, as url.Error writes it,
-// since it can hold escaped quotes and spaces, or an unquoted one.
-var loggedURL = regexp.MustCompile(`(?i)"[a-z][a-z0-9+.-]*://(?:[^"\\]|\\.)*"|\b[a-z][a-z0-9+.-]*://[^\s"]+`)
+// since it can hold escaped quotes and spaces, or an unquoted one. The closing
+// quote is optional: requiring it takes quadratic time on text without one.
+var loggedURL = regexp.MustCompile(`(?i)"[a-z][a-z0-9+.-]*://(?:[^"\\\n]|\\.)*"?|\b[a-z][a-z0-9+.-]*://[^\s"]+`)
 
 func redactURLs(s string) string {
 	return loggedURL.ReplaceAllStringFunc(s, func(m string) string {
