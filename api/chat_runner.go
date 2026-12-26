@@ -679,6 +679,9 @@ func (r *Runner) start(ctx context.Context, id, model, agent, systemPrompt strin
 			c.Health = &ChatHealth{}
 		}
 		c.Health.RequestedModel, c.Health.Model, c.Health.ModelMismatch = model, "", false
+		if fb := c.Health.Fallback; fb != nil && modelID(model) == modelID(fb.FallbackModel) {
+			c.Health.Fallback = nil
+		}
 		clearStaleHealth(c.Health, time.Now())
 	}); err != nil {
 		slog.Error("storing requested model", "conversation", id, "err", err)
@@ -1494,11 +1497,7 @@ var modelFamilies = map[string]bool{"opus": true, "sonnet": true, "haiku": true,
 // resolve, or a model name that is not a claude- ID (as a gateway may
 // report), is never flagged.
 func modelMismatch(requested, actual string) bool {
-	trim := func(m string) string {
-		m, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(m)), "[")
-		return m
-	}
-	req, act := trim(requested), trim(actual)
+	req, act := modelID(requested), modelID(actual)
 	rest, ok := strings.CutPrefix(act, "claude-")
 	if req == "" || !ok {
 		return false
@@ -1511,6 +1510,12 @@ func modelMismatch(requested, actual string) bool {
 		return req != act
 	}
 	return false
+}
+
+// modelID is a model name without its context suffix, such as [1m].
+func modelID(name string) string {
+	id, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(name)), "[")
+	return id
 }
 
 func flattenContent(raw json.RawMessage) string {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -169,5 +170,19 @@ func TestLocalFallbackIsNotTheConversations(t *testing.T) {
 	h = newRefusalHarness(t)
 	if got := h.feed(initLine, strings.Replace(sessionFallback, `"scope":"session",`, "", 1)); got.Fallback == nil {
 		t.Error("a fallback without a scope is not the session's")
+	}
+}
+
+func TestPickingTheFallbackModelClearsItsBadge(t *testing.T) {
+	for model, want := range map[string]bool{"claude-opus-4-8": false, "claude-opus-4-8[1m]": false, "claude-opus-5-5": true, "opus": true} {
+		h := newRefusalHarness(t)
+		h.feed(initLine, sessionFallback, cleanLine)
+		if err := h.r.Start(context.Background(), h.id, model, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		c, _ := h.store.Get(h.id)
+		if got := c.Health.Fallback != nil; got != want {
+			t.Errorf("badge kept after picking %s = %v, want %v", model, got, want)
+		}
 	}
 }

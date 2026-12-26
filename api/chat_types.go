@@ -79,8 +79,8 @@ type ChatHealth struct {
 	// not of a subagent's.
 	Refusal string `json:"refusal,omitempty"`
 	// Fallback stays until a top-level message comes from a model other than
-	// the fallback one: a clean result does not end it, since the session
-	// keeps answering on the fallback model.
+	// the fallback one, or the operator picks the fallback one: a clean result
+	// does not end it, since the session keeps answering on the fallback model.
 	Fallback *ChatModelFallback `json:"fallback,omitempty"`
 }
 
