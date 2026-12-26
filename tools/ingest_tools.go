@@ -35,6 +35,9 @@ func makeIngestScannerOutput(store Store, taskID, explorationID int64) Tool {
 			"output":  str("the scanner output to parse"),
 		}, "scanner", "output"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			if taskID <= 0 {
+				return errResult("ingest_scanner_output requires a task context"), nil
+			}
 			var a struct {
 				Scanner string `json:"scanner"`
 				Output  string `json:"output"`
@@ -217,6 +220,9 @@ func makeIngestMasscan(store Store, taskID int64) Tool {
 			"data":   str("the masscan output to parse"),
 		}, "format", "data"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
+			if taskID <= 0 {
+				return errResult("ingest_masscan requires a task context"), nil
+			}
 			var a struct {
 				Format string `json:"format"`
 				Data   string `json:"data"`

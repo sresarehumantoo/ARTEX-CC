@@ -2927,7 +2927,7 @@
   },
   {
    "name": "import_engagement",
-   "description": "Import a previously exported engagement from JSON. Creates a new engagement with all the imported data (assets, graph, findings, credentials, coverage, scope). An asset already in the database keeps its stored values and gains only the ones it lacks, including missing auth, params and technologies entries. command_captures metadata is not imported into the capture store and does not verify facts. Returns the new task_id and exploration_id.",
+   "description": "Import a previously exported engagement from JSON. Creates a new engagement with all the imported data (assets, graph, findings, credentials, coverage, scope). Its assets are its own, also where another engagement has the same ones. Entries for one asset repeated in the file are merged: the first value given is kept, and auth, params and technologies entries are added up. command_captures metadata is not imported into the capture store and does not verify facts. Returns the new task_id and exploration_id.",
    "read_only": false,
    "category": "engagement",
    "schema": {

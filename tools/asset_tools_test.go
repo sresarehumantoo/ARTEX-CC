@@ -16,6 +16,7 @@ type assetMockStore struct {
 	listTotal    int
 	listErr      error
 	companies    []Company
+	companyTask  int64
 	companiesErr error
 	scopeErr     error
 	scopeAdded   int
@@ -38,7 +39,8 @@ func (m *assetMockStore) ListAssets(_ context.Context, _ AssetFilter) ([]Asset, 
 	return m.listAssets, m.listTotal, m.listErr
 }
 
-func (m *assetMockStore) ListCompanies(_ context.Context, _ int64) ([]Company, error) {
+func (m *assetMockStore) ListCompanies(_ context.Context, taskID int64) ([]Company, error) {
+	m.companyTask = taskID
 	return m.companies, m.companiesErr
 }
 
@@ -799,13 +801,30 @@ func TestInsertAssetsOutOfScopeRedactsUserinfo(t *testing.T) {
 	}
 }
 
+func TestListCompaniesCountsForTheEngagement(t *testing.T) {
+	t.Parallel()
+	ms := &assetMockStore{}
+	reg := NewRegistry()
+	RegisterAssetTools(reg, ms, 7)
+	tool, _ := reg.Lookup("list_companies")
+	if r, err := tool.Run(context.Background(), json.RawMessage(`{}`)); err != nil || r.IsError {
+		t.Fatalf("%s, %v", r.Content, err)
+	}
+	if ms.companyTask != 7 {
+		t.Errorf("counted for engagement %d, want 7", ms.companyTask)
+	}
+}
+
 func TestAssetToolsNeedAnEngagement(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()
 	RegisterAssetTools(reg, &assetMockStore{inScope: true}, 0)
+	RegisterIngestTools(reg, &assetMockStore{inScope: true}, 0, 0)
 	for name, in := range map[string]string{
-		"insert_assets": `{"assets":[{"type":"ip","ip":"192.0.2.1"}]}`,
-		"list_assets":   `{"dsl":"ip=192"}`,
+		"insert_assets":         `{"assets":[{"type":"ip","ip":"192.0.2.1"}]}`,
+		"list_assets":           `{"dsl":"ip=192"}`,
+		"ingest_scanner_output": `{"scanner":"httpx","output":"{\"url\":\"http://192.0.2.1/\"}"}`,
+		"ingest_masscan":        `{"output":"[]"}`,
 	} {
 		tool, _ := reg.Lookup(name)
 		r, err := tool.Run(context.Background(), json.RawMessage(in))

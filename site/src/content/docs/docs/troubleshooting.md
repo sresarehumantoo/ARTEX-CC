@@ -51,7 +51,7 @@ Since each engagement has its own assets, logins recorded on an asset that sever
 
 ## Passwords `cannot be decrypted` after changing `ARTEX_CREDENTIAL_KEY`
 
-Stored passwords stay encrypted with the key they were saved under. Set the old key as `ARTEX_CREDENTIAL_KEY_PREVIOUS` and restart `serve`, then [rotate the key](/docs/configuration/#rotating-the-key).
+Stored passwords and asset logins stay encrypted with the key they were saved under. A password that cannot be read shows a `password_error`, and an asset with such logins an `auth_error`. Set the old key as `ARTEX_CREDENTIAL_KEY_PREVIOUS` and restart `serve`, then [rotate the key](/docs/configuration/#rotating-the-key).
 
 ## HTTPS through the proxy fails with certificate errors
 

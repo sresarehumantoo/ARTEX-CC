@@ -247,6 +247,35 @@ func TestImportEngagementReportsCredentialsWithoutPassword(t *testing.T) {
 	}
 }
 
+func TestImportEngagementReportsUnreadableAssetLogins(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	RegisterExportTools(reg, &exportMockStore{importTask: 10, importExpl: 20}, 1, 1)
+	tool, _ := reg.Lookup("import_engagement")
+	for _, tc := range []struct {
+		data string
+		want []string
+	}{
+		{`"assets":[{"extra":{"auth":[{"p":1}]}},{}]`, nil},
+		{`"assets":[{"extra":{"auth_error":"2 of 3 logins cannot be decrypted: x"}},{"extra":{"auth_error":"1 of 1 logins cannot be decrypted: x"}}]`, []string{"logins the export could not read: 3;"}},
+		{`"credentials":[{"username":"b"}],"assets":[{"extra":{"auth_error":"1 of 1 logins"}}]`, []string{"no readable password: 1;", "could not read: 1;"}},
+	} {
+		in, _ := json.Marshal(map[string]string{"data": `{"version":1,` + tc.data + `}`})
+		r, err := tool.Run(context.Background(), in)
+		if err != nil || r.IsError {
+			t.Fatalf("import: %v %s", err, r.Content)
+		}
+		if strings.Contains(r.Content, `"warning"`) != (tc.want != nil) {
+			t.Errorf("%s: %s", tc.data, r.Content)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(r.Content, w) {
+				t.Errorf("%s: %s, want a warning with %q", tc.data, r.Content, w)
+			}
+		}
+	}
+}
+
 func TestImportEngagementEmptyData(t *testing.T) {
 	t.Parallel()
 	ms := &exportMockStore{}

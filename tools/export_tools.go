@@ -74,7 +74,7 @@ func makeImportEngagement(store Store) Tool {
 		Category: CategoryReporting,
 		Description: "Import a previously exported engagement from JSON. " +
 			"Creates a new engagement with all the imported data (assets, graph, findings, credentials, coverage, scope). " +
-			"An asset already in the database keeps its stored values and gains only the ones it lacks, including missing auth, params and technologies entries. " +
+			"Its assets are its own, also where another engagement has the same ones. Entries for one asset repeated in the file are merged: the first value given is kept, and auth, params and technologies entries are added up. " +
 			"command_captures metadata is not imported into the capture store and does not verify facts. " +
 			"Returns the new task_id and exploration_id.",
 		Schema: obj(map[string]any{
@@ -112,8 +112,24 @@ func makeImportEngagement(store Store) Tool {
 					noPassword++
 				}
 			}
+			noLogin := 0
+			for _, a := range export.Assets {
+				extra, _ := a["extra"].(map[string]any)
+				if msg, ok := extra["auth_error"].(string); ok {
+					n := 1
+					_, _ = fmt.Sscanf(msg, "%d of", &n)
+					noLogin += n
+				}
+			}
+			var warnings []string
 			if noPassword > 0 {
-				out["warning"] = fmt.Sprintf("credentials in the export with no readable password: %d; they were imported without one; use save_task_credential to record the missing passwords", noPassword)
+				warnings = append(warnings, fmt.Sprintf("credentials in the export with no readable password: %d; they were imported without one; use save_task_credential to record the missing passwords", noPassword))
+			}
+			if noLogin > 0 {
+				warnings = append(warnings, fmt.Sprintf("asset logins the export could not read: %d; they were not imported; use insert_assets to record them again in auth", noLogin))
+			}
+			if len(warnings) > 0 {
+				out["warning"] = strings.Join(warnings, ". ")
 			}
 			return jsonResult(out)
 		},
