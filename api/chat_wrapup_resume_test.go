@@ -323,7 +323,7 @@ func TestSeveralWindDownsResumeWithinTheLimit(t *testing.T) {
 	h.r.SetSettings(func() LLMSettings {
 		s := defaultLLMSettings()
 		s.MaxConversations = 2
-		s.WrapupSettings.Resume = true
+		s.Resume = true
 		return s
 	})
 	h.tick(61*time.Minute + time.Second)
@@ -480,7 +480,7 @@ func TestSeveralHeldConversationsGoOnWithinTheLimit(t *testing.T) {
 	h.r.SetSettings(func() LLMSettings {
 		s := defaultLLMSettings()
 		s.MaxConversations = 2
-		s.WrapupSettings.Resume = true
+		s.Resume = true
 		return s
 	})
 	h.tick(61*time.Minute + time.Second)
