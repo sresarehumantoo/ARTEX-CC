@@ -31,6 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Dashboard's Finding Timeline, which covered only the activity it had loaded. Findings keeps its timeline.
 
 ### Fixed
+- Deleting conversations in the web UI works again. The per-conversation menu and multi-select both send one `DELETE /api/conversations` request, which had no route and failed silently; the route now removes each id and returns 204.
 - Typing `@` in the chat composer no longer crashes the page in current Chrome.
 - Chat drafts are kept per conversation, and reading back through a transcript is no longer interrupted by new output. Long transcripts stay responsive.
 - A message sent while Claude was working now shows the conversation as running during its own turn. It showed as idle, so a wrap-up did not count it as busy.

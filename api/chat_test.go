@@ -875,6 +875,37 @@ func TestChatDeleteBadID(t *testing.T) {
 	}
 }
 
+func TestChatDeleteConversationsBulk(t *testing.T) {
+	srv, _ := newChatTestServer(t, newMockRunner(true))
+	a := createConv(t, srv.URL)
+	b := createConv(t, srv.URL)
+	c := createConv(t, srv.URL)
+
+	ids := []string{a.ID, b.ID, "00000000-0000-0000-0000-000000000000"}
+	resp, body := doJSON(t, "DELETE", srv.URL+"/api/conversations", map[string][]string{"ids": ids})
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("bulk delete: %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = doJSON(t, "GET", srv.URL+"/api/conversations", nil)
+	var list []Conversation
+	json.Unmarshal(body, &list)
+	if resp.StatusCode != 200 || len(list) != 1 || list[0].ID != c.ID {
+		t.Fatalf("after bulk delete, want only %s left, got: %s", c.ID, body)
+	}
+}
+
+func TestChatDeleteConversationsBadBody(t *testing.T) {
+	srv, _ := newChatTestServer(t, nil)
+	req, _ := http.NewRequest("DELETE", srv.URL+"/api/conversations", strings.NewReader("{invalid"))
+	req.Header.Set("Content-Type", "application/json")
+	r, _ := http.DefaultClient.Do(req)
+	r.Body.Close()
+	if r.StatusCode != 400 {
+		t.Fatalf("bad body: %d", r.StatusCode)
+	}
+}
+
 func TestChatStreamBadID(t *testing.T) {
 	srv, _ := newChatTestServer(t, nil)
 	resp, _ := doJSON(t, "GET", srv.URL+"/api/conversations/not-a-uuid/stream", nil)
