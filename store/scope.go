@@ -908,7 +908,7 @@ func parseScopeCheckRule(kind, domain, netStr string) *scopeCheckRule {
 				return skipBroadRule(domain, err)
 			}
 			d := asciiHost(domain)
-			return &scopeCheckRule{domain: d, registered: audit.RegisteredDomain(strings.TrimPrefix(d, "*.")), raw: domain}
+			return &scopeCheckRule{domain: d, registered: audit.RegisteredDomain(d), raw: domain}
 		}
 	case "ip", "cidr":
 		if netStr != "" {
