@@ -75,7 +75,7 @@ func TestExportImportScopeAndCompanies(t *testing.T) {
 		t.Fatalf("company was not recreated: id %d", newCompanyID)
 	}
 	var assetCompany sql.NullInt64
-	if err := s.QueryRowContext(ctx, `SELECT company_id FROM assets WHERE id = $1`, assetID).Scan(&assetCompany); err != nil {
+	if err := s.QueryRowContext(ctx, `SELECT company_id FROM assets WHERE task_id = $1`, newTaskID).Scan(&assetCompany); err != nil {
 		t.Fatal(err)
 	}
 	if assetCompany.Int64 != newCompanyID {
@@ -223,11 +223,12 @@ func TestImportServiceWithoutTechnologies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := s.ImportEngagementData(ctx, &decoded); err != nil {
+	newTask, _, err := s.ImportEngagementData(ctx, &decoded)
+	if err != nil {
 		t.Fatalf("ImportEngagementData: %v", err)
 	}
 	var empty bool
-	if err := s.QueryRowContext(ctx, `SELECT technologies = '{}' FROM assets WHERE url = $1`, url).Scan(&empty); err != nil {
+	if err := s.QueryRowContext(ctx, `SELECT technologies = '{}' FROM assets WHERE task_id = $1 AND url = $2`, newTask, url).Scan(&empty); err != nil {
 		t.Fatal(err)
 	}
 	if !empty {

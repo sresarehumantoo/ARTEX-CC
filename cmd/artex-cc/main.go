@@ -668,6 +668,21 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
+	if err := s.BackfillFindingFingerprints(ctx); err != nil {
+		slog.Error("failed to backfill finding fingerprints", "err", err)
+		os.Exit(1)
+	}
+
+	setAside, err := s.CountSetAside(ctx)
+	if err != nil {
+		slog.Error("failed to count the set-aside assets", "err", err)
+		os.Exit(1)
+	}
+	if setAside.Entries > 0 {
+		slog.Warn("asset logins and details from before engagements had their own assets are set aside, as nothing says which engagement they belong to. "+
+			"They stay in the database, and no tool, page or export shows them", "entries", setAside.Entries, "logins", setAside.Logins)
+	}
+
 	if v := os.Getenv("ARTEX_INTENT_LEASE"); v != "" {
 		lease, err := tools.ParseIntentLease(v)
 		if err != nil {

@@ -8,13 +8,13 @@ import (
 	"time"
 )
 
-func insertRawAsset(t *testing.T, s *Store, typ, serviceType, method, url string, taskIDs []int64) int64 {
+func insertRawAsset(t *testing.T, s *Store, typ, serviceType, method, url string, taskID int64) int64 {
 	t.Helper()
 	var id int64
 	err := s.QueryRowContext(context.Background(), `
-		INSERT INTO assets (type, service_type, method, url, task_ids)
-		VALUES ($1, NULLIF($2,''), NULLIF($3,''), $4, $5::bigint[]) RETURNING id`,
-		typ, serviceType, method, url, taskIDs).Scan(&id)
+		INSERT INTO assets (type, service_type, method, url, task_id)
+		VALUES ($1, NULLIF($2,''), NULLIF($3,''), $4, $5) RETURNING id`,
+		typ, serviceType, method, url, taskID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert asset %q: %v", url, err)
 	}
@@ -52,13 +52,14 @@ func TestBackfillAssetURLs(t *testing.T) {
 	h := fmt.Sprintf("bf%d", time.Now().UnixNano())
 
 	withCreds := insertRawAsset(t, s, AssetService, "http", "",
-		"HTTP://admin:s%40cret@Box."+h+".Example.com:80/Login?x=1", []int64{taskID, otherTask})
-	insertRawAsset(t, s, AssetService, "http", "", "http://dup."+h+".example.com/", []int64{taskID})
-	caseDup := insertRawAsset(t, s, AssetService, "http", "", "http://u:p@DUP."+h+".example.com/", []int64{taskID})
-	insertRawAsset(t, s, AssetService, "http", "", "http://same."+h+".example.com/", []int64{taskID})
-	fullDup := insertRawAsset(t, s, AssetService, "http", "", "http://x:y@same."+h+".example.com/", []int64{taskID})
+		"HTTP://admin:s%40cret@Box."+h+".Example.com:80/Login?x=1", taskID)
+	otherCreds := insertRawAsset(t, s, AssetService, "http", "", "http://u:p@BOX."+h+".example.com/", otherTask)
+	insertRawAsset(t, s, AssetService, "http", "", "http://dup."+h+".example.com/", taskID)
+	caseDup := insertRawAsset(t, s, AssetService, "http", "", "http://u:p@DUP."+h+".example.com/", taskID)
+	insertRawAsset(t, s, AssetService, "http", "", "http://same."+h+".example.com/", taskID)
+	fullDup := insertRawAsset(t, s, AssetService, "http", "", "http://x:y@same."+h+".example.com/", taskID)
 	endpoint := insertRawAsset(t, s, AssetEndpoint, "", "GET",
-		"https://svc:pw@EP."+h+".example.com:443/api", []int64{taskID, 1 << 40})
+		"https://svc:pw@EP."+h+".example.com:443/api", taskID)
 
 	rerunAssetURLBackfill(t, s)
 
@@ -69,6 +70,7 @@ func TestBackfillAssetURLs(t *testing.T) {
 		{withCreds, "http://box." + h + ".example.com/Login?x=1"},
 		{caseDup, "http://DUP." + h + ".example.com/"},
 		{fullDup, "http://x:y@same." + h + ".example.com/"},
+		{otherCreds, "http://box." + h + ".example.com/"},
 		{endpoint, "https://ep." + h + ".example.com/api"},
 	}
 	for _, c := range checks {

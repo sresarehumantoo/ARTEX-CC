@@ -43,7 +43,7 @@ func TestExportEngagementData(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "type", "domain", "root_domain", "ip", "port",
 			"url", "service_type", "service_name", "bundle_id",
-			"app_name", "method", "technologies", "extra",
+			"app_name", "method", "technologies", "extra", "auth",
 			"company_id", "company_source",
 		}).AddRow(
 			int64(100), "root_domain",
@@ -52,7 +52,7 @@ func TestExportEngagementData(t *testing.T) {
 			sql.NullString{}, sql.NullInt32{},
 			sql.NullString{}, sql.NullString{}, sql.NullString{},
 			sql.NullString{}, sql.NullString{}, sql.NullString{},
-			"{}", []byte("{}"),
+			"{}", []byte("{}"), "{}",
 			nil, "explicit",
 		))
 

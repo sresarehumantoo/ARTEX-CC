@@ -305,9 +305,9 @@ func (p *dslParser) parseComparison(field, op string) (string, error) {
 		param := p.addParam(n)
 		switch op {
 		case "=", "==":
-			return param + " = ANY(task_ids)", nil
+			return "task_id = " + param, nil
 		case "!=":
-			return "NOT (" + param + " = ANY(task_ids))", nil
+			return "task_id != " + param, nil
 		default:
 			return "", fmt.Errorf("operator %s not supported for task_id", op)
 		}

@@ -143,8 +143,9 @@ func TestListAssetsDSL(t *testing.T) {
 	}
 
 	list, _, err := s.ListAssets(ctx, tools.AssetFilter{
-		DSL:   "type=service domain=example",
-		Limit: 10,
+		TaskID: taskID,
+		DSL:    "type=service domain=example",
+		Limit:  10,
 	})
 	if err != nil {
 		t.Fatalf("ListAssets DSL: %v", err)
@@ -906,13 +907,13 @@ func TestListAssetsNumericExclusionKeepsNull(t *testing.T) {
 	taskID, _ := testEngagement(t, s, "dsl-numeric-null")
 
 	var withField, withoutField int64
-	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_ids,url,service_type,port,status_code)
-		VALUES ('service',ARRAY[$1::bigint],$2,'http',80,404) RETURNING id`,
+	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_id,url,service_type,port,status_code)
+		VALUES ('service',$1,$2,'http',80,404) RETURNING id`,
 		taskID, fmt.Sprintf("http://a.dsl-null-%d.invalid/", taskID)).Scan(&withField); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_ids,url,service_type)
-		VALUES ('service',ARRAY[$1::bigint],$2,'http') RETURNING id`,
+	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_id,url,service_type)
+		VALUES ('service',$1,$2,'http') RETURNING id`,
 		taskID, fmt.Sprintf("http://b.dsl-null-%d.invalid/", taskID)).Scan(&withoutField); err != nil {
 		t.Fatal(err)
 	}
@@ -949,8 +950,8 @@ func TestListAssetsFindsPageTitleAndStatusCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	var malformed int64
-	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_ids,url,service_type,extra)
-		VALUES ('service',ARRAY[$1::bigint],$2,'http','{"status_code":"n/a","page_title":null}') RETURNING id`,
+	if err := s.QueryRowContext(ctx, `INSERT INTO assets(type,task_id,url,service_type,extra)
+		VALUES ('service',$1,$2,'http','{"status_code":"n/a","page_title":null}') RETURNING id`,
 		taskID, fmt.Sprintf("http://c.dsl-extra-%d.invalid/", taskID)).Scan(&malformed); err != nil {
 		t.Fatal(err)
 	}

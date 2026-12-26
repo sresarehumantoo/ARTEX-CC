@@ -138,7 +138,7 @@ func TestAssetToTools(t *testing.T) {
 		Extra:        json.RawMessage(`{"custom":"value"}`),
 	}
 
-	ta := assetToTools(a)
+	ta := (&Store{}).assetToTools(a)
 	if ta.ID != 1 {
 		t.Errorf("ID = %d, want 1", ta.ID)
 	}
@@ -168,7 +168,7 @@ func TestAssetToTools(t *testing.T) {
 func TestAssetToToolsMinimal(t *testing.T) {
 	t.Parallel()
 	a := Asset{ID: 5, Type: AssetIP, IP: "1.2.3.4"}
-	ta := assetToTools(a)
+	ta := (&Store{}).assetToTools(a)
 	if ta.Data["ip"] != "1.2.3.4" {
 		t.Errorf("Data[ip] = %v, want 1.2.3.4", ta.Data["ip"])
 	}
@@ -270,77 +270,6 @@ func TestStringArrayScan(t *testing.T) {
 	}
 	if len(a) != 1 || a[0] != "a" {
 		t.Errorf("Scan(string) = %v, want [a]", a)
-	}
-
-	err := a.Scan(42)
-	if err == nil {
-		t.Error("expected error for unsupported type")
-	}
-}
-
-func TestInt64ArrayParsePostgresArray(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		input string
-		want  []int64
-	}{
-		{"empty braces", "{}", nil},
-		{"empty string", "", nil},
-		{"single", "{42}", []int64{42}},
-		{"multiple", "{1,2,3}", []int64{1, 2, 3}},
-		{"with spaces", "{ 1 , 2 , 3 }", []int64{1, 2, 3}},
-		{"with NULL", "{1,NULL,3}", []int64{1, 3}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var a int64Array
-			if err := a.parsePostgresArray(tt.input); err != nil {
-				t.Fatalf("parsePostgresArray(%q): %v", tt.input, err)
-			}
-			if !int64SliceEqual([]int64(a), tt.want) {
-				t.Errorf("parsePostgresArray(%q) = %v, want %v", tt.input, a, tt.want)
-			}
-		})
-	}
-}
-
-func TestInt64ArrayParseInvalid(t *testing.T) {
-	t.Parallel()
-	var a int64Array
-	err := a.parsePostgresArray("not-an-array")
-	if err == nil {
-		t.Error("expected error for invalid format")
-	}
-
-	err = a.parsePostgresArray("{abc}")
-	if err == nil {
-		t.Error("expected error for non-numeric value")
-	}
-}
-
-func TestInt64ArrayScan(t *testing.T) {
-	t.Parallel()
-	var a int64Array
-	if err := a.Scan(nil); err != nil {
-		t.Fatalf("Scan(nil): %v", err)
-	}
-	if a != nil {
-		t.Errorf("Scan(nil) = %v, want nil", a)
-	}
-
-	if err := a.Scan([]byte("{10,20}")); err != nil {
-		t.Fatalf("Scan([]byte): %v", err)
-	}
-	if len(a) != 2 || a[0] != 10 || a[1] != 20 {
-		t.Errorf("Scan([]byte) = %v, want [10, 20]", a)
-	}
-
-	if err := a.Scan("{5}"); err != nil {
-		t.Fatalf("Scan(string): %v", err)
-	}
-	if len(a) != 1 || a[0] != 5 {
-		t.Errorf("Scan(string) = %v, want [5]", a)
 	}
 
 	err := a.Scan(42)
@@ -517,22 +446,36 @@ func TestRecordingAssetAgain(t *testing.T) {
 			}
 			id = record(tt.second)
 			exportTask, _ := testEngagement(t, s, "record-again-export")
-			if _, err := s.ExecContext(ctx, `UPDATE assets SET task_ids = ARRAY[$2::bigint] WHERE id = $1`, id, exportTask); err != nil {
+			if _, err := s.ExecContext(ctx, `UPDATE assets SET task_id = $2 WHERE id = $1`, id, exportTask); err != nil {
 				t.Fatal(err)
 			}
 			export, err := s.ExportEngagementData(ctx, exportTask)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.ExecContext(ctx, `DELETE FROM assets WHERE id = $1`, id); err != nil {
-				t.Fatal(err)
-			}
 			id = record(tt.first)
-			if _, _, err := s.ImportEngagementData(ctx, export); err != nil {
-				t.Fatal(err)
+			for _, a := range export.Assets {
+				importAsset(t, s, taskID, a)
 			}
 			check("import", id, tt.imported)
 		})
+	}
+}
+
+// importAsset records an exported asset the way an import does, for an
+// engagement that may have it already.
+func importAsset(t *testing.T, s *Store, taskID int64, a map[string]any) {
+	t.Helper()
+	tx, err := s.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err := s.insertAssetReturningID(tx, taskID, exportMapToAssetInput(a), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -553,8 +496,9 @@ func TestRecordingAssetAgainAppendsAuthAndParams(t *testing.T) {
 			t.Run(name+", "+how, func(t *testing.T) {
 				url := fmt.Sprintf("http://append-lists-%d-%d.invalid/", taskID, time.Now().UnixNano())
 				var id int64
-				if err := s.QueryRowContext(ctx, `INSERT INTO assets(type, service_type, url, task_ids, extra)
-					VALUES ('service', 'http', $1, ARRAY[$2::bigint], $3::jsonb || jsonb_build_object('params', $3::jsonb->'auth')) RETURNING id`,
+				if err := s.QueryRowContext(ctx, `INSERT INTO assets(type, service_type, url, task_id, extra, auth)
+					VALUES ('service', 'http', $1, $2, jsonb_build_object('params', $3::jsonb->'auth'),
+						ARRAY(SELECT e::text FROM jsonb_array_elements('[]'::jsonb || ($3::jsonb->'auth')) e WHERE e <> 'null')) RETURNING id`,
 					url, taskID, tt.stored).Scan(&id); err != nil {
 					t.Fatal(err)
 				}
@@ -567,9 +511,7 @@ func TestRecordingAssetAgainAppendsAuthAndParams(t *testing.T) {
 					if how == "insert" {
 						_, err = s.InsertAsset(ctx, taskID, tools.AssetInput{Type: AssetService, URL: url, Auth: entries, Params: entries})
 					} else {
-						_, _, err = s.ImportEngagementData(ctx, &tools.EngagementExport{Version: 1, Goal: "append lists", Assets: []map[string]any{
-							{"type": AssetService, "service_type": "http", "url": url, "extra": map[string]any{"auth": entries, "params": entries}},
-						}})
+						importAsset(t, s, taskID, map[string]any{"type": AssetService, "service_type": "http", "url": url, "extra": map[string]any{"auth": entries, "params": entries}})
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -577,7 +519,7 @@ func TestRecordingAssetAgainAppendsAuthAndParams(t *testing.T) {
 				}
 				var auth, params string
 				var ok bool
-				if err := s.QueryRowContext(ctx, `SELECT extra->>'auth', extra->>'params', extra->'auth' = $2::jsonb AND extra->'params' = $2::jsonb
+				if err := s.QueryRowContext(ctx, `SELECT auth::text, extra->>'params', auth::jsonb[] = ARRAY(SELECT jsonb_array_elements($2::jsonb)) AND extra->'params' = $2::jsonb
 					FROM assets WHERE id = $1`, id, tt.want).Scan(&auth, &params, &ok); err != nil {
 					t.Fatal(err)
 				}

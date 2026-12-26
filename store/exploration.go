@@ -132,7 +132,7 @@ func (s *Store) AddFact(ctx context.Context, explorationID, intentID int64, payl
 // task of explorationID, which list_assets lists for it.
 func engagementAssetIDs(ctx context.Context, tx *sql.Tx, explorationID int64, ids []int64) (map[int64]bool, error) {
 	return queryIDs(ctx, tx,
-		`SELECT a.id FROM assets a JOIN tasks t ON t.id = ANY(a.task_ids) WHERE a.id = ANY($1) AND t.exploration_id = $2`,
+		`SELECT a.id FROM assets a JOIN tasks t ON t.id = a.task_id WHERE a.id = ANY($1) AND t.exploration_id = $2`,
 		ids, explorationID)
 }
 

@@ -338,8 +338,17 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		if _, done := applied[m.version]; done {
 			continue
 		}
+		var split int64
+		if m.version == engagementAssetsMigration {
+			if split, err = announceEngagementAssets(ctx, conn); err != nil {
+				return fmt.Errorf("migration %04d (%s): %w", m.version, m.name, err)
+			}
+		}
 		if err := applyMigration(ctx, conn, m); err != nil {
 			return fmt.Errorf("migration %04d (%s): %w", m.version, m.name, err)
+		}
+		if split > 0 {
+			reportEngagementAssets(ctx, conn, split)
 		}
 	}
 	return nil

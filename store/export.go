@@ -235,15 +235,15 @@ func (s *Store) exportConstraints(ctx context.Context, explorationID int64) ([]m
 }
 
 // engagementCompanies selects the companies task $1 names itself. An asset's
-// company can be another engagement's client, since assets are shared.
+// company can be one the engagement does not name, which the export then lacks.
 const engagementCompanies = `SELECT company_id FROM task_scope WHERE task_id = $1 UNION SELECT company_id FROM tasks WHERE id = $1`
 
 func (s *Store) exportAssets(ctx context.Context, taskID int64) ([]map[string]any, error) {
 	rows, err := s.QueryContext(ctx,
 		`SELECT id, type, domain, root_domain, ip, port, url, service_type, service_name,
-			bundle_id, app_name, method, technologies, extra,
+			bundle_id, app_name, method, technologies, extra, auth,
 			CASE WHEN company_id IN (`+engagementCompanies+`) THEN company_id END, company_source
-		 FROM assets WHERE $1 = ANY(task_ids)
+		 FROM assets WHERE task_id = $1
 		 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -257,12 +257,12 @@ func (s *Store) exportAssets(ctx context.Context, taskID int64) ([]map[string]an
 		var domain, rootDomain, ip, svcType, svcName, bundleID, appName, method sql.NullString
 		var urlVal sql.NullString
 		var port sql.NullInt32
-		var technologies stringArray
+		var technologies, auth stringArray
 		var extra []byte
 		var companyID sql.NullInt64
 		var companySource string
 		if err := rows.Scan(&id, &assetType, &domain, &rootDomain, &ip, &port,
-			&urlVal, &svcType, &svcName, &bundleID, &appName, &method, &technologies, &extra,
+			&urlVal, &svcType, &svcName, &bundleID, &appName, &method, &technologies, &extra, &auth,
 			&companyID, &companySource); err != nil {
 			return nil, err
 		}
@@ -304,11 +304,13 @@ func (s *Store) exportAssets(ctx context.Context, taskID int64) ([]map[string]an
 		if len(technologies) > 0 {
 			m["technologies"] = []string(technologies)
 		}
-		if len(extra) > 0 && string(extra) != "{}" {
-			var e map[string]any
-			if json.Unmarshal(extra, &e) == nil && len(e) > 0 {
-				m["extra"] = e
-			}
+		var e map[string]any
+		if json.Unmarshal(extra, &e) != nil || e == nil {
+			e = map[string]any{}
+		}
+		s.putAssetAuth(e, taskID, id, auth)
+		if len(e) > 0 {
+			m["extra"] = e
 		}
 		out = append(out, m)
 	}
@@ -737,7 +739,7 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 	for _, a := range data.Assets {
 		oldID := exportMapInt64(a, "id")
 		input := exportMapToAssetInput(a)
-		id, err := insertAssetReturningID(tx, taskID, input, true)
+		id, err := s.insertAssetReturningID(tx, taskID, input, true)
 		if err != nil {
 			return 0, 0, fmt.Errorf("import asset (old id %d): %w", oldID, err)
 		}

@@ -54,14 +54,14 @@ func TestDeleteAssetsByHostMock_Trimming(t *testing.T) {
 
 func assetSelectColumns() []string {
 	return []string{
-		"id", "type", "company_id", "task_ids",
+		"id", "type", "company_id", "task_id",
 		"domain", "root_domain", "ip", "c_segment", "port",
 		"icp", "bound_domains",
 		"record_type", "record_value",
 		"bundle_id", "app_name", "category", "app_description", "app_icp",
 		"url", "service_type", "service_name",
 		"favicon_mmh3", "status_code", "content_length", "page_title",
-		"technologies", "method", "extra",
+		"technologies", "method", "extra", "auth",
 		"created_at", "last_seen", "updated_at",
 	}
 }
@@ -74,14 +74,14 @@ func TestListAssets_ByID(t *testing.T) {
 	mock.ExpectQuery("SELECT .+ FROM assets WHERE id = ").
 		WithArgs(int64(42), int64(0)).
 		WillReturnRows(sqlmock.NewRows(assetSelectColumns()).AddRow(
-			int64(42), "root_domain", nil, "{1}",
+			int64(42), "root_domain", nil, int64(1),
 			"example.com", "example.com", "", nil, nil,
 			"", "{}",
 			"", "{}",
 			"", "", "", "", "",
 			"", "", "",
 			"", nil, nil, "",
-			"{}", "", []byte("{}"),
+			"{}", "", []byte("{}"), "{}",
 			now, now, now,
 		))
 
@@ -108,14 +108,14 @@ func TestListAssets_ByIDs(t *testing.T) {
 	rows := sqlmock.NewRows(assetSelectColumns())
 	for _, id := range []int64{1, 2} {
 		rows.AddRow(
-			id, "ip", nil, "{1}",
+			id, "ip", nil, int64(1),
 			"", "", "10.0.0.1", nil, nil,
 			"", "{}",
 			"", "{}",
 			"", "", "", "", "",
 			"", "", "",
 			"", nil, nil, "",
-			"{}", "", []byte("{}"),
+			"{}", "", []byte("{}"), "{}",
 			now, now, now,
 		)
 	}
@@ -148,14 +148,14 @@ func TestListAssets_WithFilters(t *testing.T) {
 	mock.ExpectQuery("SELECT .+ FROM assets").
 		WithArgs("root_domain", int64(5), 50, 0).
 		WillReturnRows(sqlmock.NewRows(assetSelectColumns()).AddRow(
-			int64(10), "root_domain", nil, "{5}",
+			int64(10), "root_domain", nil, int64(5),
 			"test.com", "test.com", "", nil, nil,
 			"", "{}",
 			"", "{}",
 			"", "", "", "", "",
 			"", "", "",
 			"", nil, nil, "",
-			"{}", "", []byte("{}"),
+			"{}", "", []byte("{}"), "{}",
 			now, now, now,
 		))
 

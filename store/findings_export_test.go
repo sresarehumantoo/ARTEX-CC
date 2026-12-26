@@ -247,7 +247,7 @@ func TestImportRemapsIntentAssetIDs(t *testing.T) {
 	}
 
 	var newAssetID int64
-	if err := s.QueryRowContext(ctx, `SELECT id FROM assets WHERE $1 = ANY(task_ids)`, newTaskID).Scan(&newAssetID); err != nil {
+	if err := s.QueryRowContext(ctx, `SELECT id FROM assets WHERE task_id = $1`, newTaskID).Scan(&newAssetID); err != nil {
 		t.Fatal(err)
 	}
 	var payloadIDs string

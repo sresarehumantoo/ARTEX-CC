@@ -234,7 +234,7 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 		total, err := queryGap(ctx, tx, assetSelectCols, from, "a.id", func(rows *sql.Rows) (int, error) {
 			found, err := scanAssets(rows)
 			for _, a := range found {
-				out = append(out, assetToTools(a))
+				out = append(out, s.assetToTools(a))
 			}
 			return len(found), err
 		}, taskID, explorationID)
@@ -254,7 +254,7 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 
 	if gaps.UntargetedAssets, gaps.Totals.UntargetedAssets, err = assets(`
 		FROM assets a
-		WHERE $1 = ANY(a.task_ids)
+		WHERE a.task_id = $1
 		  AND a.id NOT IN (
 			SELECT ea.asset_id FROM exploration_anchors ea
 			JOIN exploration_nodes en ON en.id = ea.node_id
@@ -285,7 +285,7 @@ func (s *Store) ListCoverageGaps(ctx context.Context, taskID int64, explorationI
 	}
 	if gaps.UnenrichedServices, gaps.Totals.UnenrichedServices, err = assets(`
 		FROM assets a
-		WHERE $1 = ANY(a.task_ids)
+		WHERE a.task_id = $1
 		  AND a.type = 'service'
 		  AND a.id NOT IN (
 			SELECT ea.asset_id FROM exploration_anchors ea

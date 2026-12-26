@@ -26,7 +26,7 @@ func (s *Store) ListChanges(ctx context.Context, explorationID, taskID int64, af
 			UNION ALL
 			SELECT 'asset', a.id, a.updated_at, a.created_at
 			FROM assets a
-			WHERE $2::bigint = ANY(a.task_ids)
+			WHERE a.task_id = $2
 			UNION ALL
 			SELECT 'scope', ts.id, ts.updated_at, ts.created_at
 			FROM task_scope ts
@@ -300,7 +300,7 @@ func (s *Store) changedAssets(ctx context.Context, ids []int64) (map[int64]map[s
 		return nil, err
 	}
 	for _, a := range assets {
-		t := assetToTools(a)
+		t := s.assetToTools(a)
 		out[a.ID] = map[string]any{"id": t.ID, "type": t.Type, "label": t.Label, "data": t.Data}
 	}
 	return out, nil

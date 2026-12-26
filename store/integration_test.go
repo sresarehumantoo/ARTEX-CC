@@ -1404,7 +1404,7 @@ func TestListAssetsFilter(t *testing.T) {
 	domain := fmt.Sprintf("filter-test-%d.com", os.Getpid())
 	id, _ := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "root_domain", Domain: domain})
 
-	byID, total, err := s.ListAssets(ctx, tools.AssetFilter{ID: id})
+	byID, total, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, ID: id})
 	if err != nil {
 		t.Fatalf("ListAssets by ID: %v", err)
 	}
@@ -1412,7 +1412,7 @@ func TestListAssetsFilter(t *testing.T) {
 		t.Errorf("by ID: total=%d len=%d", total, len(byID))
 	}
 
-	byIDs, _, err := s.ListAssets(ctx, tools.AssetFilter{IDs: []int64{id}})
+	byIDs, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, IDs: []int64{id}})
 	if err != nil {
 		t.Fatalf("ListAssets by IDs: %v", err)
 	}
@@ -1497,8 +1497,8 @@ func TestCountAssetsByTypeIsNotCapped(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 	if _, err := s.ExecContext(ctx, `
-		INSERT INTO assets (type, domain, root_domain, task_ids)
-		SELECT 'subdomain', 'h' || g || '.count-' || $1::bigint || '.example', 'count-' || $1::bigint || '.example', ARRAY[$1::bigint]
+		INSERT INTO assets (type, domain, root_domain, task_id)
+		SELECT 'subdomain', 'h' || g || '.count-' || $1::bigint || '.example', 'count-' || $1::bigint || '.example', $1::bigint
 		FROM generate_series(1, 1205) g`, task.ID); err != nil {
 		t.Fatalf("insert subdomains: %v", err)
 	}

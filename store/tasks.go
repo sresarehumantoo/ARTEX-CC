@@ -126,7 +126,7 @@ func (s *Store) ListEngagements(ctx context.Context) ([]tools.EngagementSummary,
 		       t.created_at,
 		       (SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id = t.exploration_id),
 		       (SELECT COUNT(*) FROM findings WHERE task_id = t.id),
-		       (SELECT COUNT(*) FROM assets WHERE t.id = ANY(task_ids)),
+		       (SELECT COUNT(*) FROM assets WHERE task_id = t.id),
 		       (SELECT CASE WHEN COUNT(*) = 0 THEN false
 		                    ELSE bool_and(state = 'met')
 		               END
@@ -215,8 +215,13 @@ func (s *Store) DeleteEngagement(ctx context.Context, taskID int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE task_id = $1`, taskID); err != nil {
 		return fmt.Errorf("delete findings: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE assets SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, taskID); err != nil {
-		return fmt.Errorf("detach assets: %w", err)
+	// What the upgrade to per-engagement assets set aside goes with the last
+	// engagement it can belong to.
+	if _, err := tx.ExecContext(ctx, `UPDATE asset_set_aside SET task_ids = array_remove(task_ids, $1) WHERE $1 = ANY(task_ids)`, taskID); err != nil {
+		return fmt.Errorf("detach set-aside assets: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM asset_set_aside WHERE task_ids = '{}' AND reason <> 'orphaned'`); err != nil {
+		return fmt.Errorf("delete set-aside assets: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, taskID); err != nil {
 		return fmt.Errorf("delete task: %w", err)
@@ -255,7 +260,7 @@ func (s *Store) EngagementActivity(ctx context.Context, explorationID int64, lim
 
 			SELECT created_at AS ts, 'asset' AS kind,
 			       type || ': ' || COALESCE(domain, ip, url, app_name, service_name, '') AS summary
-			FROM assets WHERE (SELECT id FROM task) = ANY(task_ids)
+			FROM assets WHERE task_id = (SELECT id FROM task)
 		) combined
 		ORDER BY ts DESC
 		LIMIT $2`, explorationID, limit)

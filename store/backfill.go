@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
@@ -22,10 +25,11 @@ CREATE TABLE IF NOT EXISTS store_backfills (
 const (
 	assetURLBackfill         = "asset_url_normalize"
 	credentialDomainBackfill = "credential_domain_fold"
+	fingerprintBackfill      = "finding_fingerprint_asset_ids"
 )
 
 // BackfillAssetURLs rewrites asset URLs stored before they were normalized on
-// insert, recording any stripped userinfo as credentials of the asset's tasks.
+// insert, recording any stripped userinfo as a credential of the asset's task.
 // It runs once per database and needs the credential key already set. A URL
 // whose normalized form belongs to another asset only has its userinfo
 // stripped, and is left as it is when even that collides.
@@ -41,6 +45,61 @@ func (s *Store) BackfillAssetURLs(ctx context.Context) error {
 // decrypts a password.
 func (s *Store) BackfillCredentialDomains(ctx context.Context) error {
 	return runBackfill(ctx, s.DB, credentialDomainBackfill, backfillCredentialDomains)
+}
+
+// BackfillFindingFingerprints replaces the fingerprints migration 0021 marked
+// stale because it changed the asset ids they cover. The migration cannot do
+// it: a fingerprint takes Go to compute. It runs once per database.
+func (s *Store) BackfillFindingFingerprints(ctx context.Context) error {
+	return runBackfill(ctx, s.DB, fingerprintBackfill, backfillFindingFingerprints)
+}
+
+func backfillFindingFingerprints(ctx context.Context, tx *sql.Tx) error {
+	var stale bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM findings WHERE fingerprint LIKE 'stale:%')`).Scan(&stale); err != nil || !stale {
+		return err
+	}
+	// Not a change to the finding, so list_changes must not show one.
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE findings DISABLE TRIGGER trg_findings_upd`); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, vulnclass, asset_ids, method, path, parameter, operation
+		FROM findings WHERE fingerprint LIKE 'stale:%' ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	fingerprints := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var vulnclass string
+		var rawAssets []byte
+		var loc tools.FindingLocation
+		if err := rows.Scan(&id, &vulnclass, &rawAssets, &loc.Method, &loc.Path, &loc.Parameter, &loc.Operation); err != nil {
+			return err
+		}
+		var assets []int64
+		if err := json.Unmarshal(rawAssets, &assets); err != nil {
+			return fmt.Errorf("asset ids of finding %d: %w", id, err)
+		}
+		fingerprints[id] = tools.FindingFingerprint(vulnclass, assets, loc)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(fingerprints)) {
+		// Only one live finding may hold a fingerprint, the oldest here.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE findings f SET fingerprint = CASE WHEN f.merged_into IS NULL AND NOT f.dismissed AND EXISTS (
+				SELECT 1 FROM findings o WHERE o.task_id = f.task_id AND o.fingerprint = $2 AND o.id <> f.id
+				  AND o.merged_into IS NULL AND NOT o.dismissed) THEN NULL ELSE NULLIF($2, '') END
+			WHERE f.id = $1`, id, fingerprints[id]); err != nil {
+			return fmt.Errorf("finding %d: %w", id, err)
+		}
+	}
+	_, err = tx.ExecContext(ctx, `ALTER TABLE findings ENABLE TRIGGER trg_findings_upd`)
+	return err
 }
 
 func runBackfill(ctx context.Context, db *sql.DB, name string, fn func(context.Context, *sql.Tx) error) error {
@@ -71,14 +130,14 @@ func runBackfill(ctx context.Context, db *sql.DB, name string, fn func(context.C
 }
 
 type assetURLRow struct {
-	id      int64
-	url     string
-	taskIDs []int64
+	id     int64
+	url    string
+	taskID int64
 }
 
 func (s *Store) backfillAssetURLs(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, url, ARRAY(SELECT t FROM unnest(task_ids) t WHERE EXISTS (SELECT 1 FROM tasks WHERE id = t))
+		SELECT id, url, task_id
 		FROM assets WHERE url IS NOT NULL ORDER BY id FOR UPDATE`)
 	if err != nil {
 		return err
@@ -86,13 +145,11 @@ func (s *Store) backfillAssetURLs(ctx context.Context, tx *sql.Tx) error {
 	var pending []assetURLRow
 	for rows.Next() {
 		var r assetURLRow
-		var tasks int64Array
-		if err := rows.Scan(&r.id, &r.url, &tasks); err != nil {
+		if err := rows.Scan(&r.id, &r.url, &r.taskID); err != nil {
 			rows.Close()
 			return err
 		}
 		if NormalizeAssetURL(r.url) != r.url {
-			r.taskIDs = tasks
 			pending = append(pending, r)
 		}
 	}
@@ -102,10 +159,8 @@ func (s *Store) backfillAssetURLs(ctx context.Context, tx *sql.Tx) error {
 	}
 
 	for _, r := range pending {
-		for _, taskID := range r.taskIDs {
-			if err := s.saveAssetURLCredential(ctx, tx, taskID, r.url); err != nil {
-				return fmt.Errorf("asset %d: save url credential: %w", r.id, err)
-			}
+		if err := s.saveAssetURLCredential(ctx, tx, r.taskID, r.url); err != nil {
+			return fmt.Errorf("asset %d: save url credential: %w", r.id, err)
 		}
 		candidates := []string{NormalizeAssetURL(r.url)}
 		if stripped := tools.RedactURLUserinfo(strings.TrimSpace(r.url)); stripped != r.url && stripped != candidates[0] {

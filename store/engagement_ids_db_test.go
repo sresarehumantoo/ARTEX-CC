@@ -673,12 +673,17 @@ func TestUntestedAssetOfAnotherEngagementAnchorsAfterInsertAssets(t *testing.T) 
 			ID int64 `json:"id"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal([]byte(r.Content), &inserted); r.IsError || err != nil || len(inserted.Results) != 1 || inserted.Results[0].ID != asset {
-		t.Fatalf("insert_assets: %s", r.Content)
+	if err := json.Unmarshal([]byte(r.Content), &inserted); r.IsError || err != nil || len(inserted.Results) != 1 || inserted.Results[0].ID == asset {
+		t.Fatalf("insert_assets: %s, want an asset of its own", r.Content)
 	}
-	if ids := untested(); !slices.Equal(ids, []int64{asset}) {
-		t.Errorf("list_untested_assets after insert_assets = %v, want [%d]", ids, asset)
+	own := inserted.Results[0].ID
+	if ids := untested(); !slices.Equal(ids, []int64{own}) {
+		t.Errorf("list_untested_assets after insert_assets = %v, want [%d]", ids, own)
 	}
+	if r := run("record_fact", fact); !r.IsError || r.Content != want {
+		t.Errorf("record_fact on the other engagement's asset: %s", r.Content)
+	}
+	fact = map[string]any{"facts": []map[string]any{{"summary": "www answers", "asset_ids": []int64{own}}}}
 	if r := run("record_fact", fact); r.IsError {
 		t.Errorf("record_fact after insert_assets: %s", r.Content)
 	}

@@ -27,7 +27,7 @@ type Asset struct {
 	ID             int64           `json:"id"`
 	Type           string          `json:"type"`
 	CompanyID      *int64          `json:"company_id,omitempty"`
-	TaskIDs        []int64         `json:"task_ids"`
+	TaskID         int64           `json:"task_id"`
 	Domain         string          `json:"domain,omitempty"`
 	RootDomain     string          `json:"root_domain,omitempty"`
 	IP             string          `json:"ip,omitempty"`
@@ -52,9 +52,10 @@ type Asset struct {
 	Technologies   []string        `json:"technologies,omitempty"`
 	Method         string          `json:"method,omitempty"`
 	Extra          json.RawMessage `json:"extra,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	LastSeen       time.Time       `json:"last_seen"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+	auth           []string
+	CreatedAt      time.Time `json:"created_at"`
+	LastSeen       time.Time `json:"last_seen"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type AssetInput struct {
@@ -134,40 +135,39 @@ func calcCSegment(ip string) *string {
 	return &cidr
 }
 
-const assetSelectCols = `id, type, company_id, task_ids,
+const assetSelectCols = `id, type, company_id, task_id,
 	COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''), c_segment, port,
 	COALESCE(icp,''), bound_domains,
 	COALESCE(record_type,''), record_value,
 	COALESCE(bundle_id,''), COALESCE(app_name,''), COALESCE(category,''), COALESCE(app_description,''), COALESCE(app_icp,''),
 	COALESCE(url,''), COALESCE(service_type,''), COALESCE(service_name,''),
 	COALESCE(favicon_mmh3,''), status_code, content_length, COALESCE(page_title,''),
-	technologies, COALESCE(method,''), extra,
+	technologies, COALESCE(method,''), extra, auth,
 	created_at, last_seen, updated_at`
 
 func scanAssets(rows *sql.Rows) ([]Asset, error) {
 	var out []Asset
 	for rows.Next() {
 		var a Asset
-		var taskIDs int64Array
-		var boundDomains, recordValue, technologies stringArray
+		var boundDomains, recordValue, technologies, auth stringArray
 		var extra []byte
 		if err := rows.Scan(
-			&a.ID, &a.Type, &a.CompanyID, &taskIDs,
+			&a.ID, &a.Type, &a.CompanyID, &a.TaskID,
 			&a.Domain, &a.RootDomain, &a.IP, &a.CSegment, &a.Port,
 			&a.ICP, &boundDomains,
 			&a.RecordType, &recordValue,
 			&a.BundleID, &a.AppName, &a.Category, &a.AppDescription, &a.AppICP,
 			&a.URL, &a.ServiceType, &a.ServiceName,
 			&a.FaviconMMH3, &a.StatusCode, &a.ContentLength, &a.PageTitle,
-			&technologies, &a.Method, &extra,
+			&technologies, &a.Method, &extra, &auth,
 			&a.CreatedAt, &a.LastSeen, &a.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
-		a.TaskIDs = []int64(taskIDs)
 		a.BoundDomains = []string(boundDomains)
 		a.RecordValue = []string(recordValue)
 		a.Technologies = []string(technologies)
+		a.auth = auth
 		if len(extra) > 0 {
 			a.Extra = extra
 		}
@@ -262,7 +262,7 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	id, err := insertAssetReturningID(tx, taskID, internal, false)
+	id, err := s.insertAssetReturningID(tx, taskID, internal, false)
 	if err != nil {
 		return 0, fmt.Errorf("insert %s: %w", item.Type, err)
 	}
@@ -289,7 +289,20 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 // insertAssetReturningID adds item, or updates the asset already stored for it:
 // values in item replace the stored ones, or with fillMissing are only added
 // where none is stored. Technologies, auth and params are merged either way.
-func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (int64, error) {
+func (s *Store) insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (int64, error) {
+	extra, auth, err := splitAssetAuth(item.Extra)
+	if err != nil {
+		return 0, err
+	}
+	item.Extra = extra
+	id, err := upsertAsset(tx, taskID, item, fillMissing)
+	if err != nil {
+		return 0, err
+	}
+	return id, s.addAssetAuth(tx, taskID, id, auth)
+}
+
+func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (int64, error) {
 	extra := json.RawMessage("{}")
 	if len(item.Extra) > 0 {
 		extra = item.Extra
@@ -300,16 +313,13 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 		winner, other = other, winner
 	}
 	update := func(cols ...string) string {
-		set := `task_ids = array(SELECT DISTINCT unnest(assets.task_ids || ARRAY[$1::bigint])),
-			    extra = ` + other + `.extra || ` + winner + `.extra || COALESCE((
-			        SELECT jsonb_object_agg(k, items) FROM (
-			            SELECT k, jsonb_agg(item ORDER BY n) AS items FROM (
-			                SELECT k, item, min(n) AS n
-			                FROM unnest(ARRAY['auth','params']) k,
-			                     jsonb_array_elements('[]'::jsonb || (assets.extra->k) || (EXCLUDED.extra->k)) WITH ORDINALITY e(item, n)
-			                WHERE item <> 'null'
-			                GROUP BY k, item) entries
-			            GROUP BY k) lists), '{}'),
+		set := `extra = ` + other + `.extra || ` + winner + `.extra || COALESCE((
+			        SELECT jsonb_build_object('params', jsonb_agg(item ORDER BY n)) FROM (
+			            SELECT item, min(n) AS n
+			            FROM jsonb_array_elements('[]'::jsonb || (assets.extra->'params') || (EXCLUDED.extra->'params')) WITH ORDINALITY e(item, n)
+			            WHERE item <> 'null'
+			            GROUP BY item) entries
+			        HAVING count(*) > 0), '{}'),
 			    last_seen = now()`
 		for _, c := range cols {
 			set += ", " + c + " = COALESCE(" + winner + "." + c + ", " + other + "." + c + ")"
@@ -325,9 +335,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 			return 0, fmt.Errorf("root_domain requires domain")
 		}
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, domain, root_domain, task_ids, extra)
-			VALUES ('root_domain', $2, $2, ARRAY[$1::bigint], $3)
-			ON CONFLICT (domain) WHERE type='root_domain' DO UPDATE
+			INSERT INTO assets (type, domain, root_domain, task_id, extra)
+			VALUES ('root_domain', $2, $2, $1, $3)
+			ON CONFLICT (task_id, domain) WHERE type='root_domain' DO UPDATE
 			SET `+update()+`
 			RETURNING id`,
 			taskID, d, extra).Scan(&id)
@@ -340,9 +350,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 		}
 		cseg := calcCSegment(ip)
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, ip, c_segment, task_ids, extra)
-			VALUES ('ip', $2, $3::cidr, ARRAY[$1::bigint], $4)
-			ON CONFLICT (ip) WHERE type='ip' DO UPDATE
+			INSERT INTO assets (type, ip, c_segment, task_id, extra)
+			VALUES ('ip', $2, $3::cidr, $1, $4)
+			ON CONFLICT (task_id, ip) WHERE type='ip' DO UPDATE
 			SET `+update()+`
 			RETURNING id`,
 			taskID, ip, cseg, extra).Scan(&id)
@@ -358,7 +368,7 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 			// Concurrent inserts of one domain could each miss the other's row.
 			// An import skips this: one lock per subdomain in a single
 			// transaction can exhaust the server's lock table.
-			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "subdomain "+d); err != nil {
+			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("subdomain %d %s", taskID, d)); err != nil {
 				return 0, err
 			}
 		}
@@ -367,22 +377,22 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 		// one with no type or value becomes the asset for this type.
 		if _, err := tx.Exec(`
 			UPDATE assets SET record_type = COALESCE(NULLIF(`+recordTypeExpr+`,''), $2)
-			WHERE type='subdomain' AND domain = $1 AND COALESCE(record_type,'') = ''
+			WHERE type='subdomain' AND task_id = $3 AND domain = $1 AND COALESCE(record_type,'') = ''
 			  AND (`+recordTypeExpr+` <> '' OR ($2 <> '' AND COALESCE(extra->'record_value','null') IN ('null','[]')))
 			  AND COALESCE(NULLIF(`+recordTypeExpr+`,''), $2) <> ALL (
-			      SELECT t.record_type FROM assets t WHERE t.type='subdomain' AND t.domain = $1 AND t.record_type IS NOT NULL)`,
-			d, recordType); err != nil {
+			      SELECT t.record_type FROM assets t WHERE t.type='subdomain' AND t.task_id = $3 AND t.domain = $1 AND t.record_type IS NOT NULL)`,
+			d, recordType, taskID); err != nil {
 			return 0, err
 		}
 		// With no type or value, update an asset the domain already has, the
 		// untyped one first.
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, domain, root_domain, ip, task_ids, extra, record_type)
-			VALUES ('subdomain', $2, $3, NULLIF($4,''), ARRAY[$1::bigint], $5,
+			INSERT INTO assets (type, domain, root_domain, ip, task_id, extra, record_type)
+			VALUES ('subdomain', $2, $3, NULLIF($4,''), $1, $5,
 			        CASE WHEN $6 <> '' THEN $6
 			             WHEN COALESCE($5::jsonb->'record_value','null') IN ('null','[]') THEN
-			                 (SELECT record_type FROM assets WHERE type='subdomain' AND domain = $2 ORDER BY record_type NULLS FIRST LIMIT 1) END)
-			ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type='subdomain' DO UPDATE
+			                 (SELECT record_type FROM assets WHERE type='subdomain' AND task_id = $1 AND domain = $2 ORDER BY record_type NULLS FIRST LIMIT 1) END)
+			ON CONFLICT (task_id, domain, COALESCE(record_type,'')) WHERE type='subdomain' DO UPDATE
 			SET `+update("ip")+`
 			RETURNING id`,
 			taskID, d, rd, strings.TrimSpace(item.IP), extra, recordType).Scan(&id)
@@ -398,9 +408,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 				return 0, fmt.Errorf("http service requires url")
 			}
 			err := tx.QueryRow(`
-				INSERT INTO assets (type, service_type, url, domain, ip, port, technologies, task_ids, extra)
-				VALUES ('service', 'http', $2, NULLIF($3,''), NULLIF($4,''), $5, $6::text[], ARRAY[$1::bigint], $7)
-				ON CONFLICT (url) WHERE type='service' AND service_type='http' DO UPDATE
+				INSERT INTO assets (type, service_type, url, domain, ip, port, technologies, task_id, extra)
+				VALUES ('service', 'http', $2, NULLIF($3,''), NULLIF($4,''), $5, $6::text[], $1, $7)
+				ON CONFLICT (task_id, url) WHERE type='service' AND service_type='http' DO UPDATE
 				SET `+update("domain", "ip", "port")+`,
 				    technologies = COALESCE((SELECT array_agg(DISTINCT t) FROM unnest(assets.technologies || EXCLUDED.technologies) t), '{}')
 				RETURNING id`,
@@ -411,9 +421,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 			return 0, fmt.Errorf("other service requires service_name")
 		}
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, service_type, service_name, domain, ip, port, task_ids, extra)
-			VALUES ('service', 'other', $2, NULLIF($3,''), NULLIF($4,''), $5, ARRAY[$1::bigint], $6)
-			ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type='service' AND service_type='other' DO UPDATE
+			INSERT INTO assets (type, service_type, service_name, domain, ip, port, task_id, extra)
+			VALUES ('service', 'other', $2, NULLIF($3,''), NULLIF($4,''), $5, $1, $6)
+			ON CONFLICT (task_id, COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type='service' AND service_type='other' DO UPDATE
 			SET `+update()+`
 			RETURNING id`,
 			taskID, item.ServiceName, DomainKey(item.Domain), strings.TrimSpace(item.IP), item.Port, extra).Scan(&id)
@@ -424,9 +434,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 			return 0, fmt.Errorf("endpoint requires url and method")
 		}
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, url, method, domain, ip, task_ids, extra)
-			VALUES ('endpoint', $2, $3, NULLIF($4,''), NULLIF($5,''), ARRAY[$1::bigint], $6)
-			ON CONFLICT (url, method) WHERE type='endpoint' DO UPDATE
+			INSERT INTO assets (type, url, method, domain, ip, task_id, extra)
+			VALUES ('endpoint', $2, $3, NULLIF($4,''), NULLIF($5,''), $1, $6)
+			ON CONFLICT (task_id, url, method) WHERE type='endpoint' DO UPDATE
 			SET `+update("domain", "ip")+`
 			RETURNING id`,
 			taskID, item.URL, strings.ToUpper(item.Method), DomainKey(item.Domain), strings.TrimSpace(item.IP), extra).Scan(&id)
@@ -435,9 +445,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 	case AssetApp:
 		if item.BundleID != "" {
 			err := tx.QueryRow(`
-				INSERT INTO assets (type, bundle_id, app_name, domain, task_ids, extra)
-				VALUES ('app', $2, NULLIF($3,''), NULLIF($4,''), ARRAY[$1::bigint], $5)
-				ON CONFLICT (bundle_id) WHERE type='app' AND bundle_id IS NOT NULL DO UPDATE
+				INSERT INTO assets (type, bundle_id, app_name, domain, task_id, extra)
+				VALUES ('app', $2, NULLIF($3,''), NULLIF($4,''), $1, $5)
+				ON CONFLICT (task_id, bundle_id) WHERE type='app' AND bundle_id IS NOT NULL DO UPDATE
 				SET `+update("app_name", "domain")+`
 				RETURNING id`,
 				taskID, item.BundleID, item.AppName, DomainKey(item.Domain), extra).Scan(&id)
@@ -447,9 +457,9 @@ func insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput, fillMissi
 			return 0, fmt.Errorf("app requires bundle_id or app_name")
 		}
 		err := tx.QueryRow(`
-			INSERT INTO assets (type, app_name, domain, task_ids, extra)
-			VALUES ('app', $2, NULLIF($3,''), ARRAY[$1::bigint], $4)
-			ON CONFLICT (app_name) WHERE type='app' AND bundle_id IS NULL DO UPDATE
+			INSERT INTO assets (type, app_name, domain, task_id, extra)
+			VALUES ('app', $2, NULLIF($3,''), $1, $4)
+			ON CONFLICT (task_id, app_name) WHERE type='app' AND bundle_id IS NULL DO UPDATE
 			SET `+update("domain")+`
 			RETURNING id`,
 			taskID, item.AppName, DomainKey(item.Domain), extra).Scan(&id)
@@ -474,7 +484,7 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 	}
 
 	if filter.ID > 0 {
-		row := s.QueryRowContext(ctx, "SELECT "+assetSelectCols+" FROM assets WHERE id = $1 AND ($2::bigint <= 0 OR $2::bigint = ANY(task_ids))", filter.ID, filter.TaskID)
+		row := s.QueryRowContext(ctx, "SELECT "+assetSelectCols+" FROM assets WHERE id = $1 AND task_id = $2", filter.ID, filter.TaskID)
 		assets, err := scanAssetRow(row)
 		if err == sql.ErrNoRows {
 			return nil, 0, nil
@@ -482,7 +492,7 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 		if err != nil {
 			return nil, 0, err
 		}
-		return []tools.Asset{assetToTools(assets)}, 1, nil
+		return []tools.Asset{s.assetToTools(assets)}, 1, nil
 	}
 
 	if len(filter.IDs) > 0 {
@@ -494,7 +504,7 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 		}
 		args = append(args, filter.TaskID)
 		q := "SELECT " + assetSelectCols + " FROM assets WHERE id IN (" + strings.Join(placeholders, ",") + ")" +
-			fmt.Sprintf(" AND ($%[1]d::bigint <= 0 OR $%[1]d::bigint = ANY(task_ids))", len(args)) + " ORDER BY id"
+			fmt.Sprintf(" AND task_id = $%d", len(args)) + " ORDER BY id"
 		rows, err := s.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, 0, err
@@ -506,7 +516,7 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 		}
 		out := make([]tools.Asset, len(assets))
 		for i, a := range assets {
-			out[i] = assetToTools(a)
+			out[i] = s.assetToTools(a)
 		}
 		return out, len(out), nil
 	}
@@ -533,16 +543,10 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 		nextParam++
 	}
 
-	if filter.TaskID > 0 {
-		conditions = append(conditions, fmt.Sprintf("$%d = ANY(task_ids)", nextParam))
-		args = append(args, filter.TaskID)
-		nextParam++
-	}
-
-	where := ""
-	if len(conditions) > 0 {
-		where = " WHERE " + strings.Join(conditions, " AND ")
-	}
+	conditions = append(conditions, fmt.Sprintf("task_id = $%d", nextParam))
+	args = append(args, filter.TaskID)
+	nextParam++
+	where := " WHERE " + strings.Join(conditions, " AND ")
 
 	var total int
 	if err := s.QueryRowContext(ctx, "SELECT COUNT(*) FROM assets"+where, args...).Scan(&total); err != nil {
@@ -564,13 +568,13 @@ func (s *Store) ListAssets(ctx context.Context, filter tools.AssetFilter) ([]too
 	}
 	out := make([]tools.Asset, len(assets))
 	for i, a := range assets {
-		out[i] = assetToTools(a)
+		out[i] = s.assetToTools(a)
 	}
 	return out, total, nil
 }
 
 func (s *Store) CountAssetsByType(ctx context.Context, taskID int64) (map[string]int, error) {
-	rows, err := s.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets WHERE $1 = ANY(task_ids) GROUP BY type`, taskID)
+	rows, err := s.QueryContext(ctx, `SELECT type, COUNT(*) FROM assets WHERE task_id = $1 GROUP BY type`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +591,7 @@ func (s *Store) CountAssetsByType(ctx context.Context, taskID int64) (map[string
 	return counts, rows.Err()
 }
 
-func assetToTools(a Asset) tools.Asset {
+func (s *Store) assetToTools(a Asset) tools.Asset {
 	data := map[string]any{}
 	if a.Domain != "" {
 		data["domain"] = a.Domain
@@ -636,6 +640,7 @@ func assetToTools(a Asset) tools.Asset {
 			}
 		}
 	}
+	s.putAssetAuth(data, a.TaskID, a.ID, a.auth)
 	if a.RecordType != "" {
 		data["record_type"] = a.RecordType
 	}
@@ -670,27 +675,26 @@ func assetLabel(a Asset) string {
 
 func scanAssetRow(row *sql.Row) (Asset, error) {
 	var a Asset
-	var taskIDs int64Array
-	var boundDomains, recordValue, technologies stringArray
+	var boundDomains, recordValue, technologies, auth stringArray
 	var extra []byte
 	err := row.Scan(
-		&a.ID, &a.Type, &a.CompanyID, &taskIDs,
+		&a.ID, &a.Type, &a.CompanyID, &a.TaskID,
 		&a.Domain, &a.RootDomain, &a.IP, &a.CSegment, &a.Port,
 		&a.ICP, &boundDomains,
 		&a.RecordType, &recordValue,
 		&a.BundleID, &a.AppName, &a.Category, &a.AppDescription, &a.AppICP,
 		&a.URL, &a.ServiceType, &a.ServiceName,
 		&a.FaviconMMH3, &a.StatusCode, &a.ContentLength, &a.PageTitle,
-		&technologies, &a.Method, &extra,
+		&technologies, &a.Method, &extra, &auth,
 		&a.CreatedAt, &a.LastSeen, &a.UpdatedAt,
 	)
 	if err != nil {
 		return a, err
 	}
-	a.TaskIDs = []int64(taskIDs)
 	a.BoundDomains = []string(boundDomains)
 	a.RecordValue = []string(recordValue)
 	a.Technologies = []string(technologies)
+	a.auth = auth
 	if len(extra) > 0 {
 		a.Extra = extra
 	}
@@ -719,7 +723,7 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 		SELECT a.id, a.type, COALESCE(a.url,''), COALESCE(a.ip,''), COALESCE(a.domain,''),
 			COALESCE(a.company_id IN (`+scopeCompanyIDsSQL+`), false)
 		FROM assets a
-		WHERE $1 = ANY(a.task_ids) AND ($2 = '' OR a.type = $2)
+		WHERE a.task_id = $1 AND ($2 = '' OR a.type = $2)
 		  AND a.id NOT IN (
 			SELECT ea.asset_id
 			FROM exploration_anchors ea
@@ -767,7 +771,7 @@ func (s *Store) ListUntestedAssets(ctx context.Context, taskID int64, assetType 
 	}
 	out := make([]tools.Asset, len(assets))
 	for i, a := range assets {
-		out[i] = assetToTools(a)
+		out[i] = s.assetToTools(a)
 	}
 	return out, total, nil
 }
@@ -866,48 +870,6 @@ func (a *stringArray) parsePostgresArray(s string) error {
 	}
 	if current.Len() > 0 || len(result) > 0 {
 		result = append(result, current.String())
-	}
-	*a = result
-	return nil
-}
-
-type int64Array []int64
-
-func (a *int64Array) Scan(src any) error {
-	if src == nil {
-		*a = nil
-		return nil
-	}
-	switch v := src.(type) {
-	case []byte:
-		return a.parsePostgresArray(string(v))
-	case string:
-		return a.parsePostgresArray(v)
-	}
-	return fmt.Errorf("int64Array: unsupported type %T", src)
-}
-
-func (a *int64Array) parsePostgresArray(s string) error {
-	s = strings.TrimSpace(s)
-	if s == "{}" || s == "" {
-		*a = nil
-		return nil
-	}
-	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
-		return fmt.Errorf("int64Array: invalid format")
-	}
-	parts := strings.Split(s[1:len(s)-1], ",")
-	result := make([]int64, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" || p == "NULL" {
-			continue
-		}
-		var n int64
-		if _, err := fmt.Sscanf(p, "%d", &n); err != nil {
-			return fmt.Errorf("int64Array: parse %q: %w", p, err)
-		}
-		result = append(result, n)
 	}
 	*a = result
 	return nil

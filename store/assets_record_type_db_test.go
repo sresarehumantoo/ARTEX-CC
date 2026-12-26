@@ -33,23 +33,14 @@ func TestSubdomainRecordTypes(t *testing.T) {
 			if recordType != "" {
 				extra["record_type"] = recordType
 			}
-			importTask, _, err := s.ImportEngagementData(ctx, &tools.EngagementExport{
-				Version: 1, Goal: "import record type",
-				Assets: []map[string]any{{"id": float64(1), "type": AssetSubdomain, "domain": domain, "extra": extra}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.ExecContext(ctx, `UPDATE assets SET task_ids = task_ids || $1::bigint WHERE $2 = ANY(task_ids)`, taskID, importTask); err != nil {
-				t.Fatal(err)
-			}
+			importAsset(t, s, taskID, map[string]any{"type": AssetSubdomain, "domain": domain, "extra": extra})
 		}
 	}
 	stored := func(column any, extra string) step {
 		return func(t *testing.T, taskID int64, domain string) {
 			t.Helper()
-			if _, err := s.ExecContext(ctx, `INSERT INTO assets(type, domain, task_ids, record_type, extra)
-				VALUES ('subdomain', $1, ARRAY[$2::bigint], $3, $4)`, domain, taskID, column, extra); err != nil {
+			if _, err := s.ExecContext(ctx, `INSERT INTO assets(type, domain, task_id, record_type, extra)
+				VALUES ('subdomain', $1, $2, $3, $4)`, domain, taskID, column, extra); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -130,8 +121,8 @@ func TestListAssetsMatchesRecordType(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.ExecContext(ctx, `INSERT INTO assets(type, domain, task_ids, extra)
-		VALUES ('subdomain', $1, ARRAY[$2::bigint], '{"record_type":"cname\t"}')`, "old."+domain, taskID); err != nil {
+	if _, err := s.ExecContext(ctx, `INSERT INTO assets(type, domain, task_id, extra)
+		VALUES ('subdomain', $1, $2, '{"record_type":"cname\t"}')`, "old."+domain, taskID); err != nil {
 		t.Fatal(err)
 	}
 	for dsl, want := range map[string]int{

@@ -350,8 +350,10 @@ func TestDeleteEngagement_Success(t *testing.T) {
 	mock.ExpectExec("DELETE FROM findings WHERE task_id").
 		WithArgs(int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec("UPDATE assets SET task_ids").
+	mock.ExpectExec("UPDATE asset_set_aside SET task_ids").
 		WithArgs(int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("DELETE FROM asset_set_aside").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("DELETE FROM tasks WHERE id").
 		WithArgs(int64(1)).

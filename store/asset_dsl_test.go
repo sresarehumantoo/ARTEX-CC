@@ -207,14 +207,14 @@ func TestBuildDSLWhere(t *testing.T) {
 		{
 			"task_id",
 			"task_id=42",
-			"$1 = ANY(task_ids)",
+			"task_id = $1",
 			1,
 			false,
 		},
 		{
 			"task_id not equal",
 			"task_id!=42",
-			"NOT ($1 = ANY(task_ids))",
+			"task_id != $1",
 			1,
 			false,
 		},
@@ -499,8 +499,8 @@ func TestBuildDSLWhereTaskIDExact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if sql != "$1 = ANY(task_ids)" {
-		t.Errorf("sql = %q, want %q", sql, "$1 = ANY(task_ids)")
+	if sql != "task_id = $1" {
+		t.Errorf("sql = %q, want %q", sql, "task_id = $1")
 	}
 }
 

@@ -121,9 +121,9 @@ func TestCompanyCreatedLaterDoesNotTakeAsset(t *testing.T) {
 	}
 }
 
-// Not parallel: the migration updates assets across the whole database.
 func TestMigrationUnverifiesAssetCompany(t *testing.T) {
-	s := testDB(t)
+	t.Parallel()
+	s, _ := databaseAt(t, 20)
 	ctx := context.Background()
 	taskID, _ := testEngagement(t, s, "unverified-company")
 	companyID, err := s.GetOrCreateCompany(ctx, fmt.Sprintf("Unverified Company %d", taskID), "")
@@ -202,13 +202,8 @@ func TestExportLeavesOutOtherClientsCompany(t *testing.T) {
 	if _, err := s.ExecContext(ctx, `UPDATE tasks SET company_id = $1 WHERE id = $2`, companyID, own); err != nil {
 		t.Fatal(err)
 	}
-	shared := tools.AssetInput{Type: AssetApp, AppName: fmt.Sprintf("shared-%d", taskB)}
 	for _, task := range []int64{taskB, other, own} {
-		in := shared
-		if task == taskB {
-			in.CompanyID = &companyID
-		}
-		if _, err := s.InsertAsset(ctx, task, in); err != nil {
+		if _, err := s.InsertAsset(ctx, task, tools.AssetInput{Type: AssetApp, AppName: "client app", CompanyID: &companyID}); err != nil {
 			t.Fatal(err)
 		}
 	}

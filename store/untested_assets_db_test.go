@@ -283,9 +283,12 @@ func TestListUntestedAssetsPages(t *testing.T) {
 		t.Errorf("pages = %v, want %v", got, ids)
 	}
 
-	// Another engagement's fact on a shared asset does not test it for this one.
-	recordAssets(t, s, otherTask, tools.AssetInput{Type: AssetService, URL: "https://h1." + base + "/"})
-	for exp, asset := range map[int64]int64{expID: ids[0], otherExp: ids[1]} {
+	// Another engagement's fact on the same URL does not test it for this one.
+	otherAsset, err := s.InsertAsset(ctx, otherTask, tools.AssetInput{Type: AssetService, URL: "https://h1." + base + "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for exp, asset := range map[int64]int64{expID: ids[0], otherExp: otherAsset} {
 		if _, err := s.AddFact(ctx, exp, 0, map[string]any{"summary": "answers"}, []int64{asset}); err != nil {
 			t.Fatal(err)
 		}
@@ -323,7 +326,7 @@ func TestListUntestedAssetsMatchesAnyAddress(t *testing.T) {
 
 	if _, err := s.Exec(`
 		WITH node AS (INSERT INTO exploration_nodes (exploration_id, kind, state) VALUES ($1, 'intent', 'open'), ($1, 'finding', 'confirmed') RETURNING id)
-		INSERT INTO exploration_anchors (node_id, asset_id) SELECT node.id, a.id FROM node, assets a WHERE $2 = ANY(a.task_ids)`, expID, taskID); err != nil {
+		INSERT INTO exploration_anchors (node_id, asset_id) SELECT node.id, a.id FROM node, assets a WHERE a.task_id = $2`, expID, taskID); err != nil {
 		t.Fatal(err)
 	}
 	if got := untestedLabels(t, s, taskID, ""); !slices.Equal(got, want) {

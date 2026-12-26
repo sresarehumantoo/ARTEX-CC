@@ -314,12 +314,12 @@ func TestAdoptRacesTakeover(t *testing.T) {
 	}
 }
 
-func insertAsset(t *testing.T, s *Store, column, value string, tasks ...int64) int64 {
+func insertAsset(t *testing.T, s *Store, column, value string, taskID int64) int64 {
 	t.Helper()
 	typ := map[string]string{"domain": "subdomain", "ip": "ip", "url": "endpoint"}[column]
 	var id int64
 	if err := s.QueryRowContext(context.Background(),
-		`INSERT INTO assets (type, `+column+`, task_ids) VALUES ($1, $2, $3) RETURNING id`, typ, value, tasks).Scan(&id); err != nil {
+		`INSERT INTO assets (type, `+column+`, task_id) VALUES ($1, $2, $3) RETURNING id`, typ, value, taskID).Scan(&id); err != nil {
 		t.Fatalf("insert asset: %v", err)
 	}
 	return id
@@ -490,14 +490,15 @@ func TestIntentLeases(t *testing.T) {
 	otherTask, otherExp := testEngagement(t, s, "intent-leases-other")
 	run := fmt.Sprintf("r%d", time.Now().UnixNano())
 	host := "lease." + run + ".example.test"
-	web := insertAsset(t, s, "url", "https://"+strings.ToUpper(host)+"/admin", taskID, otherTask)
+	web := insertAsset(t, s, "url", "https://"+strings.ToUpper(host)+"/admin", taskID)
+	otherWeb := insertAsset(t, s, "url", "https://"+strings.ToUpper(host)+"/admin", otherTask)
 	elsewhere := insertAsset(t, s, "domain", "elsewhere."+run+".example.test", taskID)
 
 	live := addIntent(t, s, expID, "live on host", web)
 	lapsed := addIntent(t, s, expID, "lapsed on host", web)
 	open := addIntent(t, s, expID, "open on host", web)
 	away := addIntent(t, s, expID, "running elsewhere", elsewhere)
-	foreign := addIntent(t, s, otherExp, "other engagement", web)
+	foreign := addIntent(t, s, otherExp, "other engagement", otherWeb)
 	for _, id := range []int64{live, lapsed, away} {
 		if _, err := s.ClaimIntent(ctx, expID, id, "sess-a", 30*time.Minute); err != nil {
 			t.Fatalf("ClaimIntent: %v", err)
