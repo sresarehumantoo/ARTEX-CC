@@ -268,6 +268,10 @@ The password is accepted, but the next page asks for it again. The session cooki
 - **You set `ARTEX_COOKIE_SECURE=true`:** unset it.
 - **Allowed hosts are set** (`--allowed-host` or `ARTEX_ALLOWED_HOSTS`): reach the UI through the HTTPS reverse proxy host, such as `https://artex.example.com`, not the LAN IP or plain HTTP.
 
+## A chat shows `Refused`
+
+The model declined a request and no other model answered it. This comes from the model's provider, not from ARTEX's scope or Intercept rules, and the same model may decline later messages while the request is in the conversation. Pick another model in the composer, start a new conversation, or apply to the provider's access program; see [Refused requests](/docs/web-ui/#refused-requests).
+
 ## Claude repeats work or forgets what it did
 
 Make sure it calls `graph_overview` at the start of each planning cycle. Clients that do not read MCP resources (Zed, for example) never receive the `artex://engagement` workflow guide, so start the conversation with "call `graph_overview`".

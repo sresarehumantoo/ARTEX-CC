@@ -49,6 +49,13 @@ describe('ConversationList', () => {
     expect(rows().map(r => r.dataset.row)).toEqual(['held', 'run', 'idle'])
   })
 
+  it('tells a refused conversation from a finished one', () => {
+    const refused: Conversation = { ...conv('declined', 'idle', 30), health: { refusal: 'cyber' } }
+    setup([refused, conv('done', 'idle', 20)])
+    expect(screen.getAllByText('refused')).toHaveLength(1)
+    expect(rows()[0]).toHaveTextContent('refused')
+  })
+
   it('tells loading apart from empty', () => {
     setup([], false)
     expect(screen.getByRole('status', { name: 'Loading conversations' })).toBeInTheDocument()

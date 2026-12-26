@@ -30,6 +30,9 @@ const (
 	// ChatKindModelFallback marks where Claude Code's safeguards moved the
 	// session to another model.
 	ChatKindModelFallback = "model_fallback"
+	// ChatKindRefusal marks a request the model declined and no other model
+	// answered.
+	ChatKindRefusal = "refusal"
 )
 
 type Conversation struct {
@@ -89,6 +92,12 @@ type ChatModelFallback struct {
 	Category      string `json:"category,omitempty"`
 	Scope         string `json:"scope,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+}
+
+// ChatRefusal is a model_refusal_no_fallback event.
+type ChatRefusal struct {
+	Model    string `json:"model"`
+	Category string `json:"category"`
 }
 
 type ChatRateLimit struct {
@@ -182,6 +191,7 @@ type ChatEvent struct {
 	Wrapup   *ChatWrapupHold    `json:"wrapup,omitempty"`
 	Approval *ChatApproval      `json:"approval,omitempty"`
 	Fallback *ChatModelFallback `json:"fallback,omitempty"`
+	Refusal  *ChatRefusal       `json:"refusal,omitempty"`
 
 	Time string `json:"time"`
 }

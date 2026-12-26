@@ -6,6 +6,7 @@ import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { Skeleton } from '../ui/skeleton'
 import { fallbackSummary, resetTime } from './HealthBar'
+import { REFUSAL_CHOICES, REFUSAL_NEXT, accessProgram, refusalSummary } from './refusal'
 import { ScrollArea } from '../ui/scroll-area'
 import { MarkdownBody } from './MarkdownBody'
 import { WrapupHoldCard } from './WrapupPrompt'
@@ -70,11 +71,12 @@ function clock(time: string) {
 
 function TurnEnd({ event }: { event: ChatEvent }) {
   const ms = event.usage?.duration_ms
+  const outcome = event.stop_reason === 'refusal' ? 'Turn refused' : event.is_error ? 'Turn failed' : 'Turn finished'
   return (
     <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground" title={new Date(event.time).toLocaleString()}>
       <span className="h-px flex-1 bg-border" />
       <span>
-        {event.is_error ? 'Turn failed' : 'Turn finished'} at {clock(event.time)}
+        {outcome} at {clock(event.time)}
         {ms ? `, took ${formatDuration(ms)}` : ''}
       </span>
       <span className="h-px flex-1 bg-border" />
@@ -218,6 +220,28 @@ const EventRow = memo(function EventRow({ event, result, toolState, holdActive }
       <Notice>
         <p className="font-medium">{fallbackSummary(event.fallback)}</p>
         {event.text && <p className="mt-0.5 whitespace-pre-wrap">{event.text}</p>}
+      </Notice>
+    )
+  }
+  if (event.kind === 'refusal' && event.refusal) {
+    const program = accessProgram(event.refusal.category)
+    return (
+      <Notice>
+        <p className="font-medium">{refusalSummary(event.refusal.category, event.refusal.model)}</p>
+        {event.text && <p className="mt-0.5 whitespace-pre-wrap">{event.text}</p>}
+        <p className="mt-0.5">{REFUSAL_NEXT}</p>
+        <ul className="list-disc pl-4">
+          {REFUSAL_CHOICES.map(c => (
+            <li key={c}>{c}</li>
+          ))}
+          {program && (
+            <li>
+              <a href={program.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+                {program.label}
+              </a>
+            </li>
+          )}
+        </ul>
       </Notice>
     )
   }

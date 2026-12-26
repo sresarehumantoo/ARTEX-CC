@@ -31,6 +31,14 @@ You do not have to stop the loop to change direction:
 - `add_task_scope` sets what is in scope. Targets are matched against its domain, IP and CIDR entries and, for each `company` entry, the domain, IP and CIDR lines `add_company_scope` recorded for that company. An engagement with none of those allows every target, so the first one restricts it to what is listed. An engagement that no longer exists, as after `delete_engagement`, allows nothing. After that, an agent's new entry that would widen the scope waits for your approval on the web UI's [Scope page](/docs/web-ui/#scope) and is not enforced until then; entries you add there take effect at once. For a run nobody watches, [agent scope auto-approve](/docs/web-ui/#agent-scope-auto-approve) enforces an agent's entries at once and marks them auto-approved, which reopens the risk that approval closes. A `company` entry whose company has no domain, IP or CIDR lines allows nothing on its own rather than everything. `insert_assets`, the enrich tools and `traffic_replay` refuse targets outside that scope, `capture_command_output` refuses a command that names one (a host the command only builds at run time is left to [executor egress](/docs/web-ui/#executor-egress)), and `check_scope` tests a target against it. The recording proxy records traffic to any host. `add_company_scope` on its own does not change what is in scope.
 - In the [web UI](/docs/web-ui/), the chat page can send a running conversation a new message or stop it.
 
+## When the model declines a request
+
+A model can decline a request, and Claude Code then either answers with another model or ends the turn. A loop does not get past the second case by itself: while the declined request is in the conversation's history, the same model may decline each iteration. ARTEX does not switch models or send the request again. In the web UI the conversation shows a **Refused** badge. Your choices are:
+
+- another model: pick it in the chat composer, or use `/model` in Claude Code;
+- a new conversation, since `graph_overview` brings it up to date from the graph;
+- the provider's access program, such as Anthropic's [Cyber Verification Program](https://support.claude.com/en/articles/14604842) for security work.
+
 ## Parallel work
 
 Claude Code can dispatch subagents. A common pattern is one subagent per open intent, each recording its own facts, coverage and findings into the shared graph. The [walkthrough](/docs/walkthrough/#dispatch-subagents-for-parallel-work) shows this in detail.

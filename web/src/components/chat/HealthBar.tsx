@@ -1,6 +1,7 @@
 import { Info } from 'lucide-react'
 import type { ChatHealth, ChatModelFallback, ChatRateLimit, ConversationStatus } from '../../lib/chat-types'
 import { cn } from '../../lib/utils'
+import { refusalText } from './refusal'
 import { Badge, type BadgeVariant } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/popover'
@@ -98,7 +99,7 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
     out.push({ label: `Retrying (${health.api_retries})`, variant: 'medium', title: health.last_retry_error })
   }
   if (health.refusal) {
-    out.push({ label: `Refused: ${health.refusal}`, variant: 'high' })
+    out.push({ label: `Refused: ${health.refusal}`, variant: 'high', title: refusalText(health.refusal) })
   }
   const fb = health.fallback
   if (fb) {
@@ -109,7 +110,9 @@ export function healthSignals(status: ConversationStatus | null, health?: ChatHe
       title: [fallbackSummary(fb), fb.reason].filter(Boolean).join('\n\n'),
     })
   }
-  if (health.terminal_reason && status !== 'limited') {
+  // A refused turn also ends as an API error, which would read as an outage.
+  const refused = health.refusal && health.terminal_reason === 'api_error'
+  if (health.terminal_reason && status !== 'limited' && !refused) {
     const repeated = (health.error_results ?? 0) > 1 ? ` x${health.error_results}` : ''
     out.push({ label: `Stopped: ${health.terminal_reason}${repeated}`, variant: 'critical', title: health.api_error })
   }

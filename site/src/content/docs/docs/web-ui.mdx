@@ -115,7 +115,7 @@ When several agents work one engagement, the Dashboard's Active Intents card sho
 
 A finding reported with a location shows it as one line, such as `GET /api/users/{id} (parameter id)`, with its summary in the Findings table, the Report page and an asset's linked findings, as **Endpoint** in the finding's detail panel, the graph node drawer and the Markdown reports, and in the CSV export. Findings search matches it too. `GET /api/findings`, `GET /api/findings/{id}` and `GET /api/assets/{id}/findings` return it as `location`: `{method?, path?, parameter?, operation?}`, absent when the finding named none.
 
-The chat header shows a conversation's health from `claude`'s stream-json output: a usage meter for the subscription windows, and badges for a usage or rate limit, API retries, a turn that stopped on an error, a refusal, and a model other than the one requested. A subagent running on another model does not count as a mismatch. A turn that hits the usage limit marks the conversation **limited** until the next message is sent. A limited conversation, or one whose last three turns ended in errors, drops its intent claims at once, as one whose `claude` process exits does, so other agents can take its intents over without waiting out the lease. Its process keeps running, and sending another message lets it claim again.
+The chat header shows a conversation's health from `claude`'s stream-json output: a usage meter for the subscription windows, and badges for a usage or rate limit, API retries, a turn that stopped on an error, a [refusal](#refused-requests), and a model other than the one requested. A subagent running on another model does not count as a mismatch. A turn that hits the usage limit marks the conversation **limited** until the next message is sent. A limited conversation, or one whose last three turns ended in errors, drops its intent claims at once, as one whose `claude` process exits does, so other agents can take its intents over without waiting out the lease. Its process keeps running, and sending another message lets it claim again.
 
 Picking another model in the composer takes effect with your next message: ARTEX restarts the conversation's `claude` process on that model, resuming the same session, and notes it in the transcript. A turn in progress is not interrupted. It, and messages sent during it, stay on the current model, and the first message after it restarts the process. Until then the header shows the model still running, and the composer says when the new one takes over. The restart keeps the conversation's intent claims and its place under the conversation limit, and ends background commands and subagents still running, which the composer counts beforehand. The power button in the header ends the process of an idle conversation; your next message resumes the session. `GET /api/conversations` returns `process_running`.
 
@@ -124,6 +124,16 @@ The conversation nests a subagent's steps, its text, thinking, tool calls and re
 The Traffic page shows each exchange's [attribution tag](/docs/configuration/#attribution-tags) label, or `invalid` when its MAC did not verify. Filter by a label substring, such as `chat/`, or by tag state (**Valid**, **Invalid**, **Untagged**); the UI calls `GET /api/traffic` with `identity` and `tag` (`valid`, `invalid` or `untagged`). Exchanges there carry `identity`, `tag_valid` and `client_addr` when recorded. Labels are claimed by the client, not verified.
 
 A finding's detail panel also lists the command output bound to it with `bind_finding_evidence`, under **Captured evidence**: the evidence id, its role, the command and its exit code. `GET /api/findings/{id}` returns these as `evidence_bindings`. Bound traffic is listed under **Traffic evidence**, in `traffic_bindings`; a raw TCP stream shows its host, port, bytes each way and whether it was truncated (`tcp_stream`), and traffic that is not in this server's store is marked (`missing`): it was deleted, or recorded in another data directory that uses the same database.
+
+### Refused requests
+
+When the model declines a request and Claude Code has no other model to answer it, the turn ends. The transcript says which model declined and the category the provider gave, and the conversation shows a **Refused** badge in the header and the list until its next turn starts. While the declined request is in the conversation's history, the same model may decline later messages too. ARTEX does not switch models or send the request again. Your choices:
+
+- **Another model.** Pick it in the composer; your next message continues the conversation on it.
+- **A new conversation.** The engagement's graph keeps the state, so a new conversation picks it up with `graph_overview`.
+- **The provider's access program.** For authorized security work, Anthropic runs the [Cyber Verification Program](https://support.claude.com/en/articles/14604842).
+
+When Claude Code falls back to another model instead, the header shows a **Fallback** badge with both models. A subagent's refusal appears in its own steps only.
 
 ### TCP streams
 

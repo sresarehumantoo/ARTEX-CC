@@ -130,3 +130,23 @@ func TestTranscriptKeepsWhichMessagesWereReplaced(t *testing.T) {
 		t.Errorf("odd fields = %+v", evs[2])
 	}
 }
+
+func TestRefusalWithoutAFallbackReachesTheTranscript(t *testing.T) {
+	h := newRefusalHarness(t)
+	h.feed(initLine, refusalLine, noFallbackLine, refusedLine)
+	evs := h.events(ChatKindRefusal)
+	if len(evs) != 1 || evs[0].Refusal == nil || *evs[0].Refusal != (ChatRefusal{Model: "claude-opus-5-5", Category: "cyber"}) || evs[0].Text != "" {
+		t.Fatalf("refusal events = %+v", evs)
+	}
+	if res := h.events(ChatKindResult); len(res) != 1 || res[0].StopReason != "refusal" {
+		t.Errorf("result events = %+v", res)
+	}
+
+	h = newRefusalHarness(t)
+	h.feed(strings.Replace(noFallbackLine, `"api_refusal_explanation":null`, `"api_refusal_explanation":"Why it was declined."`, 1),
+		`{"type":"system","subtype":"model_refusal_no_fallback","original_model":7,"content":{"x":1}}`)
+	evs = h.events(ChatKindRefusal)
+	if len(evs) != 2 || evs[0].Text != "Why it was declined." || evs[1].Refusal.Category != "unspecified" || evs[1].Refusal.Model != "" {
+		t.Errorf("refusal events = %+v", evs)
+	}
+}

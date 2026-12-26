@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1246,7 +1247,9 @@ func parseClaudeLine(line []byte) (parsedLine, error) {
 				out.events = append(out.events, ChatEvent{Kind: ChatKindModelFallback, Text: out.fallback.Reason, Fallback: out.fallback})
 			}
 		case "model_refusal_no_fallback":
-			out.refusal = noFallbackCategory(line)
+			ev := parseNoFallback(line)
+			out.refusal = ev.Refusal.Category
+			out.events = append(out.events, ev)
 		case "background_tasks_changed":
 			out.background = parseBackgroundTasks(line)
 		case "informational":
@@ -1455,17 +1458,24 @@ func refusalCategory(raw json.RawMessage) string {
 	return "unspecified"
 }
 
-// noFallbackCategory is the category of a model_refusal_no_fallback event.
-// Claude Code sends it only for the conversation's own requests.
-func noFallbackCategory(line []byte) string {
+// parseNoFallback reads a model_refusal_no_fallback event, which Claude Code
+// sends only for the conversation's own requests. Its content can be empty.
+func parseNoFallback(line []byte) ChatEvent {
 	var e struct {
-		Category json.RawMessage `json:"api_refusal_category"`
+		OriginalModel json.RawMessage `json:"original_model"`
+		Category      json.RawMessage `json:"api_refusal_category"`
+		Explanation   json.RawMessage `json:"api_refusal_explanation"`
+		Content       json.RawMessage `json:"content"`
 	}
 	_ = json.Unmarshal(line, &e)
-	if c := rawString(e.Category); c != "" {
-		return c
+	return ChatEvent{
+		Kind: ChatKindRefusal,
+		Text: cmp.Or(rawString(e.Content), rawString(e.Explanation)),
+		Refusal: &ChatRefusal{
+			Model:    rawString(e.OriginalModel),
+			Category: cmp.Or(rawString(e.Category), refusalCategory(nil)),
+		},
 	}
-	return refusalCategory(nil)
 }
 
 // syntheticModel is the model claude puts on assistant messages it writes

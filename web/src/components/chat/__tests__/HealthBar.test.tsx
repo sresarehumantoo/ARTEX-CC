@@ -96,6 +96,16 @@ describe('healthSignals', () => {
     expect(labels).toEqual(['Near usage limit (91%)', 'Retrying (2)', 'Refused: cyber', 'Stopped: model_error x3'])
   })
 
+  it('names the choices after a refusal instead of an API error', () => {
+    const [badge, ...rest] = healthSignals('idle', { refusal: 'cyber', terminal_reason: 'api_error', error_results: 1 })
+    expect(rest).toEqual([])
+    expect(badge.label).toBe('Refused: cyber')
+    expect(badge.title).toContain('Pick another model below')
+    expect(badge.title).toContain('Start a new conversation')
+    expect(badge.title).toContain('Cyber Verification Program')
+    expect(healthSignals('idle', { refusal: 'bio' })[0].title).not.toContain('Cyber Verification')
+  })
+
   it('shows a safeguard fallback without a requested model and hides the duplicate model badge', () => {
     const fallback = {
       original_model: 'claude-opus-5-5',
@@ -171,6 +181,24 @@ describe('Transcript notices', () => {
       screen.getByText('Safeguards moved this conversation from claude-opus-5-5 to claude-opus-4-8 (cyber)'),
     ).toBeInTheDocument()
     expect(screen.getByText('Opus 4.8 is answering instead.')).toBeInTheDocument()
+  })
+
+  it('explains a refusal no other model answered and how its turn ended', () => {
+    const time = '2100-01-01T00:00:00Z'
+    render(
+      <Transcript
+        events={[
+          { seq: 1, kind: 'user', text: 'go', time },
+          { seq: 2, kind: 'refusal', refusal: { model: 'claude-opus-5-5', category: 'cyber' }, time },
+          { seq: 3, kind: 'result', is_error: true, stop_reason: 'refusal', time },
+        ]}
+      />,
+      { wrapper },
+    )
+    expect(screen.getByText('claude-opus-5-5 declined this request (cyber), and no other model answered it.')).toBeInTheDocument()
+    expect(screen.getByText(/Pick another model below/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Cyber Verification Program/ })).toHaveAttribute('href', expect.stringContaining('support.claude.com'))
+    expect(screen.getByText(/^Turn refused at/)).toBeInTheDocument()
   })
 
   it('marks a message a later one replaced and keeps both', () => {

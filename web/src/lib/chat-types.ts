@@ -22,6 +22,11 @@ export interface ChatModelFallback {
   reason?: string
 }
 
+export interface ChatRefusal {
+  model: string
+  category: string
+}
+
 export interface ChatHealth {
   requested_model?: string
   model?: string
@@ -67,6 +72,7 @@ export type ChatEventKind =
   | 'approval'
   | 'notice'
   | 'model_fallback'
+  | 'refusal'
 
 export interface ChatUsage {
   input_tokens: number
@@ -107,6 +113,7 @@ export interface ChatEvent {
   message_id?: string
   supersedes?: string[]
   rate_limit?: ChatRateLimit
+  stop_reason?: string
   terminal_reason?: string
   api_error?: string
   api_error_status?: number
@@ -114,6 +121,7 @@ export interface ChatEvent {
   wrapup?: ChatWrapupHold
   approval?: ChatApproval
   fallback?: ChatModelFallback
+  refusal?: ChatRefusal
   time: string
 }
 
