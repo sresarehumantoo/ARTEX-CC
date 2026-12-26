@@ -588,6 +588,46 @@ func matchScopeHost(t *testing.T, rule, target string) bool {
 	return ok
 }
 
+func TestScopeNear(t *testing.T) {
+	sc := &Scope{}
+	for _, r := range []*scopeCheckRule{
+		parseScopeCheckRule("subdomain", "app.example.co.uk", ""),
+		parseScopeCheckRule("subdomain", "*.dev.wild.test", ""),
+		parseScopeCheckRule("root_domain", "mine.github.io", ""),
+		parseScopeCheckRule("subdomain", "www.bücher.example", ""),
+		parseScopeCheckRule("subdomain", "juiceshop", ""),
+		parseScopeCheckRule("cidr", "", "10.1.0.0/16"),
+		parseScopeCheckRule("root_domain", "co.uk", ""),
+	} {
+		sc.rules = append(sc.rules, *r)
+	}
+	for host, want := range map[string]string{
+		"cdn.example.co.uk":         "app.example.co.uk",
+		"example.co.uk":             "app.example.co.uk",
+		"CDN.Example.CO.UK.":        "app.example.co.uk",
+		"notexample.co.uk":          "",
+		"co.uk":                     "",
+		"uk":                        "",
+		"wild.test":                 "*.dev.wild.test",
+		"theirs.github.io":          "",
+		"github.io":                 "",
+		"github.com":                "",
+		"cdn.xn--bcher-kva.example": "www.bücher.example",
+		"cdn.bücher.example":        "www.bücher.example",
+		"other":                     "",
+		"10.2.0.1":                  "",
+		"2001:db8::1":               "",
+		"":                          "",
+	} {
+		if got := sc.Near(host); got != want {
+			t.Errorf("Near(%q) = %q, want %q", host, got, want)
+		}
+	}
+	if got := (&Scope{missing: 7}).Near("cdn.example.co.uk"); got != "" {
+		t.Errorf("a deleted engagement: Near = %q", got)
+	}
+}
+
 func TestScopeOpen(t *testing.T) {
 	for _, tc := range []struct {
 		name string

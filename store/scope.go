@@ -17,6 +17,7 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -627,6 +628,21 @@ func (sc *Scope) Check(host string) tools.ScopeCheck {
 	return unmatchedScope(sc.rules, sc.unscoped)
 }
 
+// Near is the first rule that shares host's registered domain, "" when none
+// does.
+func (sc *Scope) Near(host string) string {
+	d := audit.RegisteredDomain(asciiHost(host))
+	if d == "" {
+		return ""
+	}
+	for _, r := range sc.rules {
+		if r.registered == d {
+			return r.raw
+		}
+	}
+	return ""
+}
+
 // Open reports whether the scope has no host rules at all, which Check
 // treats as every host in scope.
 func (sc *Scope) Open() bool {
@@ -804,8 +820,10 @@ func (s *Store) tooBroadTaskScopeIDs(ctx context.Context, taskID int64) (string,
 
 type scopeCheckRule struct {
 	domain string
-	net    *net.IPNet
-	raw    string
+	// registered is domain's registered domain, "" when it has none.
+	registered string
+	net        *net.IPNet
+	raw        string
 	// tooBroad marks a stored rule that fails the breadth checks, for example
 	// one brought in by an engagement import or saved before they existed. It
 	// never matches, but still counts as a rule so the task does not fall back
@@ -889,7 +907,8 @@ func parseScopeCheckRule(kind, domain, netStr string) *scopeCheckRule {
 			if err := checkDomainBreadth(domain); err != nil {
 				return skipBroadRule(domain, err)
 			}
-			return &scopeCheckRule{domain: asciiHost(domain), raw: domain}
+			d := asciiHost(domain)
+			return &scopeCheckRule{domain: d, registered: audit.RegisteredDomain(strings.TrimPrefix(d, "*.")), raw: domain}
 		}
 	case "ip", "cidr":
 		if netStr != "" {
