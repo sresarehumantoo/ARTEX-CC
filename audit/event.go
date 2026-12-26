@@ -12,8 +12,8 @@ import (
 )
 
 // SchemaVersion is artex.schema_version: the major part changes only on a
-// breaking change, the minor part when fields are added.
-const SchemaVersion = "1.2"
+// breaking change, the minor part when fields, events or detectors are added.
+const SchemaVersion = "1.3"
 
 const ServiceName = "artex-cc"
 

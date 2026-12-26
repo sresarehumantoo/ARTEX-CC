@@ -7,7 +7,7 @@ sidebar:
 
 ARTEX writes one set of names: OpenTelemetry semantic conventions where they exist and `artex.*` for everything else. It emits no alias fields, so rename in your shipper or parser, or at search time, when a backend expects another schema.
 
-This page covers audit schema version `1.2`, the `artex.schema_version` on each record. A minor version only adds fields, events or values, so the tables also hold for earlier 1.x records. A test fails when the version above is out of date or a field in the JSON Schema is not listed here. It does not check that a mapping is right. See [Compatibility](/docs/audit-schema/#compatibility).
+This page covers audit schema version `1.3`, the `artex.schema_version` on each record. A minor version only adds fields, events or values, so the tables also hold for earlier 1.x records. A test fails when the version above is out of date or a field in the JSON Schema is not listed here. It does not check that a mapping is right. See [Compatibility](/docs/audit-schema/#compatibility).
 
 | Target | Version checked | Source |
 |---|---|---|

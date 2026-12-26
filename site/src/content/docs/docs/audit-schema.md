@@ -19,7 +19,7 @@ Every record carries these fields:
 | `body` | string | Short summary; for an alert, the reason. Never request or response content |
 | `log.record.uid` | string | ULID, unique per record, for deduplication when a shipper delivers twice |
 | `artex.seq` | integer | Sequence number, see [Gap detection](#gap-detection) |
-| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.2` |
+| `artex.schema_version` | string | `MAJOR.MINOR`, currently `1.3` |
 | `artex.stream` | string | `target`, `agent` or `anthropic` |
 | `service.name` | string | `artex-cc` |
 | `service.version` | string | The ARTEX release that wrote the record |
@@ -98,7 +98,7 @@ On `artex.http`, `artex.tunnel` and `artex.tcp` records, `artex.in_scope` says w
 
 `artex.schema_version` is `MAJOR.MINOR`. `audit/schema/v1.json` always describes the latest 1.x minor version and accepts every earlier 1.x record, so validate against it whatever the minor version.
 
-A **minor** version (`1.1` to `1.2`) only adds:
+A **minor** version (`1.2` to `1.3`) only adds:
 
 - new optional fields on existing events,
 - new events,

@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - `scope.out` is a `notice` instead of a `warning` for a near miss: a host that shares its registered domain with a scope entry, or that an in-scope host redirected the same client to in the last five minutes (#374). The alert says which, and is deduplicated apart from other `scope.out` alerts. Blocking, `dest.exfil`, `body.large` and the correlation to `high` do not change. An alert route that takes only `warning` and up no longer gets near misses. See [Near misses](https://artex-cc.com/docs/configuration/#near-misses).
+- The audit schema is now `1.3`, for the new `dest.exfil`, `body.large` and `domain.new` alerts (#374, #375). No field was added.
 - The sidebar is denser, becomes a drawer on phones and no longer takes width there. The header shows when the connection to the server drops, and pages reload their data when it returns.
 - Data pages share one header, table layout and loading, empty and error states, fit phones, and mark values and rows that change while you watch.
 - Chat on phones shows either the conversation list or the conversation, with a way back.
