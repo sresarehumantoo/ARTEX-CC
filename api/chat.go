@@ -290,7 +290,7 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 	if payload, err := json.Marshal(ev); err == nil {
 		a.hub.Publish(chatTopic(id), payload)
 	}
-	if rr != nil && rr.HoldBeforeSend(r.Context(), id, req.Message) {
+	if rr != nil && rr.HoldBeforeSend(r.Context(), ctx, id, req.Message) {
 		writeJSON(w, http.StatusAccepted, ev)
 		return
 	}

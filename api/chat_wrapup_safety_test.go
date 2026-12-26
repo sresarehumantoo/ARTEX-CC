@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -160,5 +162,131 @@ func TestRunnerBudgetStopIsNotLimited(t *testing.T) {
 	settle()
 	if c, _ := h.chat.Get(id); c.Status == ChatStatusLimited || h.resumeScheduled(id) {
 		t.Fatalf("a budget stop marked the conversation %s, resume scheduled %v", c.Status, h.resumeScheduled(id))
+	}
+}
+
+// slowExit makes claude take a while to exit on an interrupt, so that an
+// operator's stop can come while another one waits.
+func (h *wrapupHarness) slowExit(t *testing.T) {
+	t.Helper()
+	h.r.claudeBin = writeFakeClaude(t, "trap 'sleep 0.4; exit 0' INT\nwhile read -r line; do printf '%s\\n' \"$line\" >> '"+h.received+"'; done\n")
+}
+
+func (h *wrapupHarness) processStopping(id string) bool {
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	rc := h.r.processes[id]
+	return rc != nil && rc.stopping.Load()
+}
+
+func TestOperatorStopWinsOverAGraceStop(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.slowExit(t)
+	h.set(func(s *WrapupSettings) { s.Resume = true })
+	id := h.startBusy(t)
+	waitFor(t, func() bool { return h.linesContaining("go") == 1 })
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(2*time.Hour)))
+	h.clock.Advance(10 * time.Minute)
+	h.r.checkWrapup(context.Background())
+	waitFor(t, func() bool { return h.processStopping(id) })
+	if err := h.r.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		h.r.wrapup.mu.Lock()
+		defer h.r.wrapup.mu.Unlock()
+		return !h.r.wrapup.stopping[id]
+	})
+	if c, _ := h.chat.Get(id); c.Status != ChatStatusIdle || h.resumeScheduled(id) {
+		t.Errorf("status = %s, resume scheduled %v", c.Status, h.resumeScheduled(id))
+	}
+	h.clock.Advance(3 * time.Hour)
+	h.r.resumeLimited(&tools.Wrapup{})
+	settle()
+	if h.r.Running(id) {
+		t.Error("a conversation the operator stopped was resumed")
+	}
+}
+
+func TestGraceStopLeavesAProcessTheOperatorStops(t *testing.T) {
+	h := newWrapupHarness(t)
+	h.slowExit(t)
+	id := h.startBusy(t)
+	waitFor(t, func() bool { return h.linesContaining("go") == 1 })
+	resets, since := h.clock.Now().Add(2*time.Hour), h.clock.Now()
+	h.clock.Advance(10 * time.Minute)
+	row := tools.WrapupRow{Window: tools.WindowFiveHour, Level: tools.WrapupHard, Reason: "near", ResetsAt: &resets}
+	stopped := make(chan struct{})
+	go func() { h.r.Stop(id); close(stopped) }() //nolint:errcheck
+	waitFor(t, func() bool { return h.processStopping(id) })
+	h.r.graceStop(id, row, 3*time.Minute, since)
+	h.r.hold(id, row)
+	<-stopped
+	if c, _ := h.chat.Get(id); c.Status != ChatStatusIdle || h.resumeScheduled(id) {
+		t.Errorf("status = %s, resume scheduled %v", c.Status, h.resumeScheduled(id))
+	}
+}
+
+func TestOperatorStopWinsOverAHold(t *testing.T) {
+	h := newWrapupHarness(t)
+	id := h.startBusy(t)
+	_, stopped := h.r.sendGate(id)
+	if err := h.r.Stop(id); err != nil {
+		t.Fatal(err)
+	}
+	if h.r.markHeld(stopped, id, tools.WrapupRow{Window: tools.WindowSevenDay, Level: tools.WrapupHard, Reason: "near"}, nil) {
+		t.Error("held a conversation the operator had stopped")
+	}
+	if c, _ := h.chat.Get(id); c.Status != ChatStatusIdle || holdEvent(t, h.chat, id) != nil {
+		t.Errorf("status = %s, hold event %+v", c.Status, holdEvent(t, h.chat, id))
+	}
+}
+
+// waitingWrapup is a store whose first wrap-up read waits.
+type waitingWrapup struct {
+	*mockStore
+	once           sync.Once
+	reading, going chan struct{}
+}
+
+func (s *waitingWrapup) GetWrapup(ctx context.Context, id int64) (*tools.WrapupRows, error) {
+	s.once.Do(func() {
+		close(s.reading)
+		<-s.going
+	})
+	return s.mockStore.GetWrapup(ctx, id)
+}
+
+func TestStopDuringTheWrapupReadCallsOffTheMessage(t *testing.T) {
+	h := newRestartHarness(t)
+	ms := &mockStore{}
+	h.r.SetWrapup(ms, 1, nil)
+	h.r.wrapupRateLimit("", weekly(0.95, time.Now().Add(72*time.Hour)))
+	ws := &waitingWrapup{mockStore: ms, reading: make(chan struct{}), going: make(chan struct{})}
+	h.r.wrapup.store = ws
+	id := h.create("claude-opus-5-5")
+	sent := make(chan int, 1)
+	go func() { sent <- h.send(id, "scan") }()
+	<-ws.reading
+	if resp, _ := doJSON(t, "POST", h.srv.URL+"/api/conversations/"+id+"/stop", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatal(resp.Status)
+	}
+	close(ws.going)
+	if code := <-sent; code != http.StatusConflict {
+		t.Errorf("send = %d", code)
+	}
+	c, _ := h.store.Get(id)
+	if c.Status != ChatStatusIdle || c.HeldMessage != "" || h.received() != "" {
+		t.Errorf("status = %s, held message %q, claude got %q", c.Status, c.HeldMessage, h.received())
+	}
+	evs, _ := h.store.Events(id, 0)
+	if last := evs[len(evs)-1]; last.Kind != ChatKindError {
+		t.Errorf("last event = %+v", last)
+	}
+	if code := h.send(id, "scan again"); code != http.StatusAccepted {
+		t.Errorf("next send = %d", code)
+	}
+	if c, _ := h.store.Get(id); c.Status != ChatStatusHeld || c.HeldMessage != "scan again" {
+		t.Errorf("after the next send: status %s, held message %q", c.Status, c.HeldMessage)
 	}
 }

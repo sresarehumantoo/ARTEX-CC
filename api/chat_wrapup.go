@@ -345,8 +345,9 @@ func (r *Runner) undecidedWrapup(state *tools.Wrapup) bool {
 // HoldBeforeSend holds a message sent while the stored wrap-up state is
 // already one the operator must choose about, before it reaches claude, so
 // the session does not start working first. The message is kept and sent if
-// the operator proceeds. It reports whether it held the message.
-func (r *Runner) HoldBeforeSend(ctx context.Context, id, text string) bool {
+// the operator proceeds. It reports whether it held the message, which it does
+// not once stopped has ended.
+func (r *Runner) HoldBeforeSend(ctx, stopped context.Context, id, text string) bool {
 	w := r.wrapup
 	if w == nil || !tools.WrapupAutomatic {
 		return false
@@ -363,13 +364,12 @@ func (r *Runner) HoldBeforeSend(ctx context.Context, id, text string) bool {
 		return false
 	}
 	slog.Info("holding a message sent over a wrap-up threshold", "conversation", id)
-	r.markHeld(id, actionLevel(state, r.now()), func(c *Conversation) {
+	return r.markHeld(stopped, id, actionLevel(state, r.now()), func(c *Conversation) {
 		if c.HeldMessage != "" {
 			c.HeldMessage += "\n\n"
 		}
 		c.HeldMessage += text
 	})
-	return true
 }
 
 // hold stops a conversation held by holdAtStart, marks it held, and puts
@@ -382,22 +382,35 @@ func (r *Runner) hold(id string, row tools.WrapupRow) {
 		delete(w.holding, id)
 		w.mu.Unlock()
 	}()
+	// The gate comes first: an operator's stop from here on ends stopped, and
+	// one before it has marked the process.
+	_, stopped := r.sendGate(id)
+	if r.stopping(id) {
+		return
+	}
 	slog.Info("holding a conversation that started over a wrap-up threshold", "conversation", id, "window", row.Window, "wrapup_level", row.Level)
 	r.stopProcess(id)
-	r.markHeld(id, row, nil)
+	r.markHeld(stopped, id, row, nil)
 }
 
 // markHeld sets the conversation held, applying also to it, and puts the
-// choice in its transcript.
-func (r *Runner) markHeld(id string, row tools.WrapupRow, also func(*Conversation)) {
+// choice in its transcript, unless the operator has stopped it.
+func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRow, also func(*Conversation)) bool {
+	held := false
 	if _, err := r.store.Update(id, func(c *Conversation) {
+		if held = stopped.Err() == nil; !held {
+			return
+		}
 		c.Status = ChatStatusHeld
 		if also != nil {
 			also(c)
 		}
 	}); err != nil {
 		slog.Warn("marking a conversation held", "conversation", id, "err", err)
-		return
+		return false
+	}
+	if !held {
+		return false
 	}
 	r.publishStatus(id, ChatStatusHeld)
 	r.emit(id, ChatEvent{
@@ -408,6 +421,7 @@ func (r *Runner) markHeld(id string, row tools.WrapupRow, also func(*Conversatio
 			Utilization: row.Utilization, ResetsAt: row.ResetsAt,
 		},
 	})
+	return true
 }
 
 // Wrap-up decisions an operator makes about held conversations.
@@ -770,7 +784,8 @@ func (r *Runner) graceStop(id string, row tools.WrapupRow, grace time.Duration, 
 		delete(w.stopping, id)
 		w.mu.Unlock()
 	}()
-	if !r.inTurn(id) || !r.quietFor(id, hardSince, r.now(), grace) {
+	_, stopped := r.sendGate(id)
+	if r.stopping(id) || !r.inTurn(id) || !r.quietFor(id, hardSince, r.now(), grace) {
 		return
 	}
 	slog.Info("stopping a conversation quiet at hard wrap-up", "conversation", id, "window", row.Window, "grace", grace)
@@ -779,9 +794,15 @@ func (r *Runner) graceStop(id string, row tools.WrapupRow, grace time.Duration, 
 	if row.ResetsAt == nil || row.Window == tools.WindowBudget {
 		return
 	}
-	if _, err := r.store.Update(id, func(c *Conversation) { c.Status = ChatStatusLimited }); err == nil {
-		r.publishStatus(id, ChatStatusLimited)
+	limited := false
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if limited = stopped.Err() == nil; limited {
+			c.Status = ChatStatusLimited
+		}
+	}); err != nil || !limited {
+		return
 	}
+	r.publishStatus(id, ChatStatusLimited)
 	w.mu.Lock()
 	w.resumeAt[id] = *row.ResetsAt
 	w.mu.Unlock()
