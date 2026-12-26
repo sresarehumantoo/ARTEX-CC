@@ -186,3 +186,25 @@ func TestPickingTheFallbackModelClearsItsBadge(t *testing.T) {
 		}
 	}
 }
+
+func TestRefusedTurnReleasesClaims(t *testing.T) {
+	h := newRefusalHarness(t)
+	sub := strings.Replace(refusalLine, `"parent_tool_use_id":null`, `"parent_tool_use_id":"toolu_1"`, 1)
+	h.feed(initLine, sub, cleanLine, initLine, refusalLine, sessionFallback, cleanLine, initLine, maxTurnsLine)
+	if n := h.rel.count(); n != 0 {
+		t.Fatalf("released claims %d times without a refused turn", n)
+	}
+	h.feed(initLine, refusalLine, noFallbackLine)
+	if n := h.rel.count(); n != 0 {
+		t.Fatal("released claims before the turn ended")
+	}
+	busy := `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a","task_type":"local_agent"}],"session_id":"s"}`
+	h.feed(busy, refusedLine)
+	if n := h.rel.count(); n != 0 {
+		t.Fatal("released claims a background subagent still works under")
+	}
+	h.feed(strings.Replace(busy, `{"task_id":"a","task_type":"local_agent"}`, "", 1), initLine, refusalLine, refusedLine)
+	if got := h.rel.snapshot(); len(got) != 1 || got[0] != "id:chat/"+h.id {
+		t.Errorf("released %v, want the conversation's holder once", got)
+	}
+}

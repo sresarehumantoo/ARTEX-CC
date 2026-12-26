@@ -22,6 +22,7 @@ const (
 const (
 	ReleaseExited       = "exited"
 	ReleaseStuck        = "stuck"
+	ReleaseRefused      = "refused"
 	ReleaseSessionEnded = "session_ended"
 )
 

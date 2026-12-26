@@ -54,7 +54,7 @@ export interface UnownedWarning {
 export interface ClaimsReleasedAlert {
   holder: string
   count: number
-  reason: 'exited' | 'stuck' | 'session_ended' | string
+  reason: 'exited' | 'stuck' | 'refused' | 'session_ended' | string
   conversation_id?: string
 }
 

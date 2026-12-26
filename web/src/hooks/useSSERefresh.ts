@@ -57,6 +57,7 @@ export const invalidations: Record<string, readonly string[]> = {
 const releaseReasons: Record<string, string> = {
   exited: 'its claude process exited',
   stuck: 'the conversation was stuck or hit its usage limit',
+  refused: 'the model declined its request',
   session_ended: 'its MCP session ended',
 }
 

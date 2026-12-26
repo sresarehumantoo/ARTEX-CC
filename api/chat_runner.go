@@ -918,7 +918,7 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	if parsed.result != nil {
 		rc.turnEnded.Store(time.Now().UnixNano())
 	}
-	rateLimitChanged, stuck := r.observe(id, parsed)
+	rateLimitChanged, release := r.observe(id, parsed)
 	if rateLimitChanged {
 		r.emit(id, ChatEvent{Kind: ChatKindRateLimit, RateLimit: parsed.rateLimit})
 	}
@@ -928,8 +928,8 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	if !rc.toolResulted.Load() && slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
 		defer rc.toolResulted.Store(true)
 	}
-	if stuck {
-		r.releaseClaims(id, ReleaseStuck)
+	if release != "" {
+		r.releaseClaims(id, release)
 	}
 	if parsed.rateLimit != nil {
 		hold := ""
@@ -950,10 +950,11 @@ const stuckErrorResults = 3
 
 // observe folds a line's degraded-agent signals into the conversation's
 // health and, at the end of a turn, its status. It reports whether the rate
-// limit status changed and whether the conversation is now stuck.
-func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool) {
+// limit status changed and, when the conversation will not go on with its
+// intents by itself, why its claims are to be released.
+func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, release string) {
 	if p.model == "" && !p.initModel && p.rateLimit == nil && p.retry == nil && p.refusal == "" && p.fallback == nil && p.background == nil && p.result == nil {
-		return false, false
+		return false, ""
 	}
 	var status string
 	var changed bool
@@ -1029,18 +1030,24 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged, stuck bool)
 			c.Status = ChatStatusLimited
 		}
 		status = c.Status
-		stuck = (c.Status == ChatStatusLimited && beforeStatus != ChatStatusLimited) || h.ErrorResults == stuckErrorResults
+		switch {
+		case (c.Status == ChatStatusLimited && beforeStatus != ChatStatusLimited) || h.ErrorResults == stuckErrorResults:
+			release = ReleaseStuck
+		// Background subagents share the claims and may still be working.
+		case res.StopReason == refusalStop && h.BackgroundTasks == 0:
+			release = ReleaseRefused
+		}
 	})
 	if err != nil {
 		if !errors.Is(err, ErrConversationNotFound) {
 			slog.Error("updating conversation health", "conversation", id, "err", err)
 		}
-		return false, false
+		return false, ""
 	}
 	if changed {
 		r.publishStatus(id, status)
 	}
-	return rateLimitChanged, stuck
+	return rateLimitChanged, release
 }
 
 // authFailure reports whether a failed result is about claude's credential:
