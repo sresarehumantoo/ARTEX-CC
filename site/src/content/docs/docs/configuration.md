@@ -49,6 +49,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--allowed-host HOST` | Accept `HOST` from a same-host reverse proxy, in the `Host` header and in the `Origin` of web UI writes (or `ARTEX_ALLOWED_HOSTS`). Repeat the flag or separate hosts with commas. Forces `--auth` with `--web`, requires `ARTEX_MCP_TOKEN` without it, and `serve --stdio` refuses to start with it. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | none |
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--socks5 ADDR` | Start a [SOCKS5 listener](#socks5-listener) on `ADDR`, such as `127.0.0.1:1080`, that records the raw TCP streams it relays (or `ARTEX_SOCKS5`). Needs `--proxy`. A bare `:1080` binds loopback only; a non-loopback address requires `ARTEX_PROXY_AUTH`, like `--proxy` | off |
+| `--oob URL` | Register with the self-hosted interactsh server at `URL` for [out-of-band interactions](#out-of-band-interactions) and register the `oob_url`, `oob_interactions` and `oob_interaction` tools (or `ARTEX_OOB_URL`) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
 | `--audit-dir DIR` | Directory for the [audit log](#audit-log) (or `ARTEX_AUDIT_DIR`). The audit log is always on | `<data>/audit` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
@@ -531,6 +532,29 @@ The proxy checks the host of every plain-HTTP request and the target of every CO
 - The database, the server's own listeners and link-local addresses are refused whatever the policy, and with `block` an out-of-scope one is refused by the scope check first.
 
 The proxy follows the active engagement, the one `switch_engagement` last chose, so switching engagements changes what the proxy enforces, while the web UI Scope page edits the engagement `serve` started with; after a switch the two differ, and Scope page edits do not change what the proxy checks. With `block`, from the moment the active engagement changes until the new engagement's scope has been read, the proxy refuses every host not on `ARTEX_EGRESS_ALLOW`; it never keeps applying the previous engagement's scope, even when reading the new one fails. With `alert` or `observe` it checks nothing in that time. The proxy keeps the scope in memory and rereads it after each scope change this process makes (MCP scope tools, `switch_engagement`, `import_engagement`, `delete_engagement` and the web UI Scope page), after a change another `serve` on the same engagement announces, and every 30 seconds, so a new or approved entry applies without a restart. With `block`, `serve` refuses to start when it cannot read the scope.
+
+## Out-of-band interactions
+
+`--oob URL` (or `ARTEX_OOB_URL`) points ARTEX at a self-hosted [interactsh](https://github.com/projectdiscovery/interactsh) server and registers the `oob_url`, `oob_interactions` and `oob_interaction` tools, for blind and out-of-band testing (SSRF, blind XSS, out-of-band command injection, blind SQLi, XXE). ARTEX is only a client: it binds no listener of its own and does not reuse the recording proxy's CA. `oob_url` mints a fresh 33-character correlation subdomain to plant in a payload; when a target resolves or connects to it, the interactsh server records the callback, and `oob_interactions` lists it.
+
+Callbacks are **fetched on demand**: each time an agent calls `oob_interactions`, ARTEX polls the server once, stores the new callbacks under the engagement that minted each correlation subdomain, prunes, and lists them. There is no background poller, so a self-hosted interactsh server (its default retention is 30 days) holds callbacks until the next fetch. These fetches go straight to the interactsh server and are **not** sent through the recording proxy, so they do not appear in the `traffic_*` store.
+
+A blind callback proves only that the target reached your listener; on its own it does not prove a goal. Back a finding with the request that triggered it (`bind_finding_traffic`) or with captured output.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `ARTEX_OOB_URL` | The interactsh server to register with; same as `--oob`, and the flag wins when both are set | off |
+| `ARTEX_OOB_TOKEN` | The server's auth token (`interactsh-server -auth`). A refused token fails `serve` fast; a server that is merely unreachable does not, and the first fetch re-registers | none |
+| `ARTEX_OOB_DOMAIN` | The domain minted correlation names are built under, when it differs from the `ARTEX_OOB_URL` host (a server reached through another name) | the URL host |
+| `ARTEX_OOB_HOSTED_OK` | Allow a shared public interactsh server (`oast.pro`, `oast.live`, `oast.site`, `oast.online`, `oast.fun`, `oast.me`, `interact.sh`, `interactsh.com`). `serve` otherwise refuses one — in both `ARTEX_OOB_URL` and `ARTEX_OOB_DOMAIN`, before registering — since callbacks there are visible to the server's operator and other users | off |
+| `ARTEX_OOB_RETENTION` | How long stored callbacks are kept, a Go duration that may start with days such as `7d`; `0` keeps them forever | `30d` |
+| `ARTEX_OOB_MAX` | The most callbacks to keep per engagement, the oldest pruned past it; `0` means no cap | `10000` |
+
+Retention and the cap are applied per engagement on each fetch, including the engagement whose tokens a callback matched even after `switch_engagement` has moved `serve` to another. A callback whose correlation subdomain matches no token any live engagement minted — for example one that arrives after its engagement was deleted — is reported as unmatched in a `oob.unmatched` [audit alert](#audit-log) and is not stored.
+
+### Scope gate exception
+
+Once an engagement has scope rules, the [chat-shell scope gate](/docs/web-ui/) refuses a command that names a host outside the approved scope. A command may still name a host carrying one of **this engagement's own** minted correlation subdomains, so an agent can plant its callback domain in a payload. The exception is narrow: it matches only the exact 33-character subdomains this engagement minted with `oob_url` (looked up in the `oob_tokens` table), not the bare interactsh domain or a wildcard under it. A minted subdomain embeds a correlation id unique to this server registration, so it cannot stand in for a real target.
 
 ## Proxy CA trust
 
