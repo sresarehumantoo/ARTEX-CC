@@ -119,8 +119,9 @@ func TestFixturesCoverSchema(t *testing.T) {
 	}
 }
 
-// The field mappings page names every schema field in the section of each
-// target schema, or among the fields no target covers.
+// The field mappings page has every schema field in the section of each target
+// schema, in the first column of a table or in its list of fields without a
+// counterpart, or in the list of fields no target covers.
 func TestFieldMappingsCoverSchema(t *testing.T) {
 	raw, err := os.ReadFile(schematest.SchemaPath())
 	if err != nil {
@@ -154,8 +155,21 @@ func TestFieldMappingsCoverSchema(t *testing.T) {
 			t.Errorf("field-mappings.md has no %s section", target)
 			continue
 		}
+		listed := uncovered
+		for _, sub := range strings.Split(text, "\n### ") {
+			if strings.HasPrefix(sub, "No ") {
+				listed += sub
+				continue
+			}
+			for _, line := range strings.Split(sub, "\n") {
+				if row, ok := strings.CutPrefix(line, "| "); ok {
+					first, _, _ := strings.Cut(row, " | ")
+					listed += first
+				}
+			}
+		}
 		for field := range schema.Properties {
-			if !strings.Contains(text+uncovered, "`"+field+"`") {
+			if !strings.Contains(listed, "`"+field+"`") {
 				t.Errorf("field-mappings.md: %s does not cover %s", target, field)
 			}
 		}
