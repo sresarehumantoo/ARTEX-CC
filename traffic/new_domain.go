@@ -226,9 +226,11 @@ func ensureSeenDomains(ctx context.Context, conn *sql.Conn) error {
 ) WITHOUT ROWID`); err != nil {
 		return err
 	}
-	domains, err := recordedDomains(ctx, tx)
-	if err != nil {
-		return err
+	domains := map[string]bool{}
+	for _, table := range []string{"exchanges", "raw_tcp_streams"} {
+		if err := recordedDomains(ctx, tx, table, domains); err != nil {
+			return err
+		}
 	}
 	for d := range domains {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO seen_domains(engagement, domain) VALUES(0, ?)`, d); err != nil {
@@ -238,21 +240,27 @@ func ensureSeenDomains(ctx context.Context, conn *sql.Conn) error {
 	return tx.Commit()
 }
 
-func recordedDomains(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT host FROM exchanges WHERE host IS NOT NULL UNION SELECT host FROM raw_tcp_streams`)
+// recordedDomains adds the registered domains of table's hosts to domains. It
+// seeks from each host to the next in the host index, since even a DISTINCT
+// reads every row's entry, seconds of holding the write lock on a large index.
+func recordedDomains(ctx context.Context, tx *sql.Tx, table string, domains map[string]bool) error {
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE h(host) AS (
+  SELECT min(host) FROM `+table+`
+  UNION ALL
+  SELECT (SELECT min(host) FROM `+table+` WHERE host > h.host) FROM h WHERE h.host IS NOT NULL
+) SELECT host FROM h WHERE host IS NOT NULL`)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	domains := map[string]bool{}
 	for rows.Next() {
 		var host string
 		if err := rows.Scan(&host); err != nil {
-			return nil, err
+			return err
 		}
 		if d := audit.RegisteredDomain(host); d != "" {
 			domains[d] = true
 		}
 	}
-	return domains, rows.Err()
+	return rows.Err()
 }
