@@ -90,7 +90,7 @@ func (s *Store) ReopenNode(ctx context.Context, explorationID, nodeID int64, by,
 }
 
 // reopenEngagementTx sets an achieved engagement back to running after one of
-// its goals reopened. The caller holds the exploration row lock.
+// its goals reopened or a goal was added. The caller holds the exploration row lock.
 func reopenEngagementTx(ctx context.Context, tx *sql.Tx, explorationID int64) error {
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE explorations SET status = 'open' WHERE id = $1 AND status = 'achieved'`, explorationID); err != nil {

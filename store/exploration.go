@@ -957,7 +957,8 @@ func nullID(id int64) any {
 
 // AddGoals adds goals in one transaction that holds the exploration row lock,
 // so concurrent callers (several agents setting goals at startup) see each
-// other's goals instead of both inserting.
+// other's goals instead of both inserting. Adding one sets an achieved
+// engagement back to open.
 func (s *Store) AddGoals(ctx context.Context, explorationID int64, goals []tools.GoalInput, appendGoals bool) (*tools.GoalsResult, error) {
 	tx, err := s.BeginTx(ctx, nil)
 	if err != nil {
@@ -1043,6 +1044,11 @@ func (s *Store) AddGoals(ctx context.Context, explorationID int64, goals []tools
 		}
 		seen[key] = id
 		res.Created = append(res.Created, tools.GoalRef{ID: id, Text: g.Text, State: "open"})
+	}
+	if len(res.Created) > 0 {
+		if err := reopenEngagementTx(ctx, tx, explorationID); err != nil {
+			return nil, err
+		}
 	}
 	return res, tx.Commit()
 }

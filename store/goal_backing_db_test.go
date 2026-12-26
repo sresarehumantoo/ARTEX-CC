@@ -438,3 +438,58 @@ func TestUnbackedLeadDoesNotKeepGoalMet(t *testing.T) {
 		reopened(t, taskID, goal)
 	})
 }
+
+func TestAddGoalsReopensAchievedEngagement(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	setGoals := func(t *testing.T, expID int64, text string, appendGoals bool) {
+		t.Helper()
+		if _, err := s.AddGoals(ctx, expID, []tools.GoalInput{{Text: text}}, appendGoals); err != nil {
+			t.Fatalf("AddGoals: %v", err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		existing bool
+		text     string
+		append   bool
+		failed   bool
+		want     string
+	}{
+		{name: "append", existing: true, text: "new", append: true, want: "running/open"},
+		{name: "append a duplicate", existing: true, text: " OWN the box", append: true, want: "done/achieved"},
+		{name: "goals already set", existing: true, text: "new", want: "done/achieved"},
+		{name: "first goals", text: "new", want: "running/open"},
+		{name: "failed engagement", existing: true, text: "new", append: true, failed: true, want: "failed/failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, expID := testEngagement(t, s, "add-goals-reopen")
+			if tc.existing {
+				_, node := addTestFinding(t, s, taskID, expID)
+				setGoals(t, expID, "own the box", false)
+				goals, err := s.ListNodes(ctx, expID, KindGoal, 10)
+				if err != nil || len(goals) != 1 {
+					t.Fatalf("goals = %v, %v", goals, err)
+				}
+				proveGoal(t, s, expID, goals[0].ID, node)
+			}
+			if err := s.CompleteEngagement(ctx, taskID, ""); err != nil {
+				t.Fatal(err)
+			}
+			if tc.failed {
+				if _, err := s.ExecContext(ctx, `UPDATE explorations SET status = 'failed' WHERE id = $1`, expID); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.SetTaskStatus(taskID, "failed"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setGoals(t, expID, tc.text, tc.append)
+			if task, exp := engagementStatus(t, s, taskID); task+"/"+exp != tc.want {
+				t.Errorf("engagement status = %s/%s, want %s", task, exp, tc.want)
+			}
+		})
+	}
+}
