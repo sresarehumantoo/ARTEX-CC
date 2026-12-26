@@ -117,7 +117,7 @@ func startUp(dsn string, keys CredentialKeys) (*Store, error) {
 	}
 	s.SetCredentialKeys(keys)
 	for _, step := range []func(context.Context) error{
-		s.BackfillCredentialDomains, s.BackfillAssetURLs, s.BackfillFindingFingerprints,
+		s.BackfillCredentialDomains, s.BackfillAssetURLs, s.BackfillFindingFingerprints, s.BackfillAssetAuth,
 	} {
 		if err := step(ctx); err != nil {
 			s.Close()
@@ -396,10 +396,22 @@ func TestEngagementAssetsUpgradeInterrupted(t *testing.T) {
 	if _, err := s.ExecContext(ctx, backfillsTable); err != nil {
 		t.Fatal(err)
 	}
+	s.SetCredentialKeys(CredentialKeys{Current: testKey(1)})
 	stopped := errors.New("stopped")
 	migrated := databaseState(t, s)
 	if !strings.Contains(migrated, "stale:") {
 		t.Fatal("no fingerprint to replace")
+	}
+	if err := runBackfill(ctx, s.DB, assetAuthBackfill, func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.backfillAssetAuth(ctx, tx); err != nil {
+			return err
+		}
+		return stopped
+	}); !errors.Is(err, stopped) {
+		t.Fatal(err)
+	}
+	if databaseState(t, s) != migrated {
+		t.Error("the stopped encryption changed the database")
 	}
 	if err := runBackfill(ctx, s.DB, fingerprintBackfill, func(ctx context.Context, tx *sql.Tx) error {
 		if err := backfillFindingFingerprints(ctx, tx); err != nil {
@@ -412,7 +424,7 @@ func TestEngagementAssetsUpgradeInterrupted(t *testing.T) {
 	if databaseState(t, s) != migrated {
 		t.Error("the stopped fingerprint step changed the database")
 	}
-	done, err := startUp(dsn, CredentialKeys{})
+	done, err := startUp(dsn, CredentialKeys{Current: testKey(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,13 +432,17 @@ func TestEngagementAssetsUpgradeInterrupted(t *testing.T) {
 	if strings.Contains(databaseState(t, s), "stale:") {
 		t.Error("the next start left stale fingerprints")
 	}
+	if n := plaintextLogins(t, s); n != 0 {
+		t.Errorf("the next start left %d logins in plaintext", n)
+	}
 }
 
 func TestEngagementAssetsUpgradeBySeveralServers(t *testing.T) {
 	t.Parallel()
 	_, dsn := sharedAssetDatabase(t)
 	_, aloneDSN := sharedAssetDatabase(t)
-	alone, err := startUp(aloneDSN, CredentialKeys{})
+	keys := CredentialKeys{Current: testKey(1)}
+	alone, err := startUp(aloneDSN, keys)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,14 +453,14 @@ func TestEngagementAssetsUpgradeBySeveralServers(t *testing.T) {
 	for i := range servers {
 		wg.Go(func() {
 			var err error
-			if servers[i], err = startUp(dsn, CredentialKeys{}); err != nil {
+			if servers[i], err = startUp(dsn, keys); err != nil {
 				t.Errorf("server %d: %v", i, err)
 			}
 		})
 	}
 	wg.Wait()
-	const summary = `SELECT concat_ws(' ', (SELECT string_agg(concat_ws('|', id, task_id, url, extra, auth), ' ' ORDER BY id) FROM assets),
-		(SELECT string_agg(concat_ws('|', asset_id, reason, task_ids, auth), ' ' ORDER BY id) FROM asset_set_aside),
+	const summary = `SELECT concat_ws(' ', (SELECT string_agg(concat_ws('|', id, task_id, url, extra, cardinality(auth)), ' ' ORDER BY id) FROM assets),
+		(SELECT string_agg(concat_ws('|', asset_id, reason, task_ids, cardinality(auth)), ' ' ORDER BY id) FROM asset_set_aside),
 		(SELECT string_agg(fingerprint, ' ' ORDER BY id) FROM findings), (SELECT count(*) FROM schema_migrations))`
 	var got, want string
 	if err := alone.QueryRow(summary).Scan(&want); err != nil {
@@ -461,5 +477,99 @@ func TestEngagementAssetsUpgradeBySeveralServers(t *testing.T) {
 		if got != want {
 			t.Errorf("four servers left\n%s\none leaves\n%s", got, want)
 		}
+		if n := plaintextLogins(t, s); n != 0 {
+			t.Errorf("%d logins in plaintext", n)
+		}
 	}
+}
+
+func plaintextLogins(t *testing.T, s *Store) int {
+	t.Helper()
+	var n int
+	if err := s.QueryRowContext(context.Background(), `SELECT count(*) FROM
+		(SELECT unnest(auth) e FROM assets UNION ALL SELECT unnest(auth) FROM asset_set_aside) l WHERE e NOT LIKE 'enc:v2:%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// Logins stay readable, and assets unchanged, through the first key, the next
+// one and a start with neither.
+func TestStoredAssetLoginsAreEncryptedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, dsn := sharedAssetDatabase(t)
+	first, second := testKey(1), testKey(2)
+	open := func(keys CredentialKeys) *Store {
+		t.Helper()
+		s, err := startUp(dsn, keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	shown := func(s *Store) (string, string) {
+		t.Helper()
+		data := assetData(t, s, 1, 1)
+		var stamps string
+		if err := s.QueryRowContext(ctx, `SELECT string_agg(updated_at::text, ' ' ORDER BY id) FROM assets`).Scan(&stamps); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(data["auth"], data["auth_error"]), stamps
+	}
+	setAside := func(s *Store) string {
+		t.Helper()
+		var id int64
+		var auth stringArray
+		if err := s.QueryRowContext(ctx, `SELECT id, auth FROM asset_set_aside WHERE asset_id = 2`).Scan(&id, &auth); err != nil || len(auth) != 1 {
+			t.Fatalf("%q, %v", auth, err)
+		}
+		plain, _, err := s.credentialKeys.Open(auth[0], authPlace("asset_set_aside", 0, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return canonicalJSON(plain)
+	}
+	const login, aside = `[map[pass:own-b] map[pass:own-a]] <nil>`, `{"pass":"shared-secret"}`
+
+	s := open(CredentialKeys{})
+	auth, stamps := shown(s)
+	if auth != login || plaintextLogins(t, s) != 8 {
+		t.Fatalf("without a key: %s, %d in plaintext", auth, plaintextLogins(t, s))
+	}
+	check := func(when string, s *Store, wantPlaintext int) {
+		t.Helper()
+		gotAuth, gotStamps := shown(s)
+		if gotAuth != login || setAside(s) != aside {
+			t.Errorf("%s: logins %s and %s, want %s and %s", when, gotAuth, setAside(s), login, aside)
+		}
+		if gotStamps != stamps {
+			t.Errorf("%s: updated_at changed", when)
+		}
+		if n := plaintextLogins(t, s); n != wantPlaintext {
+			t.Errorf("%s: %d logins in plaintext, want %d", when, n, wantPlaintext)
+		}
+	}
+	s = open(CredentialKeys{Current: first})
+	check("first start with a key", s, 0)
+
+	s.SetCredentialKeys(CredentialKeys{Current: second, Previous: first})
+	check("new key", s, 0)
+	for _, dryRun := range []bool{true, false, false} {
+		res, err := s.RekeyAssetAuth(ctx, dryRun)
+		if err != nil || len(res.Problems) > 0 || res.PreviousKey+res.Current != 8 {
+			t.Fatalf("rekey: %+v, %v", res, err)
+		}
+	}
+	s.SetCredentialKeys(CredentialKeys{Current: second})
+	check("rekeyed", s, 0)
+
+	s.SetCredentialKeys(CredentialKeys{Current: first})
+	res, err := s.RekeyAssetAuth(ctx, false)
+	if err != nil || len(res.Problems) != 8 || strings.Contains(fmt.Sprint(res.Problems), "secret") {
+		t.Errorf("rekey with the wrong key: %+v, %v", res, err)
+	}
+	s.SetCredentialKeys(CredentialKeys{Current: second})
+	check("after a rekey with the wrong key", s, 0)
 }

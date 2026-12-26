@@ -673,6 +673,11 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 
+	if err := s.BackfillAssetAuth(ctx); err != nil {
+		slog.Error("failed to encrypt the stored asset logins", "err", err)
+		os.Exit(1)
+	}
+
 	setAside, err := s.CountSetAside(ctx)
 	if err != nil {
 		slog.Error("failed to count the set-aside assets", "err", err)

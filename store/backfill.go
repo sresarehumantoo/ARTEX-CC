@@ -26,6 +26,7 @@ const (
 	assetURLBackfill         = "asset_url_normalize"
 	credentialDomainBackfill = "credential_domain_fold"
 	fingerprintBackfill      = "finding_fingerprint_asset_ids"
+	assetAuthBackfill        = "asset_auth_encrypt"
 )
 
 // BackfillAssetURLs rewrites asset URLs stored before they were normalized on

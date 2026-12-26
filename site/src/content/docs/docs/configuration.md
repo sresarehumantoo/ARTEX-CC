@@ -19,7 +19,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc claude-account` | Add, list, check or remove the [Claude accounts](#claude-accounts) web UI chat conversations can run as, instead of the server's own login |
 | `artex-cc traffic purge` | Delete recorded traffic older than a date, except what is cited as evidence (see [`traffic purge` flags](#traffic-purge-flags)) |
 | `artex-cc claude-login-server` | Run web UI Claude sign-ins for a `serve` in another container (see [The claude-login service](#the-claude-login-service)) |
-| `artex-cc credentials rekey` | Encrypt every stored password and Claude account API key with the current `ARTEX_CREDENTIAL_KEY` (see [Rotating the key](#rotating-the-key)) |
+| `artex-cc credentials rekey` | Encrypt every stored password, asset login and Claude account API key with the current `ARTEX_CREDENTIAL_KEY` (see [Rotating the key](#rotating-the-key)) |
 | `artex-cc completion` | Print a shell completion script (`bash`, `zsh`, `fish`) |
 | `artex-cc version` | Print the version (`--json` for build details) |
 
@@ -372,23 +372,25 @@ Limits:
 
 ## Credential encryption
 
-Set `ARTEX_CREDENTIAL_KEY` to a hex-encoded 32-byte key to encrypt stored credential passwords with AES-256-GCM:
+Set `ARTEX_CREDENTIAL_KEY` to a hex-encoded 32-byte key to encrypt stored credential passwords, and the logins recorded on assets (`auth`), with AES-256-GCM:
 
 ```sh
 export ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32)
 ```
 
-Without it, credentials are stored in plaintext and the server logs a warning at startup. Keep the key somewhere durable: credentials encrypted with a lost key cannot be recovered. A credential whose password cannot be decrypted is still listed, with a `password_error` in place of the password, and is exported the same way. The same key encrypts the API keys of [Claude accounts](#claude-accounts); `claude-account add` reads it from its own environment, so give it the same value as `serve`.
+Without it, credentials are stored in plaintext and the server logs a warning at startup. Keep the key somewhere durable: credentials encrypted with a lost key cannot be recovered. A credential whose password cannot be decrypted is still listed, with a `password_error` in place of the password, and is exported the same way. An asset with logins that cannot be decrypted has an `auth_error`. The same key encrypts the API keys of [Claude accounts](#claude-accounts); `claude-account add` reads it from its own environment, so give it the same value as `serve`.
 
 If the server exits with `invalid credential key`, the variable is set but is not valid hex or not 32 bytes. Unset it to skip encryption, or generate a new one with the command above.
 
-An encrypted value is bound to where it is stored: a password to its engagement, domain and username, an API key to its account. Copied anywhere else, by someone who can write to the database or the data directory, it does not decrypt. It also carries a key id, 16 hex digits derived from the key with HMAC-SHA256, which tells keys apart and does not help to find one.
+An encrypted value is bound to where it is stored: a password to its engagement, domain and username, an asset's login to the asset, an API key to its account. Copied anywhere else, by someone who can write to the database or the data directory, it does not decrypt. It also carries a key id, 16 hex digits derived from the key with HMAC-SHA256, which tells keys apart and does not help to find one.
+
+ARTEX 0.15.1 and earlier kept asset logins in plaintext, also with a key set. The first start with a key encrypts them all.
 
 ARTEX 0.14.2 and earlier encrypted values without binding them. Those still decrypt, wherever they are, and are rewritten when the credential is next saved or by `credentials rekey`, never by reading them.
 
 ### Rotating the key
 
-`artex-cc credentials rekey` encrypts every stored password, and every Claude account API key in the data directory, with the current `ARTEX_CREDENTIAL_KEY`. That covers values encrypted with `ARTEX_CREDENTIAL_KEY_PREVIOUS`, values from 0.14.2 and earlier, and plaintext saved while no key was set. Use it to change the key, and to encrypt what is already stored after setting a key for the first time (leave out `ARTEX_CREDENTIAL_KEY_PREVIOUS` then).
+`artex-cc credentials rekey` encrypts every stored password, every asset login, and every Claude account API key in the data directory, with the current `ARTEX_CREDENTIAL_KEY`. That covers values encrypted with `ARTEX_CREDENTIAL_KEY_PREVIOUS`, values from 0.14.2 and earlier, and plaintext saved while no key was set. Use it to change the key, and to encrypt what is already stored after setting a key for the first time (leave out `ARTEX_CREDENTIAL_KEY_PREVIOUS` then).
 
 1. Back up the database and the data directory.
 2. Generate a new key with `openssl rand -hex 32`, one no other ARTEX version has used. Set `ARTEX_CREDENTIAL_KEY` to it and `ARTEX_CREDENTIAL_KEY_PREVIOUS` to the old key, everywhere the old key is set: each `serve` that uses this database, and the shell where you run `claude-account`.

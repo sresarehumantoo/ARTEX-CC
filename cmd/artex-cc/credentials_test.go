@@ -102,6 +102,10 @@ func TestCredentialsRekey(t *testing.T) {
 	}
 	save(store.CredentialKeys{}, "plain")
 	save(keys(oldKey, ""), "old")
+	assetID, err := s.InsertAsset(ctx, taskID, tools.AssetInput{Type: "ip", IP: "192.0.2.1", Auth: []map[string]any{{"pass": "pw-of-asset"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	accounts := api.NewClaudeAccounts(data, keys(oldKey, ""))
 	acct, err := accounts.Create("ci", api.ClaudeAccountAPIKey)
 	if err != nil {
@@ -128,18 +132,18 @@ func TestCredentialsRekey(t *testing.T) {
 			t.Errorf("rekey shows a secret:\n%s%s", out, errOut)
 		}
 	}
-	run(0, []string{"ARTEX_CREDENTIAL_KEY_PREVIOUS 1 1", "plaintext 1 0", "nothing was changed. 3 to re-encrypt"}, "--dry-run")
+	run(0, []string{"ARTEX_CREDENTIAL_KEY_PREVIOUS 1 1 1", "plaintext 1 0 0", "nothing was changed. 4 to re-encrypt"}, "--dry-run")
 
 	release, err := s.LockRekey(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run(1, []string{"another credentials rekey is running"})
-	run(0, []string{"3 to re-encrypt"}, "--dry-run")
+	run(0, []string{"4 to re-encrypt"}, "--dry-run")
 	release()
 
 	delete(env, "ARTEX_CREDENTIAL_KEY_PREVIOUS")
-	run(1, []string{"cannot be re-encrypted 1 1", `"old" at "a.example.com"): it is encrypted with another key`, "API key of Claude account ci: it is encrypted with another key", "2 left unchanged"})
+	run(1, []string{"cannot be re-encrypted 1 1 1", fmt.Sprintf("login of asset %d (engagement %d): it is encrypted with another key", assetID, taskID), `"old" at "a.example.com"): it is encrypted with another key`, "API key of Claude account ci: it is encrypted with another key", "3 left unchanged"})
 
 	env["ARTEX_CREDENTIAL_KEY_PREVIOUS"] = oldKey
 	done := "Nothing in this database or in " + accounts.Dir("") + " needs ARTEX_CREDENTIAL_KEY_PREVIOUS now. Any other data directory"
@@ -149,7 +153,7 @@ func TestCredentialsRekey(t *testing.T) {
 		if code != 0 || !strings.Contains(out, "no API keys were checked") || strings.Contains(out, "Nothing in this database") || strings.Contains(out, "look swapped") {
 			t.Errorf("another directory, %v: %d\n%s%s", args, code, out, errOut)
 		}
-		if rekeyed := !strings.Contains(out, "1 to re-encrypt"); rekeyed != strings.Contains(out, "but API keys may") {
+		if rekeyed := !strings.Contains(out, "2 to re-encrypt"); rekeyed != strings.Contains(out, "but API keys may") {
 			t.Errorf("another directory, %v: does not say API keys may need the old key\n%s", args, out)
 		}
 	}
@@ -160,7 +164,7 @@ func TestCredentialsRekey(t *testing.T) {
 	if _, out, _ := runCredentialsCmd(t, env, "rekey", "--data", data); strings.Contains(out, "look swapped") || !strings.Contains(out, "if the first run with these keys said so too") {
 		t.Errorf("a finished rotation, which swapped keys look like:\n%s", out)
 	}
-	run(0, []string{"encrypted with ARTEX_CREDENTIAL_KEY 2 1", "0 to re-encrypt", done}, "--dry-run")
+	run(0, []string{"encrypted with ARTEX_CREDENTIAL_KEY 2 1 1", "0 to re-encrypt", done}, "--dry-run")
 
 	s.SetCredentialKeys(keys(newKey, ""))
 	creds, err := s.ListCredentials(ctx, taskID)
@@ -171,6 +175,10 @@ func TestCredentialsRekey(t *testing.T) {
 		if c.Password != "pw-of-"+c.Username {
 			t.Errorf("%+v does not read with the new key alone", c)
 		}
+	}
+	assets, _, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: taskID, ID: assetID})
+	if err != nil || len(assets) != 1 || fmt.Sprint(assets[0].Data["auth"]) != "[map[pass:pw-of-asset]]" {
+		t.Errorf("asset = %+v, %v, want its login to read with the new key alone", assets, err)
 	}
 	if envs, err := api.NewClaudeAccounts(data, keys(newKey, "")).Environ(nil, "ci"); err != nil || !strings.Contains(strings.Join(envs, "\n"), "ANTHROPIC_API_KEY=sk-ant-ci") {
 		t.Errorf("API key does not read with the new key alone: %v, %v", envs, err)
@@ -187,6 +195,9 @@ func TestCredentialsRekey(t *testing.T) {
 
 	const writtenBy0142 = "enc:1be7cb318aa64ac0ae0d2d496e81f04232a1600b6f19bbd27352e86534679f9c4d4ace0c523506c472790f96c898"
 	if _, err := s.ExecContext(ctx, `DELETE FROM task_credentials WHERE username <> 'old'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ExecContext(ctx, `DELETE FROM assets`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ExecContext(ctx, `UPDATE task_credentials SET password = $1`, writtenBy0142); err != nil {
