@@ -138,4 +138,4 @@ Every knob is also in the web UI under **Settings > LLM > Wrap-up**. The `ARTEX_
 
 ## Stopping
 
-Interrupt the loop in Claude Code. Nothing is lost: facts, findings and credentials are persisted the moment they are recorded. When you are done, `goal_met` marks the engagement complete and `generate_report` writes the report.
+Interrupt the loop in Claude Code. Nothing is lost: facts, findings and credentials are persisted the moment they are recorded. When you are done, `goal_met` marks the engagement complete, naming any goal still open, and `generate_report` writes the report.

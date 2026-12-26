@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,60 @@ func TestGoalMetWarnsAboutUnrestoredChanges(t *testing.T) {
 	ms.live = nil
 	if r, _ := makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`)); strings.Contains(r.Content, "BLOCKING") {
 		t.Errorf("goal_met blocked with nothing unrestored: %q", r.Content)
+	}
+}
+
+type goalMetGoalsStore struct {
+	mockStore
+	goals []Node
+	err   error
+}
+
+func (m *goalMetGoalsStore) ListNodes(_ context.Context, _ int64, kind string, _ int) ([]Node, error) {
+	if kind != KindGoal {
+		return nil, nil
+	}
+	return m.goals, m.err
+}
+
+func TestGoalMetNamesOpenGoals(t *testing.T) {
+	t.Parallel()
+	goal := func(id int64, state, text string) Node {
+		return Node{ID: id, Kind: KindGoal, State: state, Payload: map[string]any{"text": text}}
+	}
+	ms := &goalMetGoalsStore{goals: []Node{goal(3, "met", "own the box"), goal(4, "open", "read the logs"), goal(5, "open", strings.Repeat("x", 500))}}
+	run := func() string {
+		t.Helper()
+		r, err := makeGoalMet(ms, 1, 1).Run(context.Background(), json.RawMessage(`{}`))
+		if err != nil || r.IsError || !strings.HasPrefix(r.Content, "engagement 1 marked complete") {
+			t.Fatalf("goal_met = %+v, %v; want it complete", r, err)
+		}
+		return r.Content
+	}
+
+	got := run()
+	if !strings.Contains(got, `WARNING: 2 goal(s) still open: #4 "read the logs", #5 "xxx`) || strings.Contains(got, "own the box") {
+		t.Errorf("goal_met = %q, want only the two open goals named", got)
+	}
+	if len(got) > 400 {
+		t.Errorf("goal_met is %d bytes, want the long goal shortened", len(got))
+	}
+
+	ms.goals = nil
+	for id := range int64(14) {
+		ms.goals = append(ms.goals, goal(id+1, "open", "g"))
+	}
+	if got := run(); !strings.Contains(got, `14 goal(s) still open`) || !strings.Contains(got, `#10 "g", and 4 more`) || strings.Contains(got, "#11") {
+		t.Errorf("goal_met = %q, want 10 goals and a count of the rest", got)
+	}
+
+	ms.goals = []Node{goal(3, "met", "own the box")}
+	if got := run(); strings.Contains(got, "WARNING") {
+		t.Errorf("goal_met = %q, want no warning with every goal met", got)
+	}
+	ms.err = errors.New("db down")
+	if got := run(); !strings.Contains(got, "could not check for open goals: db down") {
+		t.Errorf("goal_met = %q, want it to say the goals were not checked", got)
 	}
 }
 

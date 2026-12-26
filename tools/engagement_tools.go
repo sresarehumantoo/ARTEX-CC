@@ -100,7 +100,8 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 		Name:     "goal_met",
 		Category: CategoryEngagement,
 		Description: "Mark the entire engagement as complete. Call this when all goals have been proved and the engagement is finished. " +
-			"Sets the engagement status to achieved. Provide an optional summary of what was accomplished. " +
+			"Sets the engagement status to achieved, also with goals still open, since stopping early can be intended; the result names them. " +
+			"Provide an optional summary of what was accomplished. " +
 			"Restore every recorded target change first; unrestored changes block sign-off.",
 		Schema: obj(map[string]any{
 			"summary": str("optional summary of what was accomplished"),
@@ -121,6 +122,20 @@ func makeGoalMet(store Store, taskID, explorationID int64) Tool {
 			msg := fmt.Sprintf("engagement %d marked complete", taskID)
 			if a.Summary != "" {
 				msg += ": " + firstLine(a.Summary, 120)
+			}
+			if goals, err := store.ListNodes(ctx, explorationID, KindGoal, 1000); err != nil {
+				msg += "\nWARNING: could not check for open goals: " + err.Error()
+			} else {
+				var open []GoalRef
+				for _, g := range goals {
+					if g.State == "open" {
+						text, _ := g.Payload["text"].(string)
+						open = append(open, GoalRef{ID: g.ID, Text: text, State: g.State})
+					}
+				}
+				if len(open) > 0 {
+					msg += fmt.Sprintf("\nWARNING: %d goal(s) still open: %s. If you did not mean to stop early, prove them with prove_goal", len(open), GoalList(open))
+				}
 			}
 			if live, err := store.ListTargetChanges(ctx, explorationID, true); err == nil && len(live) > 0 {
 				ids := make([]int64, len(live))

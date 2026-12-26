@@ -676,7 +676,8 @@ response or output verbatim in record_fact. Output that repeats the command's
 own text, such as an echo or a heredoc, does not verify a fact; quote lines
 the target produced. When all goals are met, the
 engagement is complete. If all directions are exhausted without meeting goals,
-report what was tested and what remains unclear.
+report what was tested and what remains unclear. goal_met completes the
+engagement either way and names the goals still open.
 
 ## Hands-free mode
 
