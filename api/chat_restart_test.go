@@ -479,7 +479,8 @@ func interruptRestart(t *testing.T, h *restartHarness, id string, waiting func()
 		t.Errorf("%d processes and %d restarts left", processes, restarting)
 	}
 	for _, f := range strings.Fields(h.file("pids")) {
-		if pid, _ := strconv.Atoi(f); syscall.Kill(pid, 0) == nil {
+		pid, _ := strconv.Atoi(f)
+		if p, err := os.FindProcess(pid); err == nil && p.Signal(syscall.Signal(0)) == nil {
 			t.Errorf("process %d still runs", pid)
 		}
 	}
