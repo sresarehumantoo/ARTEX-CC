@@ -826,6 +826,11 @@ func (r *Runner) undelivered(id string, err error) {
 // claude, cancels a scheduled resume and leaves the conversation idle, even
 // one the runner marked limited.
 func (r *Runner) Stop(id string) error {
+	// Before the sends are called off: a resume reads the stop mark first and
+	// this status second, so one that still saw the old status is called off.
+	if c, err := r.store.Get(id); err == nil && (c.Status == ChatStatusHeld || c.Status == ChatStatusLimited) {
+		r.forceIdle(id)
+	}
 	r.callOffSends(id)
 	r.CancelResume(id)
 	r.stopProcess(id)

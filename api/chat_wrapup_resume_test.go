@@ -592,3 +592,33 @@ func TestAHoldCountsFromTheLastResetInForce(t *testing.T) {
 	h.tick(38*time.Hour + 2*time.Minute)
 	waitFor(t, func() bool { return h.linesContaining("scan") == 1 })
 }
+
+func TestAStopWinsOverAReleaseThatFallsDue(t *testing.T) {
+	for _, status := range []string{ChatStatusHeld, ChatStatusLimited} {
+		h := newResumeHarness(t)
+		h.slowExit(t)
+		id := h.startBusy(t)
+		waitFor(t, func() bool { return h.linesContaining(`"go"`) == 1 })
+		reset := h.clock.Now().Add(-time.Hour)
+		if status == ChatStatusHeld {
+			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowFiveHour, Level: tools.WrapupSoft, Reason: "near", ResetsAt: &reset}, nil,
+				func(c *Conversation) { c.HeldMessage = "scan 10.0.20.0/24" })
+		} else {
+			h.chat.Update(id, func(c *Conversation) { c.Status = ChatStatusLimited })
+		}
+		stopped := make(chan struct{})
+		go func() { h.r.Stop(id); close(stopped) }() //nolint:errcheck
+		waitFor(t, func() bool { return h.processStopping(id) })
+		h.r.wrapup.mu.Lock()
+		h.r.wrapup.resumeAt[id] = reset
+		h.r.wrapup.mu.Unlock()
+		h.tick(0)
+		<-stopped
+		h.tick(time.Second)
+		settle()
+		c, _ := h.chat.Get(id)
+		if h.r.Running(id) || c.Status != ChatStatusIdle || c.HeldMessage != "" || h.linesContaining("scan")+h.resumes() != 0 {
+			t.Errorf("%s: after the stop running %v, status %s, held message %q, sent %d", status, h.r.Running(id), c.Status, c.HeldMessage, h.linesContaining("scan")+h.resumes())
+		}
+	}
+}
