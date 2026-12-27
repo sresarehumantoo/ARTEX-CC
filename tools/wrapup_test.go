@@ -282,6 +282,16 @@ func TestTheNoticeNamesTheLimitThatIsTheReason(t *testing.T) {
 	}
 }
 
+func TestResetTimesAreRoundedUp(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 1, 2, 23, 6, 0, 0, time.UTC)
+	for in, want := range map[time.Duration]string{0: "23:06", time.Nanosecond: "23:07", 30 * time.Second: "23:07", 54 * time.Minute: "00:00"} {
+		if got := ResetTime(at.Add(in), "15:04"); got != want {
+			t.Errorf("ResetTime(+%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
 func TestPauseRefusesNewClaimsWithoutAskingToStop(t *testing.T) {
 	t.Parallel()
 	m := newWrapupMockStore()
@@ -309,7 +319,7 @@ func TestPauseRefusesNewClaimsWithoutAskingToStop(t *testing.T) {
 	m.rows = []WrapupRow{{Window: WindowFiveHour, Level: WrapupHard, Reason: "near", ResetsAt: &soon, ExpiresAt: &soon}}
 	for _, got := range refuse() {
 		if strings.HasPrefix(got, WrapupRefusal) || strings.Contains(got, "then stop") ||
-			!strings.Contains(got, "resets at "+soon.UTC().Format("15:04 UTC")) || !strings.Contains(got, "carry on with the intents you hold") {
+			!strings.Contains(got, "resets at "+ResetTime(soon, "15:04 UTC")) || !strings.Contains(got, "carry on with the intents you hold") {
 			t.Errorf("refusal during a pause = %q", got)
 		}
 	}

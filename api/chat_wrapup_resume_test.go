@@ -396,6 +396,9 @@ func TestAHeldConversationGoesOnAfterTheReset(t *testing.T) {
 			if n := h.linesContaining(want); n != 1 || c.Status != ChatStatusIdle || c.HeldMessage != "" {
 				t.Errorf("%q, restart %v: sent %d times, status %s, still holds %q", text, restart, n, c.Status, c.HeldMessage)
 			}
+			if want := min(len(text), 1); h.notices(t, id, "ARTEX sends the message on hold") != want {
+				t.Errorf("%q: the transcript does not say who sent the message", text)
+			}
 			if text != "" && h.resumes() != 0 {
 				t.Error("sent the resume message as well as the held one")
 			}
@@ -726,5 +729,158 @@ func TestARejectedResumeDoesNotLoop(t *testing.T) {
 	}
 	if !h.resumeScheduled(id) {
 		t.Error("a conversation that gets work done between limits is given up")
+	}
+}
+
+func (h *wrapupHarness) resumeTime(id string) time.Time {
+	h.r.wrapup.mu.Lock()
+	defer h.r.wrapup.mu.Unlock()
+	return h.r.wrapup.resumeAt[id]
+}
+
+func TestAResumeFollowsTheWindowsBothWays(t *testing.T) {
+	h := newResumeHarness(t)
+	five := h.clock.Now().Add(time.Hour)
+	id := h.windDown(t)
+	h.r.wrapupRateLimit("", weekly(0.97, h.clock.Now().Add(72*time.Hour)))
+	h.tick(time.Minute)
+	if at := h.resumeTime(id); at.Sub(five) < 70*time.Hour {
+		t.Fatalf("resume at %v with the weekly window over its threshold", at)
+	}
+	h.r.wrapupRateLimit("", weekly(0.5, h.clock.Now().Add(72*time.Hour)))
+	h.tick(time.Minute)
+	if at := h.resumeTime(id); at.Unix() != five.Unix() {
+		t.Fatalf("resume at %v once the weekly window is healthy, want %v", at, five)
+	}
+	h.tick(time.Second)
+	if n := h.notices(t, id, "ARTEX now resumes this conversation after"); n != 2 {
+		t.Errorf("%d notices of a moved resume, want one each way", n)
+	}
+	h.tick(60 * time.Minute)
+	waitFor(t, func() bool { return h.resumes() == 1 })
+}
+
+func TestAResumeComesEarlyWhenAReadingEndsTheWrapup(t *testing.T) {
+	h := newResumeHarness(t)
+	id := h.windDown(t)
+	h.r.wrapupRateLimit("", fiveHour(0.5, h.clock.Now().Add(time.Hour)))
+	h.tick(time.Second)
+	if n := h.notices(t, id, "ARTEX now resumes this conversation after"); n != 1 {
+		t.Errorf("%d notices of the earlier resume", n)
+	}
+	h.tick(time.Minute)
+	waitFor(t, func() bool { return h.resumes() == 1 })
+}
+
+func TestALimitedConversationWaitsForALongerWindow(t *testing.T) {
+	h := newResumeHarness(t)
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	h.chat.Update(conv.ID, func(c *Conversation) { c.Status = ChatStatusLimited })
+	h.r.wrapup.resumeAt[conv.ID] = h.clock.Now().Add(time.Hour)
+	h.r.wrapupRateLimit("", weekly(0.97, h.clock.Now().Add(40*time.Hour)))
+	for range 40 {
+		h.tick(time.Hour - time.Second)
+	}
+	settle()
+	if h.resumes() != 0 {
+		t.Fatal("resumed with the weekly window over its threshold")
+	}
+	h.tick(2 * time.Minute)
+	waitFor(t, func() bool { return h.resumes() == 1 })
+}
+
+func TestALaterWrapupDoesNotReviveAnOldResume(t *testing.T) {
+	h := newResumeHarness(t)
+	h.set(func(s *WrapupSettings) { s.Resume = false })
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	h.chat.Update(conv.ID, func(c *Conversation) { c.Status = ChatStatusLimited })
+	h.r.wrapup.resumeAt[conv.ID] = h.clock.Now().Add(time.Hour)
+	h.tick(72 * time.Hour)
+	h.r.wrapupRateLimit("", fiveHour(0.9, h.clock.Now().Add(time.Hour)))
+	h.tick(time.Minute)
+	h.set(func(s *WrapupSettings) { s.Resume = true })
+	h.tick(time.Minute)
+	h.tick(time.Hour)
+	h.tick(time.Minute)
+	settle()
+	if n := h.resumes(); n != 0 {
+		t.Errorf("resumed %d times, three days after its reset", n)
+	}
+}
+
+func TestAnAnnouncedResumeIsTakenBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		act func(h *wrapupHarness, id string)
+		why string
+	}{
+		"restart": {func(h *wrapupHarness, _ string) {
+			h.r.SettleInterrupted()
+			h.r.SettleInterrupted()
+			h.r.SetWrapup(h.store, 1, func(string) {})
+		}, "ARTEX was restarted"},
+		"resume turned off": {func(h *wrapupHarness, _ string) {
+			h.set(func(s *WrapupSettings) { s.Resume = false })
+			h.tick(time.Second)
+			h.set(func(s *WrapupSettings) { s.Resume = true })
+		}, "automatic resume is turned off"},
+		"a later turn failed":  {func(h *wrapupHarness, id string) { h.feed(id, initLine, maxTurnsLine) }, "its last turn failed"},
+		"a later turn refused": {func(h *wrapupHarness, id string) { h.feed(id, initLine, refusalLine, refusedLine) }, "the model refused its last turn"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newResumeHarness(t)
+			id := h.windDown(t)
+			tc.act(h, id)
+			if n := h.notices(t, id, noResumePrefix+" after all: "+tc.why); n != 1 || h.status(t, id) != ChatStatusIdle {
+				t.Errorf("%d notices, status %s", n, h.status(t, id))
+			}
+			h.tick(62 * time.Minute)
+			settle()
+			if n := h.resumes(); n != 0 {
+				t.Errorf("resumed %d times", n)
+			}
+		})
+	}
+	t.Run("a conversation the limit stopped keeps its status", func(t *testing.T) {
+		h := newResumeHarness(t)
+		conv, _ := h.chat.Create(CreateConversationRequest{})
+		h.chat.Update(conv.ID, func(c *Conversation) { c.Status = ChatStatusLimited })
+		h.r.SettleInterrupted()
+		if evs, _ := h.chat.Events(conv.ID, 0); len(evs) != 0 || h.status(t, conv.ID) != ChatStatusLimited {
+			t.Errorf("status %s, events %+v", h.status(t, conv.ID), evs)
+		}
+	})
+}
+
+func TestOnlyAUsageWrapupTellsAConversation(t *testing.T) {
+	told := func(h *wrapupHarness, id string) bool {
+		h.r.wrapup.mu.Lock()
+		defer h.r.wrapup.mu.Unlock()
+		_, ok := h.r.wrapup.told[id]
+		return ok
+	}
+	h := newResumeHarness(t)
+	h.r.wrapupRateLimit("", fiveHour(0.9, h.clock.Now().Add(time.Hour)))
+	first := h.startBusy(t)
+	h.r.checkWrapup(context.Background())
+	if !told(h, first) {
+		t.Fatal("a usage wrap-up did not tell the conversation")
+	}
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+		t.Fatal(err)
+	}
+	second := h.startBusy(t)
+	h.r.checkWrapup(context.Background())
+	if told(h, first) || told(h, second) {
+		t.Error("told after the operator chose to wrap up")
+	}
+
+	h = newResumeHarness(t)
+	h.r.wrapupRateLimit("", fiveHour(0.9, h.clock.Now().Add(time.Hour)))
+	h.signal(t, tools.WrapupSignal{Level: tools.WrapupSoft, Reason: "enough", Window: tools.WindowManual, Source: "web-ui"})
+	third := h.startBusy(t)
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(time.Hour)))
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
+	if told(h, third) {
+		t.Error("told with an operator's wrap-up in force")
 	}
 }
