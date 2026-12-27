@@ -845,6 +845,56 @@ func TestAResumeComesEarlyWhenAReadingEndsTheWrapup(t *testing.T) {
 	waitFor(t, func() bool { return h.resumes() == 1 })
 }
 
+func TestReadingsThatDisagreeResumeAWindDownEarlyOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		other float64
+		drift time.Duration
+	}{
+		"another account":                   {0.10, 0},
+		"the same account":                  {0.84, 0},
+		"another account, drifting resets":  {0.10, time.Second},
+		"another account, alternate resets": {0.10, -30 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newResumeHarness(t)
+			start := h.clock.Now()
+			reset := start.Add(4 * time.Hour)
+			reading := func(id string, used float64, resets time.Time) {
+				h.feed(id, fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"five_hour","utilization":%v,"resetsAt":%d}}`, used, resets.Unix()))
+			}
+			over, under := h.startBusy(t), h.startBusy(t)
+			reading(over, 0.5, reset)
+			reading(under, tc.other, reset)
+			reading(over, 0.87, reset)
+			h.feed(over, cleanLine)
+			turns := 0
+			for h.clock.Now().Before(start.Add(3 * time.Hour)) {
+				reading(under, tc.other, reset)
+				for range 5 {
+					h.tick(time.Minute)
+					if h.r.inTurn(over) {
+						turns++
+						h.feed(over, initLine)
+						reading(over, 0.87, reset.Add(time.Duration(turns%2)*tc.drift))
+						h.feed(over, cleanLine)
+					}
+				}
+			}
+			if turns != 1 {
+				t.Errorf("resumed %d times before the reset, want 1", turns)
+			}
+			if s := h.status(t, over); s != ChatStatusLimited {
+				t.Errorf("status before the reset = %s", s)
+			}
+			h.tick(62 * time.Minute)
+			h.tick(time.Minute)
+			if !h.r.inTurn(over) {
+				t.Errorf("not resumed after the reset, status %s", h.status(t, over))
+			}
+		})
+	}
+}
+
 func TestALimitedConversationWaitsForALongerWindow(t *testing.T) {
 	h := newResumeHarness(t)
 	conv, _ := h.chat.Create(CreateConversationRequest{})

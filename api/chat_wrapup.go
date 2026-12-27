@@ -67,6 +67,10 @@ type runnerWrapup struct {
 	// is resumed after the reset, like one the limit stopped. A stop, message
 	// or wrap-up from the operator ends that.
 	told map[string]time.Time
+	// early has the latest reset ahead of which a conversation was resumed
+	// because a reading ended the wrap-up. Readings differ between accounts
+	// and around a threshold, so that happens once per reset.
+	early map[string]time.Time
 	// resetSaid has the held conversations whose transcript says the limit
 	// has reset, with when it did.
 	resetSaid map[string]time.Time
@@ -97,6 +101,7 @@ func (r *Runner) SetWrapup(store tools.Store, explorationID int64, changed func(
 		retries:       map[string]int{},
 		rejected:      map[string]int{},
 		told:          map[string]time.Time{},
+		early:         map[string]time.Time{},
 		resetSaid:     map[string]time.Time{},
 		holding:       map[string]bool{},
 		calls:         map[string]*convCalls{},
@@ -930,8 +935,8 @@ func (r *Runner) followResets(state *tools.Wrapup) {
 	for id, was := range w.resumeAt {
 		_, told := w.told[id]
 		if !state.Active() {
-			if told && now.Before(was) {
-				w.resumeAt[id], moved[id] = now, now
+			if told && now.Before(was) && was.Sub(w.early[id]) >= time.Minute {
+				w.resumeAt[id], w.early[id], moved[id] = now, was, now
 			}
 			continue
 		}
