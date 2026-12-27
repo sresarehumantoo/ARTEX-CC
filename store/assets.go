@@ -263,12 +263,7 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	// Taken before the asset's row, as delete_engagement takes them. Updating a
-	// row this transaction wrote checks its foreign key again, which would
-	// otherwise wait for a delete that waits for the row.
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id = $1 FOR KEY SHARE`, taskID).Scan(&taskID); errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("engagement %d does not exist", taskID)
-	} else if err != nil {
+	if err := holdEngagement(ctx, tx, taskID); err != nil {
 		return 0, err
 	}
 	id, err := s.insertAssetReturningID(tx, taskID, internal, false)
@@ -293,6 +288,25 @@ func (s *Store) InsertAsset(ctx context.Context, taskID int64, item tools.AssetI
 		return 0, fmt.Errorf("save url credential: %w", err)
 	}
 	return id, tx.Commit()
+}
+
+// holdEngagement keeps the engagement from being deleted until tx ends. Taken
+// before the asset's row, as delete_engagement takes them. Updating a row this
+// transaction wrote checks its foreign key again, which would otherwise wait
+// for a delete that waits for the row.
+func holdEngagement(ctx context.Context, tx *sql.Tx, taskID int64) error {
+	err := tx.QueryRowContext(ctx, `SELECT id FROM tasks WHERE id = $1 FOR KEY SHARE`, taskID).Scan(&taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("engagement %d does not exist", taskID)
+	}
+	return err
+}
+
+// lockSubdomain keeps concurrent inserts of one domain from each missing the
+// other's row.
+func lockSubdomain(tx *sql.Tx, taskID int64, domain string) error {
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("subdomain %d %s", taskID, domain))
+	return err
 }
 
 // insertAssetReturningID adds item, or updates the asset already stored for it:
@@ -374,10 +388,9 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 		}
 		rd, _ := RootDomain(d)
 		if !fillMissing {
-			// Concurrent inserts of one domain could each miss the other's row.
 			// An import skips this: one lock per subdomain in a single
 			// transaction can exhaust the server's lock table.
-			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, fmt.Sprintf("subdomain %d %s", taskID, d)); err != nil {
+			if err := lockSubdomain(tx, taskID, d); err != nil {
 				return 0, err
 			}
 		}
