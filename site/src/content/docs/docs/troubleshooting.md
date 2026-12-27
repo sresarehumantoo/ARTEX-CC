@@ -35,11 +35,11 @@ A newer version of ARTEX has migrated this database, and an older one cannot use
 
 ## `serve` does not come up after an upgrade
 
-The first start of a new version updates the database, which can take minutes when it holds hundreds of thousands of assets. The log says when it begins, and a second `serve` logs `waiting for another artex-cc` meanwhile. An MCP client that starts `serve --stdio` can give up and stop it, and since an interrupted update changes nothing, each start begins again. Stop every client and server, run `artex-cc serve` once in a terminal without `--stdio`, wait until it logs `serving`, then stop it and start your client.
+The first start of a new version updates the database, which can take minutes when it holds hundreds of thousands of assets. The log says when it begins, and a second `serve` logs `waiting for another artex-cc` meanwhile. An MCP client that starts `serve --stdio` can give up and stop it, and since an interrupted update changes nothing, each start begins again. Stop every client and server, run `artex-cc serve` once in a terminal, without `--stdio` but with the database, data directory and `ARTEX_CREDENTIAL_KEY` your client uses, wait until it logs `serving`, then stop it and start your client.
 
 ## Logins of an asset are gone after upgrading
 
-Since each engagement has its own assets, logins recorded on an asset that several engagements shared are set aside, as nothing says which of them recorded each one. That includes an engagement you deleted and created again: its logins can be its own, but the asset was first recorded by the deleted one. Nothing is lost. The logins stay in the database, and `serve` logs how many there are and which engagements they can belong to. A login you still know can be recorded again with `insert_assets` or `save_task_credential`.
+Since each engagement has its own assets, logins recorded on an asset that several engagements shared are set aside, as nothing says which of them recorded each one. That includes an engagement you deleted and created again: its logins can be its own, but the asset was first recorded by the deleted one. The upgrade deletes none of them: they stay in the database, and `serve` logs how many there are and which engagements they can belong to. Do not delete those engagements before you have the logins back, since `delete_engagement` also deletes what can belong to no other engagement. A login you still know can be recorded again with `insert_assets` or `save_task_credential`.
 
 ## Assets show no company after upgrading
 

@@ -20,7 +20,7 @@ func announceEngagementAssets(ctx context.Context, conn *sql.Conn) (int64, error
 		slog.Warn("giving each engagement its own copy of its assets; earlier versions cannot use the database afterwards, "+
 			"so going back needs a backup made before this upgrade. This can take minutes on a large database. "+
 			"If it is interrupted, nothing changes and the next start does it again, so an MCP client that stops a slow server never gets past it: "+
-			"stop every server and run artex-cc serve once in a terminal, without --stdio, until it logs \"serving\"", "assets", assets)
+			"stop every server and run artex-cc serve once in a terminal, without --stdio but with the same database, data directory and ARTEX_CREDENTIAL_KEY, until it logs \"serving\"", "assets", assets)
 	}
 	return assets, nil
 }

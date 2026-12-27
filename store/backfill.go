@@ -173,8 +173,8 @@ func firstIDs(ids []int64) string {
 
 // RunBackfills does what a database needs done in Go after its migrations. The
 // credential keys must be set. Each step is a transaction that runs once, and
-// none fails over stored data it cannot use, which would keep every later start
-// from running.
+// none should fail over stored data it cannot use, which would keep every later
+// start from running.
 func (s *Store) RunBackfills(ctx context.Context) error {
 	for _, step := range []struct {
 		name string

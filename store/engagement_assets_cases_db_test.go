@@ -293,6 +293,23 @@ INSERT INTO task_scope (task_id, kind, company_id) VALUES (2, 'company', 2);`)
 	}
 }
 
+// Without its login, a shared URL can be one the engagement has already.
+func TestMigrationJoinsAssetsWithOneCleanURL(t *testing.T) {
+	t.Parallel()
+	s := upgraded(t, CredentialKeys{}, `
+INSERT INTO assets (id, type, service_type, method, url, task_ids, extra) VALUES
+	(1, 'endpoint', NULL, 'GET', 'http://u:p@e.example/', '{1,2}', '{}'),
+	(2, 'endpoint', NULL, 'GET', 'http://e.example/', '{2}', '{}'),
+	(3, 'endpoint', NULL, 'POST', 'http://e.example/', '{2}', '{}'),
+	(4, 'service', 'http', NULL, 'http://u:p@h.example/', '{1,2}', '{"page_title":"recorded"}'),
+	(5, 'service', 'http', NULL, 'http://h.example/', '{3}', '{"page_title":"of 3"}');
+INSERT INTO exploration_anchors VALUES (2, 5);`)
+	wantStrings(t, s, "assets of engagement 2", []string{"GET http://e.example/", "POST http://e.example/", "http://h.example/ recorded"},
+		`SELECT concat_ws(' ', method, url, extra->>'page_title') FROM assets WHERE task_id = 2 ORDER BY type, method`)
+	wantStrings(t, s, "what its reference to the asset of 3 names", []string{"2 recorded"},
+		`SELECT concat_ws(' ', a.task_id, a.extra->>'page_title') FROM exploration_anchors an JOIN assets a ON a.id = an.asset_id WHERE an.node_id = 2`)
+}
+
 func TestMigrationFindsWhoHasAnAsset(t *testing.T) {
 	t.Parallel()
 	s := upgraded(t, CredentialKeys{}, `

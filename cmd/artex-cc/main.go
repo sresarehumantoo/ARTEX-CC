@@ -670,7 +670,7 @@ func cmdServe(args []string) {
 	}
 	if setAside.Entries > 0 {
 		slog.Warn("asset logins and details from before engagements had their own assets are set aside, as nothing says which engagement recorded them. "+
-			"Nothing is lost: they stay in the database, but no tool, page or export shows them. The logins can include those that the engagements listed here recorded themselves",
+			"They stay in the database until the last engagement they can belong to is deleted, but no tool, page or export shows them. The logins can include those that the engagements listed here recorded themselves",
 			"entries", setAside.Entries, "logins", setAside.Logins, "engagements", setAside.Engagements)
 	}
 
