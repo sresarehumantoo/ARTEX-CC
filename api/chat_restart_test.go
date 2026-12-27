@@ -230,10 +230,18 @@ func TestSendDuringATurnKeepsTheProcess(t *testing.T) {
 	// restart has to wait for that turn.
 	h.send(id, "three")
 	h.waitIdle(id, 3)
+	texts := []string{"slow", "gap", "three"}
+	if h.starts() == "claude-opus-5-5" {
+		// The message came while that turn ran and joined it, so the next one
+		// restarts.
+		h.send(id, "four")
+		h.waitIdle(id, 4)
+		texts = append(texts, "four")
+	}
 	if got := h.starts(); got != "claude-opus-5-5,claude-opus-4-8+resume" {
 		t.Fatalf("starts = %s", got)
 	}
-	for _, text := range []string{"slow", "gap", "three"} {
+	for _, text := range texts {
 		if n := strings.Count(h.file("received"), text); n != 1 {
 			t.Errorf("%s reached claude %d times", text, n)
 		}
