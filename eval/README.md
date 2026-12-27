@@ -208,7 +208,7 @@ server overstate renewals.
 | `list_changes_calls` | Per instance |
 | `cross_instance_parents` | Graph edges whose parent node was created by a different instance than the child, by child kind. Node creators come from the `add_intent`, `record_fact` and `report_finding` results in the transcripts |
 | `takeovers` | With `--kill-after`: each intent the killed instance still held in the claim replay when it died (`lease_expires` includes its implicit renewals), the survivor that started it next and when, whether that was after the lease lapsed, and how many of the killed instance's facts for it are still attached in the graph |
-| `served_models`, `model_fallbacks`, `model_mismatches` | Per instance: top-level assistant messages counted by `message.model` (subagents' and `<synthetic>` messages left out), and every `model_refusal_fallback` event with its transcript line. `model_mismatch` marks an instance with a fallback, or, when the requested model is a full `claude-...` ID, a message from any other model; `model_mismatches` counts them. Pass: 0 |
+| `served_models`, `model_fallbacks`, `model_mismatches` | Per instance: top-level assistant messages counted by `message.model` (subagents' and `<synthetic>` messages left out), and every `model_refusal_fallback` event with its transcript line. A fallback with scope `local` is one request beside the session, such as a subagent's; one without a scope counts as the session's. `model_mismatch` marks an instance whose session fell back, or, when the requested model is a full `claude-...` ID, a message from any other model; `model_mismatches` counts them. Pass: 0 |
 | `usage`, `cost_usd` | Per instance and total, from the stream-json `result` message. A killed instance has no `result` message, so its token counts are summed from its assistant messages and its cost is 0 |
 
 ## Wrap-up scenarios
@@ -313,6 +313,10 @@ arrives and again when an instance ends on a model other than the one requested,
 and each entry in the scorecard's `runs` records `served_models`,
 `model_fallbacks` and `model_mismatch`, also shown in the coordination summary.
 Treat a run with a mismatch as a run of the model that served it.
+
+A fallback with scope `local` moves only one request beside the session, such as
+a subagent's, and the session stays on its model. It is logged and listed, but it
+is not a mismatch.
 
 ## Auto-mode allow rule
 

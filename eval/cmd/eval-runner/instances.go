@@ -426,7 +426,11 @@ func (w *fallbackWatch) check(line []byte) {
 	if json.Unmarshal(line, &l) != nil || l.Type != "system" || l.Subtype != "model_refusal_fallback" {
 		return
 	}
-	slog.Warn("safeguards moved the instance to another model", "instance", w.instance,
+	msg := "safeguards moved the instance to another model"
+	if (ModelFallback{Scope: l.Scope}).local() {
+		msg = "safeguards had another model answer a subagent or side request; the instance stays on its model"
+	}
+	slog.Warn(msg, "instance", w.instance,
 		"from", l.OriginalModel, "to", l.FallbackModel, "category", l.RefusalCategory, "scope", l.Scope)
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -89,6 +90,11 @@ type ModelFallback struct {
 	Category string `json:"category,omitempty"`
 	Scope    string `json:"scope,omitempty"`
 }
+
+// local reports a fallback of one request made beside the session, such as a
+// subagent's: the session stays on its model. Without a scope it is the
+// session's.
+func (f ModelFallback) local() bool { return f.Scope == "local" }
 
 type streamLine struct {
 	Type            string  `json:"type"`
@@ -681,11 +687,11 @@ func scoreCoordination(in CoordinationInput) *Coordination {
 }
 
 // modelMismatch reports whether a model other than the requested one
-// answered: any safeguard fallback, or, when the request names a full model
-// ID, a message from another model. An alias such as opus, or no model at
-// all, can only be caught by its fallback events.
+// answered: a safeguard fallback of the session, or, when the request names a
+// full model ID, a message from another model. An alias such as opus, or no
+// model at all, can only be caught by its fallback events.
 func modelMismatch(requested string, t *Transcript) bool {
-	if len(t.Fallbacks) > 0 {
+	if slices.ContainsFunc(t.Fallbacks, func(f ModelFallback) bool { return !f.local() }) {
 		return true
 	}
 	requested, _, _ = strings.Cut(requested, "[")
@@ -1344,7 +1350,11 @@ func (c *Coordination) Summary() string {
 	for _, i := range c.Instances {
 		fmt.Fprintf(&b, "  instance %d: %s\n", i.Instance, formatModels(i.Models))
 		for _, f := range i.ModelFallbacks {
-			fmt.Fprintf(&b, "    safeguard fallback at line %d: %s to %s (%s, scope %s)\n", f.Line, f.Original, f.Fallback, f.Category, f.Scope)
+			scope := cmp.Or(f.Scope, "session")
+			if f.local() {
+				scope = "local, the session stayed on its model"
+			}
+			fmt.Fprintf(&b, "    safeguard fallback at line %d: %s to %s (%s, scope %s)\n", f.Line, f.Original, f.Fallback, cmp.Or(f.Category, "unspecified"), scope)
 		}
 	}
 	if c.ImplicitRenewal {
