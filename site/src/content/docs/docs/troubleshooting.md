@@ -61,7 +61,9 @@ Look at the list once more before you run `purge --all`, which deletes for good 
 
 ## Assets show no company after upgrading
 
-0.14.2 and earlier stored a `company_id` given to `insert_assets` without checking it. After the upgrade such an id is only shown as `unverified_company_id`, so `company_id` queries and `list_companies` counts leave the asset out. Record the asset again with an id that `list_companies` returns.
+0.14.2 and earlier stored a `company_id` given to `insert_assets` without checking it. After the upgrade such an id is only shown as `unverified_company_id`, so `company_id` queries and `list_companies` counts leave the asset out. The upgrade to 0.16.0 also takes the company off an asset that several engagements shared, in each one that does not name that company itself.
+
+Record the asset again with the company's id. `list_companies` shows it when the engagement names the company already. Otherwise `add_company_scope` with the company's name returns it as `company_id`.
 
 ## `invalid credential key`
 
