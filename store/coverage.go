@@ -109,7 +109,7 @@ func (s *Store) RecordCoverage(ctx context.Context, taskID int64, entry tools.Co
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM tasks WHERE id=$1 FOR NO KEY UPDATE`, taskID); err != nil {
 		return err
 	}
 

@@ -215,17 +215,18 @@ func (s *Store) DeleteEngagement(ctx context.Context, taskID int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE task_id = $1`, taskID); err != nil {
 		return fmt.Errorf("delete findings: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, taskID); err != nil {
+		return fmt.Errorf("delete task: %w", err)
+	}
 	// What the upgrade to per-engagement assets set aside goes with the last
-	// engagement it can belong to.
+	// engagement it can belong to. After the task, in the order the encryption of
+	// logins locks them.
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE asset_set_aside SET task_ids = array_remove(task_ids, $1), gone_task_ids = gone_task_ids || $1 WHERE $1 = ANY(task_ids)`, taskID); err != nil {
 		return fmt.Errorf("detach set-aside assets: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM asset_set_aside WHERE task_ids = '{}' AND reason <> 'orphaned'`); err != nil {
 		return fmt.Errorf("delete set-aside assets: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = $1`, taskID); err != nil {
-		return fmt.Errorf("delete task: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM explorations WHERE id = $1`, t.ExplorationID); err != nil {
 		return fmt.Errorf("delete exploration: %w", err)

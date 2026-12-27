@@ -642,19 +642,66 @@ func TestEncryptingLoginsWaitsForADelete(t *testing.T) {
 	}
 }
 
-// waitForLock returns once a query on the database of s waits for a lock.
+// A delete also locks the logins set aside for its engagement.
+func TestEncryptingSetAsideLoginsWaitsForADelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := databaseAt(t, 21)
+	s.SetCredentialKeys(CredentialKeys{Current: testKey(1)})
+	for name, encrypt := range map[string]func() error{
+		"rekey":            func() error { _, err := s.RekeyAssetAuth(ctx, false); return err },
+		"first encryption": func() error { return s.BackfillAssetAuth(ctx) },
+	} {
+		taskID, _ := testEngagement(t, s, "delete")
+		var last int64
+		if err := s.QueryRowContext(ctx, `
+			WITH kept AS (INSERT INTO asset_set_aside (asset_id, reason, task_ids, asset, auth)
+				SELECT g, 'shared', ARRAY[$1::bigint, 0], '{}', '{1}' FROM generate_series(1, 2) g RETURNING id)
+			SELECT max(id) FROM kept`, taskID).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		blocker, err := s.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := blocker.ExecContext(ctx, `SELECT id FROM asset_set_aside WHERE id = $1 FOR UPDATE`, last); err != nil {
+			t.Fatal(err)
+		}
+		deleted, encrypted := make(chan error, 1), make(chan error, 1)
+		go func() { deleted <- s.DeleteEngagement(ctx, taskID) }()
+		waitForLocks(t, s, 1)
+		go func() { encrypted <- encrypt() }()
+		waitForLocks(t, s, 2)
+		if err := blocker.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-deleted; err != nil {
+			t.Errorf("%s: delete: %v", name, err)
+		}
+		if err := <-encrypted; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func waitForLock(t *testing.T, s *Store) {
+	t.Helper()
+	waitForLocks(t, s, 1)
+}
+
+// waitForLocks returns once n queries on the database of s wait for a lock.
+func waitForLocks(t *testing.T, s *Store, n int) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var waiting bool
-		if err := s.QueryRowContext(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+		if err := s.QueryRowContext(context.Background(), `SELECT count(*) >= $1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`, n).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("nothing waits")
+			t.Fatalf("fewer than %d queries wait", n)
 		}
 	}
 }

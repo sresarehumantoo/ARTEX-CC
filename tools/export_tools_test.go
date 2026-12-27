@@ -258,6 +258,7 @@ func TestImportEngagementReportsUnreadableAssetLogins(t *testing.T) {
 	}{
 		{`"assets":[{"extra":{"auth":[{"p":1}]}},{}]`, nil},
 		{`"assets":[{"extra":{"auth_error":"2 of 3 logins cannot be decrypted: x"}},{"extra":{"auth_error":"1 of 1 logins cannot be decrypted: x"}}]`, []string{"logins the export could not read: 3;"}},
+		{`"assets":[{"extra":{"auth_error":"-5 of 2 logins"}},{"extra":{"auth_error":"4 of 4 logins"}}]`, []string{"logins the export could not read: 5;"}},
 		{`"credentials":[{"username":"b"}],"assets":[{"extra":{"auth_error":"1 of 1 logins"}}]`, []string{"no readable password: 1;", "could not read: 1;"}},
 	} {
 		in, _ := json.Marshal(map[string]string{"data": `{"version":1,` + tc.data + `}`})

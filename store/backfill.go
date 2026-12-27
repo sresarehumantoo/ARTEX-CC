@@ -226,6 +226,9 @@ type assetURLRow struct {
 }
 
 func (s *Store) backfillAssetURLs(ctx context.Context, tx *sql.Tx) error {
+	if err := holdEngagements(ctx, tx); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, url, task_id
 		FROM assets WHERE url IS NOT NULL ORDER BY id FOR UPDATE`)

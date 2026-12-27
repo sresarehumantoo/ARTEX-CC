@@ -118,7 +118,7 @@ func makeImportEngagement(store Store) Tool {
 				if msg, ok := extra["auth_error"].(string); ok {
 					n := 1
 					_, _ = fmt.Sscanf(msg, "%d of", &n)
-					noLogin += n
+					noLogin += max(n, 1)
 				}
 			}
 			var warnings []string
