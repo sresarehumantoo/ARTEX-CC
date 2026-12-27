@@ -417,14 +417,58 @@ func TestListCompaniesCountsTheEngagementsAssets(t *testing.T) {
 			}
 		}
 	}
-	for taskID, want := range map[int64]int{first: 2, second: 1, 0: 0} {
+	for taskID, want := range map[int64]int{first: 2, second: 1} {
 		companies, err := s.ListCompanies(ctx, taskID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		i := slices.IndexFunc(companies, func(c tools.Company) bool { return c.ID == companyID })
-		if i < 0 || companies[i].AssetCount != want {
-			t.Errorf("engagement %d: %+v, want %d assets", taskID, companies, want)
+		if len(companies) != 1 || companies[0].ID != companyID || companies[0].AssetCount != want {
+			t.Errorf("engagement %d: %+v, want company %d with %d assets", taskID, companies, companyID, want)
+		}
+	}
+}
+
+func TestListCompaniesOfTheEngagement(t *testing.T) {
+	t.Parallel()
+	s := testDB(t)
+	ctx := context.Background()
+	stamp := time.Now().UnixNano()
+	company := func(name string) int64 {
+		t.Helper()
+		id, err := s.GetOrCreateCompany(ctx, fmt.Sprintf("%s %d", name, stamp), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	own, scoped, pending, ofAsset, foreign := company("a own"), company("b scoped"), company("c pending"), company("d asset"), company("e foreign")
+	task, err := s.CreateTask(ctx, "companies", "", "", &own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := testEngagement(t, s, "other companies")
+	for id, taskID := range map[int64]int64{scoped: task.ID, pending: task.ID, foreign: other} {
+		if _, err := s.AddTaskScope(ctx, taskID, "company", fmt.Sprint(id), "", "manual"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ExecContext(ctx, `UPDATE task_scope SET pending = true WHERE task_id = $1 AND company_id = $2`, task.ID, pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertAsset(ctx, task.ID, tools.AssetInput{Type: AssetApp, AppName: "app", CompanyID: &ofAsset}); err != nil {
+		t.Fatal(err)
+	}
+	for taskID, want := range map[int64][]int64{task.ID: {own, scoped, pending, ofAsset}, other: {foreign}, 0: nil} {
+		companies, err := s.ListCompanies(ctx, taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int64
+		for _, c := range companies {
+			got = append(got, c.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("companies of engagement %d = %v, want %v", taskID, got, want)
 		}
 	}
 }

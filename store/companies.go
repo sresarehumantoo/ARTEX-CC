@@ -39,8 +39,8 @@ func companyNKey(name string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(name))), " ")
 }
 
-// ListCompanies returns every company, with how many assets of the task are
-// attributed to it.
+// ListCompanies returns the companies the task names in its scope, pending
+// entries included, was created for or has assets of, with how many.
 func (s *Store) ListCompanies(ctx context.Context, taskID int64) ([]tools.Company, error) {
 	rows, err := s.QueryContext(ctx, `
 		SELECT c.id, c.name,
@@ -50,7 +50,9 @@ func (s *Store) ListCompanies(ctx context.Context, taskID int64) ([]tools.Compan
 				 FROM company_scope cs WHERE cs.company_id = c.id AND NOT cs.pending),
 				'{}'::text[]
 			)
-		FROM companies c ORDER BY c.name`, taskID)
+		FROM companies c
+		WHERE c.id IN (`+engagementCompanies+` UNION SELECT company_id FROM assets WHERE task_id = $1)
+		ORDER BY c.name`, taskID)
 	if err != nil {
 		return nil, err
 	}

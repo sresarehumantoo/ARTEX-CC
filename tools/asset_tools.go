@@ -195,8 +195,9 @@ func makeListCompanies(store Store, taskID int64) Tool {
 	return Tool{
 		Name:     "list_companies",
 		Category: CategoryAssets,
-		Description: "List the companies with their asset scopes and how many of this engagement's assets are attributed to each. " +
-			"The optional search fuzzy-filters by company name (case-insensitive); empty returns all.",
+		Description: "List this engagement's companies, with their asset scopes and how many of its assets are attributed to each: the ones in its task scope, pending entries included, the one it was created for and the ones its assets belong to. " +
+			"A company you just made with add_company_scope joins the list once add_task_scope kind=company names it or an asset has its company_id.\n" +
+			"The optional search fuzzy-filters by company name (case-insensitive); empty returns all of them.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
 			"search": str("fuzzy filter by company name (optional, case-insensitive)"),

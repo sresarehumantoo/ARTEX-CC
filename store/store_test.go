@@ -186,7 +186,11 @@ func TestCompanyScope(t *testing.T) {
 		t.Errorf("added = %d, want 1", added)
 	}
 
-	companies, err := s.ListCompanies(ctx, 0)
+	taskID, _ := testEngagement(t, s, "company scope")
+	if _, err := s.AddTaskScope(ctx, taskID, "company", name, "", "manual"); err != nil {
+		t.Fatal(err)
+	}
+	companies, err := s.ListCompanies(ctx, taskID)
 	if err != nil {
 		t.Fatalf("ListCompanies: %v", err)
 	}
