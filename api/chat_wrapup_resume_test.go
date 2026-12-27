@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -668,5 +669,59 @@ func TestWrappingUpSaysThatTheHeldMessageWasNotSent(t *testing.T) {
 	c, _ := h.chat.Get(id)
 	if n := h.notices(t, id, "Claude never got it"); n != 1 || c.HeldMessage != "" || h.linesContaining("scan") != 0 {
 		t.Errorf("%d notices, holds %q, sent %d", n, c.HeldMessage, h.linesContaining("scan"))
+	}
+}
+
+func TestARejectedResumeDoesNotLoop(t *testing.T) {
+	h := newResumeHarness(t)
+	id := h.startBusy(t)
+	rejected := func(reset time.Time) {
+		h.feed(id, fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":%d}}`, reset.Unix()),
+			`{"type":"result","is_error":true,"terminal_reason":"api_error","api_error":"usage_limit_reached","session_id":"s"}`)
+		// The reading also sets the engagement's window, which ends with it.
+		h.store.wrapupMu.Lock()
+		h.store.wrapup = nil
+		h.store.wrapupMu.Unlock()
+	}
+	h.r.mu.Lock()
+	h.r.processes[id].readUsage.Store(true)
+	h.r.mu.Unlock()
+	past := h.clock.Now().Add(-time.Minute)
+	rejected(past)
+	step := func(d time.Duration) (resumed bool) {
+		before := h.resumes()
+		h.tick(d)
+		if h.status(t, id) != ChatStatusRunning {
+			return false
+		}
+		waitFor(t, func() bool { return h.resumes() == before+1 })
+		h.feed(id, initLine)
+		rejected(past)
+		return true
+	}
+	if step(10*time.Second) || step(9*time.Minute) {
+		t.Fatal("resumed within ten minutes of a rejection after the reset")
+	}
+	for range 24 * 6 {
+		step(10 * time.Minute)
+	}
+	if n := h.resumes(); n != maxRejections-1 {
+		t.Errorf("%d resumes in a day, want %d", n, maxRejections-1)
+	}
+	if n := h.notices(t, id, "does not resume it by itself any more"); n != 1 {
+		t.Errorf("%d notices that it stopped trying", n)
+	}
+
+	h.r.CancelResume(id)
+	rejected(past)
+	if !h.resumeScheduled(id) {
+		t.Error("a message from the operator does not start the count afresh")
+	}
+	for range maxRejections {
+		h.feed(id, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]},"parent_tool_use_id":null,"session_id":"s"}`)
+		rejected(past)
+	}
+	if !h.resumeScheduled(id) {
+		t.Error("a conversation that gets work done between limits is given up")
 	}
 }

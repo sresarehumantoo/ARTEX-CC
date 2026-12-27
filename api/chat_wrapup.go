@@ -58,6 +58,9 @@ type runnerWrapup struct {
 	stopping  map[string]bool
 	resumeAt  map[string]time.Time
 	retries   map[string]int
+	// rejected counts the usage limit's rejections of a conversation since it
+	// last got any work done or the operator acted.
+	rejected map[string]int
 	// told has the conversations that got the wrap-up message because of
 	// usage windows alone, with when the window resets. The turn they end next
 	// is resumed after the reset, like one the limit stopped. A stop, message
@@ -91,6 +94,7 @@ func (r *Runner) SetWrapup(store tools.Store, explorationID int64, changed func(
 		stopping:      map[string]bool{},
 		resumeAt:      map[string]time.Time{},
 		retries:       map[string]int{},
+		rejected:      map[string]int{},
 		told:          map[string]time.Time{},
 		resetSaid:     map[string]time.Time{},
 		holding:       map[string]bool{},
@@ -645,15 +649,11 @@ func (r *Runner) wrapupResult(id string, res *ChatEvent) {
 	if w == nil {
 		return
 	}
+	s := r.wrapupSettings()
 	if res.APIError == "usage_limit_reached" {
-		if c, err := r.store.Get(id); err == nil && c.Health != nil {
-			if at := limitResetsAt(c.Health.RateLimit); at > 0 {
-				w.mu.Lock()
-				w.resumeAt[id] = time.Unix(at, 0)
-				delete(w.told, id)
-				w.mu.Unlock()
-			}
-		}
+		r.scheduleAfterLimit(id, s.Resume)
+	} else if !res.IsError {
+		r.madeProgress(id)
 	}
 	if res.Usage != nil && res.Usage.TurnCostUSD != nil {
 		w.mu.Lock()
@@ -662,9 +662,55 @@ func (r *Runner) wrapupResult(id string, res *ChatEvent) {
 		}
 		w.mu.Unlock()
 	}
-	s := r.wrapupSettings()
 	r.wrapupBudget(s)
 	r.windDownEnded(id, res, s.Resume)
+}
+
+// maxRejections is how often in a row the usage limit may reject a
+// conversation before ARTEX stops resuming it.
+const maxRejections = 6
+
+// scheduleAfterLimit schedules the resume of a conversation the usage limit
+// rejected. When the reported reset has passed already, the reading is old or
+// a clock is off, so it waits rather than try again at once.
+func (r *Runner) scheduleAfterLimit(id string, resume bool) {
+	c, err := r.store.Get(id)
+	if err != nil || c.Health == nil {
+		return
+	}
+	at := limitResetsAt(c.Health.RateLimit)
+	if at == 0 {
+		return
+	}
+	reset, now := time.Unix(at, 0), r.now()
+	if !reset.After(now) {
+		reset = now.Add(tools.WrapupNearReset)
+	}
+	w := r.wrapup
+	w.mu.Lock()
+	w.rejected[id]++
+	n := w.rejected[id]
+	delete(w.told, id)
+	if n < maxRejections {
+		w.resumeAt[id] = reset
+	} else {
+		delete(w.resumeAt, id)
+	}
+	w.mu.Unlock()
+	if n == maxRejections && resume {
+		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: fmt.Sprintf("The usage limit rejected this conversation %d times in a row, so ARTEX does not resume it by itself any more. Send a message to go on.", n)})
+	}
+}
+
+// madeProgress starts the count of rejections afresh.
+func (r *Runner) madeProgress(id string) {
+	w := r.wrapup
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	delete(w.rejected, id)
+	w.mu.Unlock()
 }
 
 // windDownEnded marks a conversation limited when it ended its turn after the
@@ -1124,7 +1170,7 @@ func (r *Runner) resumeAfterHold(id string) {
 		slog.Warn("resuming a held conversation after the reset", "conversation", id, "err", err, "retry_in", resumeBackoff(n))
 		return
 	}
-	r.CancelResume(id)
+	r.unschedule(id)
 	r.sendHeld(stopped, c, resumeMessage, true)
 	slog.Info("resumed a held conversation after the reset", "conversation", id)
 }
@@ -1143,6 +1189,11 @@ func resumeBackoff(n int) time.Duration {
 // CancelResume drops a conversation's scheduled resume, for an operator's
 // stop, delete or message.
 func (r *Runner) CancelResume(id string) {
+	r.madeProgress(id)
+	r.unschedule(id)
+}
+
+func (r *Runner) unschedule(id string) {
 	w := r.wrapup
 	if w == nil {
 		return
@@ -1187,7 +1238,7 @@ func (r *Runner) resumeLimited(state *tools.Wrapup) {
 		old := now.Sub(w.resumeAt[id]) >= autoResumeMax
 		w.mu.Unlock()
 		if old {
-			r.CancelResume(id)
+			r.unschedule(id)
 			continue
 		}
 		// An operator's send in progress cancels the resume, or fails and
@@ -1213,7 +1264,7 @@ func (r *Runner) resumeOneLimited(ctx context.Context, id string) {
 		return
 	}
 	if err != nil || c.Status != ChatStatusLimited {
-		r.CancelResume(id)
+		r.unschedule(id)
 		return
 	}
 	if err := r.resumeWith(ctx, c, resumeMessage, true); err != nil {
@@ -1228,7 +1279,7 @@ func (r *Runner) resumeOneLimited(ctx context.Context, id string) {
 		slog.Warn("resuming a limited conversation", "conversation", id, "err", err, "retry_in", resumeBackoff(n))
 		return
 	}
-	r.CancelResume(id)
+	r.unschedule(id)
 	slog.Info("resumed a limited conversation", "conversation", id)
 }
 

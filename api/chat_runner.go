@@ -988,7 +988,8 @@ func (r *Runner) handleLine(id string, rc *runningConv, line []byte) {
 	for _, ev := range parsed.events {
 		r.emit(id, ev)
 	}
-	if !rc.toolResulted.Load() && slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
+	if slices.ContainsFunc(parsed.events, func(ev ChatEvent) bool { return ev.Kind == ChatKindToolResult }) {
+		r.madeProgress(id)
 		defer rc.toolResulted.Store(true)
 	}
 	if release != "" {
