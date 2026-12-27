@@ -251,6 +251,37 @@ func TestOnlyAUsageWrapupNamesItsLimit(t *testing.T) {
 	}
 }
 
+func TestTheNoticeNamesTheLimitThatIsTheReason(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 2, 14, 0, 0, 0, time.UTC)
+	row := func(window, level string, in time.Duration) WrapupRow {
+		at := now.Add(in)
+		return WrapupRow{Window: window, Level: level, Reason: window + " near", ResetsAt: &at, ExpiresAt: &at}
+	}
+	unknown := WrapupRow{Window: WindowSevenDay, Level: WrapupHard, Reason: "near"}
+	for name, tc := range map[string]struct {
+		rows []WrapupRow
+		want string
+	}{
+		"a tie, the later reset":               {[]WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Hour), row(WindowSevenDay, WrapupHard, 70*time.Hour)}, "the weekly usage limit, which resets Jan 5 at 12:00 UTC."},
+		"a tie, the later reset first":         {[]WrapupRow{row(WindowSevenDay, WrapupSoft, 70*time.Hour), row(WindowFiveHour, WrapupSoft, 2*time.Hour)}, "the weekly usage limit, which resets Jan 5 at 12:00 UTC."},
+		"the higher level":                     {[]WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Hour), row(WindowSevenDay, WrapupSoft, 70*time.Hour)}, "the five-hour usage limit, which resets Jan 2 at 16:00 UTC."},
+		"not one that only pauses":             {[]WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Minute), row(WindowSevenDay, WrapupHard, 70*time.Hour)}, "the weekly usage limit, which resets Jan 5 at 12:00 UTC."},
+		"nor a pause at a higher level":        {[]WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Minute), row(WindowSevenDay, WrapupSoft, 70*time.Hour)}, "the weekly usage limit, which resets Jan 5 at 12:00 UTC."},
+		"an unknown reset":                     {[]WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Hour), unknown}, "the weekly usage limit."},
+		"a window over its reset is no reason": {[]WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Hour), row(WindowSevenDay, WrapupHard, -time.Hour)}, "the five-hour usage limit, which resets Jan 2 at 16:00 UTC."},
+	} {
+		n := ResolveWrapup(&WrapupRows{Rows: tc.rows, Now: now}).Notice()
+		if _, got, _ := strings.Cut(n, " Reason: "); got != tc.want {
+			t.Errorf("%s: reason %q, want %q", name, got, tc.want)
+		}
+	}
+	w := ResolveWrapup(&WrapupRows{Rows: []WrapupRow{row(WindowFiveHour, WrapupHard, 2*time.Hour), row(WindowSevenDay, WrapupHard, 70*time.Hour)}, Now: now})
+	if w.Window != WindowSevenDay || w.Reason != "seven_day near" {
+		t.Errorf("the effective state is described by %s: %s", w.Window, w.Reason)
+	}
+}
+
 func TestPauseRefusesNewClaimsWithoutAskingToStop(t *testing.T) {
 	t.Parallel()
 	m := newWrapupMockStore()

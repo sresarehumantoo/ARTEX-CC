@@ -865,7 +865,7 @@ func actionLevel(state *tools.Wrapup, now time.Time) tools.WrapupRow {
 		if row.ResetsAt != nil && row.ResetsAt.Sub(now) < tools.WrapupNearReset {
 			continue
 		}
-		if best.Level == tools.WrapupNone || (row.Level == tools.WrapupHard && best.Level != tools.WrapupHard) {
+		if best.Level == tools.WrapupNone || row.Outranks(best) {
 			best = row
 		}
 	}

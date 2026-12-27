@@ -586,6 +586,9 @@ func TestAHoldCountsFromTheLastResetInForce(t *testing.T) {
 	h.r.wrapupRateLimit("", weekly(0.97, h.clock.Now().Add(40*time.Hour)))
 	conv, _ := h.chat.Create(CreateConversationRequest{})
 	h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "scan 10.0.20.0/24")
+	if ev := holdEvent(t, h.chat, conv.ID); ev.Wrapup.Window != tools.WindowSevenDay {
+		t.Errorf("held for %s, want the window that resets last", ev.Wrapup.Window)
+	}
 	h.tick(2 * time.Hour)
 	settle()
 	if h.linesContaining("scan") != 0 {

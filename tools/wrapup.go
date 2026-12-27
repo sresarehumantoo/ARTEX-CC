@@ -125,6 +125,22 @@ func (r WrapupRow) PausesAt(now time.Time) bool {
 	return UsageWindow(r.Window) && r.ResetsAt != nil && r.ResetsAt.Sub(now) < WrapupNearReset
 }
 
+// Outranks reports whether r describes the state better than o: its level is
+// higher, or on a tie it is manual, or both are usage windows and r resets
+// later or at an unknown time.
+func (r WrapupRow) Outranks(o WrapupRow) bool {
+	if a, b := levelRank(r.Level), levelRank(o.Level); a != b {
+		return a > b
+	}
+	if r.Window == WindowManual || o.Window == WindowManual {
+		return o.Window != WindowManual
+	}
+	if !UsageWindow(r.Window) || !UsageWindow(o.Window) || o.ResetsAt == nil {
+		return false
+	}
+	return r.ResetsAt == nil || r.ResetsAt.After(*o.ResetsAt)
+}
+
 func levelRank(level string) int {
 	switch level {
 	case WrapupHard:
@@ -152,6 +168,9 @@ type Wrapup struct {
 	PausedUntil *time.Time  `json:"paused_until,omitempty"`
 	Windows     []WrapupRow `json:"windows,omitempty"`
 	Last        *LastWrapup `json:"last,omitempty"`
+	// limit is the usage window the wrap-up is for, when only usage windows
+	// ask for one and not all of them merely pause.
+	limit *WrapupRow
 }
 
 // LastWrapup is a state that was cleared or expired.
@@ -381,17 +400,24 @@ func ResolveWrapup(rows *WrapupRows) *Wrapup {
 		return w
 	}
 	now := rows.Now
-	var best *WrapupRow
+	var best, limit *WrapupRow
+	usage := true
 	for i := range rows.Rows {
-		r := rows.Rows[i]
+		r := &rows.Rows[i]
 		if !r.Counts(now) {
 			continue
 		}
-		w.Windows = append(w.Windows, r)
-		if best == nil || levelRank(r.Level) > levelRank(best.Level) ||
-			(levelRank(r.Level) == levelRank(best.Level) && r.Window == WindowManual && best.Window != WindowManual) {
-			best = &rows.Rows[i]
+		w.Windows = append(w.Windows, *r)
+		if best == nil || r.Outranks(*best) {
+			best = r
 		}
+		usage = usage && UsageWindow(r.Window)
+		if !r.PausesAt(now) && (limit == nil || r.Outranks(*limit)) {
+			limit = r
+		}
+	}
+	if usage {
+		w.limit = limit
 	}
 	if best != nil {
 		w.Level, w.Reason, w.Window, w.Source = best.Level, best.Reason, best.Window, best.Source
@@ -477,12 +503,12 @@ func (w *Wrapup) pauseReason() string {
 // usageReason says which usage limit drives a wrap-up and when it ends. It is
 // empty once an operator, an agent or a budget also asks for the wrap-up.
 func (w *Wrapup) usageReason() string {
-	if slices.ContainsFunc(w.Windows, func(r WrapupRow) bool { return !UsageWindow(r.Window) }) {
+	if w.limit == nil {
 		return ""
 	}
-	text := " Reason: " + usageLimitName(w.Window)
-	if w.ResetsAt != nil {
-		text += ", which resets " + w.ResetsAt.UTC().Format("Jan 2 at 15:04 UTC")
+	text := " Reason: " + usageLimitName(w.limit.Window)
+	if w.limit.ResetsAt != nil {
+		text += ", which resets " + w.limit.ResetsAt.UTC().Format("Jan 2 at 15:04 UTC")
 	}
 	return text + "."
 }
