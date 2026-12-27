@@ -80,7 +80,7 @@ func TestServeFinishesTheUpgrade(t *testing.T) {
 		t.Errorf("after serve:\ngot  %s\nwant %s", got, want)
 	}
 	log := stderr.String()
-	if !strings.Contains(log, "are set aside") || !strings.Contains(log, fmt.Sprintf("entries=1 logins=1 engagements=%d", taskID)) {
+	if !strings.Contains(log, "are set aside") || !strings.Contains(log, "artex-cc assets set-aside lists them") || !strings.Contains(log, fmt.Sprintf("entries=1 logins=1 engagements=%d", taskID)) {
 		t.Errorf("no warning that names the engagement:\n%s", log)
 	}
 	if strings.Contains(log, "pw-") {

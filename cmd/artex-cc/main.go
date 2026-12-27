@@ -73,6 +73,8 @@ func main() {
 		cmdClaudeAccount(os.Args[2:])
 	case "credentials":
 		cmdCredentials(os.Args[2:])
+	case "assets":
+		cmdAssets(os.Args[2:])
 	case "claude-login-server":
 		cmdClaudeLoginServer(os.Args[2:])
 	case "completion":
@@ -104,6 +106,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  traffic     Purge recorded traffic older than a date")
 	fmt.Fprintln(os.Stderr, "  claude-account  Add, list, check or remove the Claude accounts web UI conversations run as")
 	fmt.Fprintln(os.Stderr, "  credentials  Re-encrypt stored passwords and API keys with a new ARTEX_CREDENTIAL_KEY")
+	fmt.Fprintln(os.Stderr, "  assets      List, assign or delete the asset logins and details an upgrade set aside")
 	fmt.Fprintln(os.Stderr, "  claude-login-server  Run web UI Claude sign-ins for a serve in another container (the claude-login service)")
 	fmt.Fprintln(os.Stderr, "  completion  Generate shell completion script")
 	fmt.Fprintln(os.Stderr, "  version     Print version")
@@ -670,7 +673,8 @@ func cmdServe(args []string) {
 	}
 	if setAside.Entries > 0 {
 		slog.Warn("asset logins and details from before engagements had their own assets are set aside, as nothing says which engagement recorded them. "+
-			"They stay in the database until the last engagement they can belong to is deleted, but no tool, page or export shows them. The logins can include those that the engagements listed here recorded themselves",
+			"They stay in the database until the last engagement they can belong to is deleted, but no tool, page or export shows them. The logins can include those that the engagements listed here recorded themselves. "+
+			"artex-cc assets set-aside lists them, gives them to an engagement or deletes them",
 			"entries", setAside.Entries, "logins", setAside.Logins, "engagements", setAside.Engagements)
 	}
 

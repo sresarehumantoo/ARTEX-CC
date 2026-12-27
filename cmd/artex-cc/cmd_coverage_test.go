@@ -136,7 +136,7 @@ func TestCompletionScriptsContainSubcommands(t *testing.T) {
 		{"zsh", zshCompletion},
 		{"fish", fishCompletion},
 	} {
-		for _, cmd := range []string{"serve", "init", "health", "wrapup", "traffic", "purge", "version", "completion"} {
+		for _, cmd := range []string{"serve", "init", "health", "wrapup", "traffic", "purge", "assets", "set-aside", "assign", "version", "completion"} {
 			if !strings.Contains(shell.script, cmd) {
 				t.Fatalf("%s completion missing subcommand %q", shell.name, cmd)
 			}
@@ -145,7 +145,7 @@ func TestCompletionScriptsContainSubcommands(t *testing.T) {
 }
 
 func TestCompletionScriptsContainFlags(t *testing.T) {
-	for _, want := range []string{"--pg", "--data", "--before", "--dry-run", "--audit-dir"} {
+	for _, want := range []string{"--pg", "--data", "--before", "--dry-run", "--audit-dir", "--task", "--logins", "--all"} {
 		if !strings.Contains(bashCompletion, want) {
 			t.Fatalf("bash completion missing %q", want)
 		}

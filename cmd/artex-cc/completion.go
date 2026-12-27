@@ -28,7 +28,7 @@ const bashCompletion = `_artex_cc() {
     COMPREPLY=()
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    commands="serve init health tools identity web-info wrapup traffic claude-account credentials version completion help"
+    commands="serve init health tools identity web-info wrapup traffic claude-account credentials assets version completion help"
 
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${commands}" -- "${cur}") )
@@ -119,6 +119,29 @@ const bashCompletion = `_artex_cc() {
             fi
             COMPREPLY=( $(compgen -W "--pg --data --dry-run" -- "${cur}") )
             ;;
+        assets)
+            case "${COMP_CWORD}" in
+                2)
+                    COMPREPLY=( $(compgen -W "set-aside" -- "${cur}") )
+                    return 0
+                    ;;
+                3)
+                    COMPREPLY=( $(compgen -W "show assign purge --pg" -- "${cur}") )
+                    return 0
+                    ;;
+            esac
+            case "${COMP_WORDS[3]}" in
+                show)
+                    COMPREPLY=( $(compgen -W "--logins --pg" -- "${cur}") )
+                    ;;
+                assign)
+                    COMPREPLY=( $(compgen -W "--task --all --dry-run --pg" -- "${cur}") )
+                    ;;
+                purge)
+                    COMPREPLY=( $(compgen -W "--all --dry-run --pg" -- "${cur}") )
+                    ;;
+            esac
+            ;;
         completion)
             COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
             ;;
@@ -143,6 +166,7 @@ _artex_cc() {
         'traffic:Purge recorded traffic older than a date'
         'claude-account:Add, list, check or remove Claude accounts'
         'credentials:Re-encrypt stored passwords and API keys'
+        'assets:List, assign or delete asset logins an upgrade set aside'
         'version:Print version'
         'completion:Generate shell completion script'
         'help:Show usage information'
@@ -297,6 +321,39 @@ _artex_cc() {
                             ;;
                     esac
                     ;;
+                assets)
+                    _arguments -C \
+                        '1:assets command:((set-aside\:"List what an upgrade set aside"))' \
+                        '*::arg:->assets_args'
+                    [[ $words[1] == set-aside ]] || return
+                    _arguments -C \
+                        '--pg[PostgreSQL connection string]:dsn:' \
+                        '1:set-aside command:((show\:"Print the details of an entry" assign\:"Give entries to an engagement" purge\:"Delete entries for good"))' \
+                        '*::arg:->set_aside_args'
+                    case $words[1] in
+                        show)
+                            _arguments \
+                                '--logins[Print the logins too]' \
+                                '--pg[PostgreSQL connection string]:dsn:' \
+                                '1:entry id:'
+                            ;;
+                        assign)
+                            _arguments \
+                                '--task[Engagement to give them to]:engagement id:' \
+                                '--all[Assign every entry that lists the engagement]' \
+                                '--dry-run[Check and count without changing anything]' \
+                                '--pg[PostgreSQL connection string]:dsn:' \
+                                '*:entry id:'
+                            ;;
+                        purge)
+                            _arguments \
+                                '--all[Delete every entry]' \
+                                '--dry-run[Print what would be deleted]' \
+                                '--pg[PostgreSQL connection string]:dsn:' \
+                                '*:entry id:'
+                            ;;
+                    esac
+                    ;;
                 completion)
                     _arguments '1:shell:(bash zsh fish)'
                     ;;
@@ -394,6 +451,18 @@ complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and not __fish
 complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and __fish_seen_subcommand_from rekey' -l pg -d 'PostgreSQL connection string' -r
 complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and __fish_seen_subcommand_from rekey' -l data -d 'Data directory' -r -F
 complete -c artex-cc -n '__fish_seen_subcommand_from credentials; and __fish_seen_subcommand_from rekey' -l dry-run -d 'Count without changing anything'
+
+complete -c artex-cc -n '__fish_use_subcommand' -a assets -d 'List, assign or delete asset logins an upgrade set aside'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and not __fish_seen_subcommand_from set-aside' -a set-aside -d 'List what an upgrade set aside'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from set-aside; and not __fish_seen_subcommand_from show assign purge' -a show -d 'Print the details of an entry'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from set-aside; and not __fish_seen_subcommand_from show assign purge' -a assign -d 'Give entries to an engagement'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from set-aside; and not __fish_seen_subcommand_from show assign purge' -a purge -d 'Delete entries for good'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from set-aside' -l pg -d 'PostgreSQL connection string' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from show' -l logins -d 'Print the logins too'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from assign' -l task -d 'Engagement to give them to' -r
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from assign' -l all -d 'Assign every entry that lists the engagement'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from purge' -l all -d 'Delete every entry'
+complete -c artex-cc -n '__fish_seen_subcommand_from assets; and __fish_seen_subcommand_from assign purge' -l dry-run -d 'Only print what would be done'
 
 complete -c artex-cc -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
 `
