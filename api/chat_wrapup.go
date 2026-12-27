@@ -470,11 +470,11 @@ func (r *Runner) WrapupDecided() bool {
 }
 
 // DecideWrapup applies the operator's choice for a session that starts
-// over a wrap-up threshold, then resumes held conversations with it: on
-// proceed the one it was made in, clicked, and those HeldByProceed releases,
-// on wrap up every one. Proceed clears the wrap-up, which also keeps the usage windows from
-// setting it again until they reset; it is refused while a wrap-up asked
-// for by hand counts. Wrap up keeps it and sends the checklist.
+// over a wrap-up threshold, then resumes held conversations with it: the
+// one it was made in, clicked, and those HeldByDecision releases. Proceed
+// clears the wrap-up, which also keeps the usage windows from setting it
+// again until they reset; it is refused while a wrap-up asked for by hand
+// counts. Wrap up keeps it and sends the checklist.
 func (r *Runner) DecideWrapup(ctx context.Context, decision, clicked string) (*tools.Wrapup, error) {
 	w := r.wrapup
 	if w == nil {
@@ -524,7 +524,7 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision, clicked string) (*t
 	// First, so that the others cannot take the last place under the limit.
 	r.resumeHeld(clicked, text, decision == WrapupDecisionProceed)
 	for _, c := range convs {
-		if c.Status == ChatStatusHeld && c.ID != clicked && (decision == WrapupDecisionWrapup || r.recentHold(c.ID)) {
+		if c.Status == ChatStatusHeld && c.ID != clicked && r.recentHold(c.ID) {
 			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed)
 		}
 	}
@@ -538,9 +538,9 @@ func (r *Runner) recentHold(id string) bool {
 	return ok && r.now().Sub(reset) < autoResumeMax
 }
 
-// HeldByProceed splits the held conversations into those a Proceed made
+// HeldByDecision splits the held conversations into those a decision made
 // anywhere releases and those that wait for their own.
-func (r *Runner) HeldByProceed() (released, waiting []string) {
+func (r *Runner) HeldByDecision() (released, waiting []string) {
 	convs, err := r.store.List()
 	if err != nil {
 		slog.Warn("listing held conversations", "err", err)

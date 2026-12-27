@@ -71,7 +71,7 @@ describe('WrapupHoldCard', () => {
 })
 
 describe('WrapupGateDialog', () => {
-  it('says which other paused chats Proceed releases, and names its own', async () => {
+  it('says which other paused chats the choice applies to, and names its own', async () => {
     const state = { ...weekly, held_released: ['a', 'b', 'c'], held_waiting: ['d'] }
     const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(Response.json(state)))
     vi.stubGlobal('fetch', fetchMock)
@@ -83,7 +83,7 @@ describe('WrapupGateDialog', () => {
     )
     expect(
       await screen.findByText(
-        'Proceed also lets 2 other paused chats go on. 1 other paused chat held for longer or for another reason waits for a click there.',
+        'Either choice also applies to 2 other paused chats. 1 other paused chat held for longer or for another reason waits for a click there.',
       ),
     ).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }))

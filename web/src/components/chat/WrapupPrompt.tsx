@@ -101,11 +101,11 @@ export function useWrapupGate() {
 
 const chats = (n: number) => `${n} other paused ${n === 1 ? 'chat' : 'chats'}`
 
-function proceedNote(w: Wrapup | undefined, conversationId?: string) {
+function decisionNote(w: Wrapup | undefined, conversationId?: string) {
   const others = (ids?: string[]) => (ids ?? []).filter(id => id !== conversationId).length
   const [released, waiting] = [others(w?.held_released), others(w?.held_waiting)]
   if (!released && !waiting) return undefined
-  const release = released ? `Proceed also lets ${chats(released)} go on.` : 'Proceed lets no other paused chat go on.'
+  const release = released ? `Either choice also applies to ${chats(released)}.` : 'Your choice applies to no other paused chat.'
   return waiting ? `${release} ${chats(waiting)} held for longer or for another reason ${waiting === 1 ? 'waits' : 'wait'} for a click there.` : release
 }
 
@@ -122,7 +122,7 @@ export function WrapupGateDialog({
 }) {
   const pending = useWrapupGate()
   const decide = useWrapupDecision(conversationId)
-  const note = proceedNote(pending, conversationId)
+  const note = decisionNote(pending, conversationId)
   const choose = (decision: WrapupDecision) =>
     decide.mutate(decision, {
       onSuccess: () => {

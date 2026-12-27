@@ -20,7 +20,7 @@ type wrapupResponse struct {
 	// Decided is set when the operator already chose to wrap up this
 	// episode, so the web UI need not ask before sending.
 	Decided bool `json:"decided,omitempty"`
-	// HeldReleased has the held conversations a Proceed made in any of them
+	// HeldReleased has the held conversations a decision made in any of them
 	// releases, and HeldWaiting those that wait for their own.
 	HeldReleased []string `json:"held_released,omitempty"`
 	HeldWaiting  []string `json:"held_waiting,omitempty"`
@@ -32,7 +32,7 @@ func (a *API) newWrapupResponse(w *tools.Wrapup) wrapupResponse {
 		out.Checklist = w.Checklist()
 		if r, ok := a.runner.(*Runner); ok {
 			out.Decided = r.WrapupDecided()
-			out.HeldReleased, out.HeldWaiting = r.HeldByProceed()
+			out.HeldReleased, out.HeldWaiting = r.HeldByDecision()
 		}
 	}
 	return out

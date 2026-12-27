@@ -28,7 +28,7 @@ export interface Wrapup {
   automatic: boolean
   checklist?: string[]
   decided?: boolean
-  // Held chats that Proceed in any chat releases, and those that need their own.
+  // Held chats that a decision in any chat releases, and those that need their own.
   held_released?: string[]
   held_waiting?: string[]
 }

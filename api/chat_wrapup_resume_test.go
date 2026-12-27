@@ -578,7 +578,7 @@ func TestProceedReleasesTheClickedChatAndRecentHolds(t *testing.T) {
 				"budget":       h.storedHold(t, now.Add(-time.Hour), now),
 			}
 			h.r.markHeld(context.Background(), ids["budget"], tools.WrapupRow{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "spent"}, nil, nil)
-			released, waiting := h.r.HeldByProceed()
+			released, waiting := h.r.HeldByDecision()
 			if len(released) != 2 || len(waiting) != 3 {
 				t.Errorf("announced %d released and %d waiting, want 2 and 3", len(released), len(waiting))
 			}
@@ -599,6 +599,36 @@ func TestProceedReleasesTheClickedChatAndRecentHolds(t *testing.T) {
 				h.r.stopProcess(id)
 			}
 		}
+	}
+}
+
+func TestWrapUpLeavesOldHoldsAndTheirMessagesAlone(t *testing.T) {
+	for _, clicked := range []string{"recent", "old", "budget", ""} {
+		h := newResumeHarness(t)
+		now := h.clock.Now()
+		h.r.wrapupRateLimit("", fiveHour(0.9, now.Add(time.Hour)))
+		ids := map[string]string{
+			"recent": h.storedHold(t, now.Add(-time.Hour), now.Add(time.Hour)),
+			"old":    h.storedHold(t, now.Add(-30*time.Hour), now.Add(-25*time.Hour)),
+			"budget": h.storedHold(t, now.Add(-time.Hour), now),
+		}
+		h.r.markHeld(context.Background(), ids["budget"], tools.WrapupRow{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "spent"}, nil, nil)
+		if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup, ids[clicked]); err != nil {
+			t.Fatal(err)
+		}
+		reached := 0
+		for name, id := range ids {
+			status, message, dropped := ChatStatusHeld, "scan 10.0.20.0/24", 0
+			if name == clicked || name == "recent" {
+				status, message, dropped = ChatStatusRunning, "", 1
+				reached++
+			}
+			c, _ := h.chat.Get(id)
+			if n := h.notices(t, id, "Claude never got it"); c.Status != status || c.HeldMessage != message || n != dropped {
+				t.Errorf("click in %q: the %s one is %s, holds %q and has %d notices, want %s", clicked, name, c.Status, c.HeldMessage, n, status)
+			}
+		}
+		waitFor(t, func() bool { return h.linesContaining("wrapping up") == reached })
 	}
 }
 
