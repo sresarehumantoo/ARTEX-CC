@@ -1154,6 +1154,10 @@ func (r *Runner) SettleInterrupted() {
 			r.settle(c.ID)
 			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: interruptedNotice})
 		}
+		// The schedule of resumes does not outlive the process.
+		if c.Status == ChatStatusLimited && r.resumeAnnounced(c.ID) {
+			r.withdrawResume(c.ID, "ARTEX was restarted")
+		}
 		if c.Status != ChatStatusHeld && c.HeldMessage != "" {
 			if _, err := r.store.Update(c.ID, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
 				slog.Warn("dropping a stale held message", "conversation", c.ID, "err", err)

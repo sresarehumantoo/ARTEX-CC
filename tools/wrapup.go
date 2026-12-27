@@ -488,6 +488,12 @@ func (w *Wrapup) Notice() string {
 	return WrapupNotice(w.Level) + w.usageReason()
 }
 
+// ResetTime formats a reset in UTC, rounded up to the minute, so that the
+// window has reset by the time it names.
+func ResetTime(t time.Time, layout string) string {
+	return t.Add(time.Minute - time.Nanosecond).Truncate(time.Minute).UTC().Format(layout)
+}
+
 func usageLimitName(window string) string {
 	if window == WindowSevenDay {
 		return "the weekly usage limit"
@@ -497,7 +503,7 @@ func usageLimitName(window string) string {
 
 func (w *Wrapup) pauseReason() string {
 	r := lastReset(w.Windows)
-	return usageLimitName(r.Window) + " resets at " + r.ResetsAt.UTC().Format("15:04 UTC")
+	return usageLimitName(r.Window) + " resets at " + ResetTime(*r.ResetsAt, "15:04 UTC")
 }
 
 // usageReason says which usage limit drives a wrap-up and when it ends. It is
@@ -508,7 +514,7 @@ func (w *Wrapup) usageReason() string {
 	}
 	text := " Reason: " + usageLimitName(w.limit.Window)
 	if w.limit.ResetsAt != nil {
-		text += ", which resets " + w.limit.ResetsAt.UTC().Format("Jan 2 at 15:04 UTC")
+		text += ", which resets " + ResetTime(*w.limit.ResetsAt, "Jan 2 at 15:04 UTC")
 	}
 	return text + "."
 }

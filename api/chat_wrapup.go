@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -720,13 +721,18 @@ func (r *Runner) windDownEnded(id string, res *ChatEvent, resume bool) {
 	w := r.wrapup
 	w.mu.Lock()
 	reset, told := w.told[id]
-	if told && res.StopReason == refusalStop {
-		delete(w.told, id)
-		delete(w.resumeAt, id)
-		told = false
-	}
+	_, scheduled := w.resumeAt[id]
 	w.mu.Unlock()
-	if !told || !resume || res.IsError || r.shuttingDown.Load() {
+	switch {
+	case !told || r.shuttingDown.Load():
+		return
+	case res.StopReason == refusalStop:
+		r.dropWindDown(id, "the model refused its last turn")
+		return
+	case res.IsError && scheduled:
+		r.dropWindDown(id, "its last turn failed")
+		return
+	case res.IsError || !resume:
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wrapupSignalTO)
@@ -760,7 +766,7 @@ func (r *Runner) windDownEnded(id string, res *ChatEvent, resume bool) {
 	w.mu.Unlock()
 	r.publishStatus(id, ChatStatusLimited)
 	if !known {
-		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: fmt.Sprintf("Claude wrapped up for the usage limit. ARTEX resumes this conversation once the limit has reset, after %s. Stop it or send a message to prevent that.", at.UTC().Format("Jan 2 at 15:04 UTC"))})
+		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: windDownPrefix + " ARTEX resumes this conversation once the limit has reset, after " + resumeTime(at) + ". Stop it or send a message to prevent that."})
 	}
 }
 
@@ -805,32 +811,115 @@ func lastUsageReset(state *tools.Wrapup) *time.Time {
 	return at
 }
 
+const (
+	windDownPrefix = "Claude wrapped up for the usage limit."
+	noResumePrefix = "ARTEX will not resume this conversation by itself"
+)
+
+func resumeTime(at time.Time) string { return tools.ResetTime(at, "Jan 2 at 15:04 UTC") }
+
 // dropWindDowns gives up resuming the conversations that wound down for a
 // usage window, once something else ends the work.
 func (r *Runner) dropWindDowns(why string) {
 	w := r.wrapup
 	w.mu.Lock()
-	var ids []string
-	for id := range w.told {
-		if _, ok := w.resumeAt[id]; ok {
-			delete(w.resumeAt, id)
-			delete(w.retries, id)
-			ids = append(ids, id)
-		}
-	}
-	clear(w.told)
+	ids := slices.Collect(maps.Keys(w.told))
 	w.mu.Unlock()
 	for _, id := range ids {
-		idle := false
-		if _, err := r.store.Update(id, func(c *Conversation) {
-			if idle = c.Status == ChatStatusLimited; idle {
-				c.Status = ChatStatusIdle
+		r.dropWindDown(id, why)
+	}
+}
+
+func (r *Runner) dropWindDown(id, why string) {
+	w := r.wrapup
+	w.mu.Lock()
+	_, scheduled := w.resumeAt[id]
+	delete(w.told, id)
+	delete(w.resumeAt, id)
+	delete(w.retries, id)
+	w.mu.Unlock()
+	if scheduled {
+		r.withdrawResume(id, why)
+	}
+}
+
+// withdrawResume takes back the resume the transcript announced.
+func (r *Runner) withdrawResume(id, why string) {
+	idle := false
+	if _, err := r.store.Update(id, func(c *Conversation) {
+		if idle = c.Status == ChatStatusLimited; idle {
+			c.Status = ChatStatusIdle
+		}
+	}); err != nil {
+		return
+	}
+	if idle {
+		r.publishStatus(id, ChatStatusIdle)
+	}
+	r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: noResumePrefix + " after all: " + why + "."})
+}
+
+// resumeAnnounced reports whether the transcript of a conversation still
+// announces a resume.
+func (r *Runner) resumeAnnounced(id string) bool {
+	evs, err := r.store.Events(id, 0)
+	if err != nil {
+		slog.Warn("reading a limited conversation", "conversation", id, "err", err)
+		return false
+	}
+	for _, ev := range slices.Backward(evs) {
+		switch {
+		case ev.Kind == ChatKindUser, ev.Kind == ChatKindNotice && strings.HasPrefix(ev.Text, noResumePrefix):
+			return false
+		case ev.Kind == ChatKindNotice && strings.HasPrefix(ev.Text, windDownPrefix):
+			return true
+		}
+	}
+	return false
+}
+
+// followResets keeps the scheduled resumes to the usage windows as they move,
+// come and go. It leaves alone a conversation whose own reset came before the
+// wrap-up in force, so a later one does not make an old resume recent.
+func (r *Runner) followResets(state *tools.Wrapup) {
+	w := r.wrapup
+	now := r.now()
+	at := lastUsageReset(state)
+	if !state.Active() {
+		if last := state.Last; last == nil || !tools.UsageWindow(last.Window) || last.EndedBy != wrapupSource {
+			return
+		}
+		// A reading below the threshold ended the wrap-up before the reset.
+		at = &now
+	}
+	if at == nil {
+		return
+	}
+	moved := map[string]time.Time{}
+	w.mu.Lock()
+	for id, was := range w.resumeAt {
+		_, told := w.told[id]
+		if !state.Active() {
+			if told && now.Before(was) {
+				w.resumeAt[id], moved[id] = now, now
 			}
-		}); err != nil || !idle {
 			continue
 		}
-		r.publishStatus(id, ChatStatusIdle)
-		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: "ARTEX will not resume this conversation by itself after all: " + why + "."})
+		if !slices.ContainsFunc(state.Windows, func(row tools.WrapupRow) bool { return row.SetAt != nil && !row.SetAt.After(was) }) {
+			continue
+		}
+		if told {
+			w.resumeAt[id] = *at
+			if at.Sub(was).Abs() >= time.Minute {
+				moved[id] = *at
+			}
+		} else if now.After(was) {
+			w.resumeAt[id] = now
+		}
+	}
+	w.mu.Unlock()
+	for id, at := range moved {
+		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: "The usage limit moved. ARTEX now resumes this conversation after " + resumeTime(at) + "."})
 	}
 }
 
@@ -1057,8 +1146,11 @@ func (r *Runner) checkWrapup(ctx context.Context) {
 	if r.shuttingDown.Load() {
 		return
 	}
+	r.followResets(state)
 	if s.Resume {
 		r.resumeLimited(state)
+	} else {
+		r.dropWindDowns("automatic resume is turned off")
 	}
 	r.releaseHeld(state, s.Resume)
 }
@@ -1171,6 +1263,9 @@ func (r *Runner) resumeAfterHold(id string) {
 		return
 	}
 	r.unschedule(id)
+	if c.HeldMessage != "" {
+		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: "The usage limit has reset, so ARTEX sends the message on hold."})
+	}
 	r.sendHeld(stopped, c, resumeMessage, true)
 	slog.Info("resumed a held conversation after the reset", "conversation", id)
 }
@@ -1212,16 +1307,6 @@ func (r *Runner) resumeLimited(state *tools.Wrapup) {
 	w := r.wrapup
 	now := r.now()
 	if state.Active() {
-		// A reset can move, and another window can have a later one.
-		if at, ok := usageReset(state, time.Time{}, now); ok {
-			w.mu.Lock()
-			for id, was := range w.resumeAt {
-				if at.After(was) {
-					w.resumeAt[id] = at
-				}
-			}
-			w.mu.Unlock()
-		}
 		return
 	}
 	var due []string
@@ -1236,7 +1321,12 @@ func (r *Runner) resumeLimited(state *tools.Wrapup) {
 	for _, id := range due {
 		w.mu.Lock()
 		old := now.Sub(w.resumeAt[id]) >= autoResumeMax
+		_, told := w.told[id]
 		w.mu.Unlock()
+		if old && told {
+			r.dropWindDown(id, "the limit reset more than a day ago")
+			continue
+		}
 		if old {
 			r.unschedule(id)
 			continue
