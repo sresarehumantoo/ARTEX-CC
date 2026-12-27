@@ -522,10 +522,10 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision, clicked string) (*t
 		return nil, err
 	}
 	// First, so that the others cannot take the last place under the limit.
-	r.resumeHeld(clicked, text, decision == WrapupDecisionProceed)
+	r.resumeHeld(clicked, text, decision == WrapupDecisionProceed, true)
 	for _, c := range convs {
 		if c.Status == ChatStatusHeld && c.ID != clicked && r.recentHold(c.ID) {
-			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed)
+			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed, false)
 		}
 	}
 	return state, nil
@@ -559,12 +559,16 @@ func (r *Runner) HeldByDecision() (released, waiting []string) {
 }
 
 // resumeHeld sends a held conversation text, or, with keepMessage, the
-// message it held when it has one.
-func (r *Runner) resumeHeld(id, text string, keepMessage bool) {
+// message it held when it has one. One that was not clicked stays held when
+// the limit on running conversations leaves no place for it.
+func (r *Runner) resumeHeld(id, text string, keepMessage, clicked bool) {
 	ctx, unlock := r.lockSend(id)
 	defer unlock()
 	c, err := r.store.Get(id)
 	if err != nil || c.Status != ChatStatusHeld {
+		return
+	}
+	if !clicked && errors.Is(r.Start(ctx, id, c.Model, c.Agent, c.SystemPrompt), ErrRunnerAtCapacity) {
 		return
 	}
 	w := r.wrapup

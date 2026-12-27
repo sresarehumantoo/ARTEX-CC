@@ -632,6 +632,47 @@ func TestWrapUpLeavesOldHoldsAndTheirMessagesAlone(t *testing.T) {
 	}
 }
 
+func TestHoldsWithoutAPlaceStayHeld(t *testing.T) {
+	for _, decision := range []string{WrapupDecisionProceed, WrapupDecisionWrapup} {
+		h := newResumeHarness(t)
+		h.r.SetSettings(func() LLMSettings {
+			s := defaultLLMSettings()
+			s.MaxConversations = 2
+			return s
+		})
+		now := h.clock.Now()
+		var ids []string
+		for range 4 {
+			ids = append(ids, h.storedHold(t, now.Add(-time.Hour), now.Add(time.Hour)))
+		}
+		if _, err := h.r.DecideWrapup(context.Background(), decision, ids[2]); err != nil {
+			t.Fatal(err)
+		}
+		if s := h.status(t, ids[2]); s != ChatStatusRunning {
+			t.Errorf("%s: the clicked one is %s", decision, s)
+		}
+		var held []string
+		for _, id := range ids {
+			evs, _ := h.chat.Events(id, 0)
+			c, _ := h.chat.Get(id)
+			if c.Status == ChatStatusRunning {
+				h.r.stopProcess(id)
+			} else if c.Status == ChatStatusHeld && c.HeldMessage != "" && len(evs) == 2 {
+				held = append(held, id)
+			}
+		}
+		if len(held) != 2 {
+			t.Fatalf("%s: %d stay held with their message and an unchanged transcript, want 2", decision, len(held))
+		}
+		if _, err := h.r.DecideWrapup(context.Background(), decision, held[0]); err != nil {
+			t.Fatal(err)
+		}
+		if s := h.status(t, held[0]); s != ChatStatusRunning {
+			t.Errorf("%s: clicked later it is %s", decision, s)
+		}
+	}
+}
+
 func TestTheDecisionEndpointTakesTheClickedChat(t *testing.T) {
 	h := newRestartHarness(t)
 	ms := &mockStore{}
