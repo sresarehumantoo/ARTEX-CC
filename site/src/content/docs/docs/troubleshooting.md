@@ -39,7 +39,17 @@ The first start of a new version updates the database, which can take minutes wh
 
 ## Logins of an asset are gone after upgrading
 
-Since each engagement has its own assets, logins recorded on an asset that several engagements shared are set aside, as nothing says which of them recorded each one. That includes an engagement you deleted and created again: its logins can be its own, but the asset was first recorded by the deleted one. The upgrade deletes none of them: they stay in the database, and `serve` logs how many there are and which engagements they can belong to. Do not delete those engagements before you have the logins back, since `delete_engagement` also deletes what can belong to no other engagement. A login you still know can be recorded again with `insert_assets` or `save_task_credential`.
+Since each engagement has its own assets, logins recorded on an asset that several engagements shared are set aside, as nothing says which of them recorded each one. That includes an engagement you deleted and created again: its logins can be its own, but the asset was first recorded by the deleted one. The upgrade deletes none of them: they stay in the database, and `serve` logs how many there are and which engagements they can belong to. Do not delete those engagements before you have the logins back, since `delete_engagement` also deletes what can belong to no other engagement. `artex-cc assets set-aside` lists them.
+
+If you deleted and created the engagement again, give it back every entry that names it, here engagement 7:
+
+```sh
+artex-cc assets set-aside
+artex-cc assets set-aside assign --all --task 7 --dry-run
+artex-cc assets set-aside assign --all --task 7
+```
+
+When the list also names other engagements for an entry, its logins can be theirs, and engagement 7 then gets those too. Look at the entry with `artex-cc assets set-aside show ID --logins` first, and assign only the ones you want by id. See [`assets set-aside`](/docs/configuration/#assets-set-aside).
 
 ## Assets show no company after upgrading
 

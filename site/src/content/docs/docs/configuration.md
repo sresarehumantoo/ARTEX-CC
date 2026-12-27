@@ -20,6 +20,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc traffic purge` | Delete recorded traffic older than a date, except what is cited as evidence (see [`traffic purge` flags](#traffic-purge-flags)) |
 | `artex-cc claude-login-server` | Run web UI Claude sign-ins for a `serve` in another container (see [The claude-login service](#the-claude-login-service)) |
 | `artex-cc credentials rekey` | Encrypt every stored password, asset login and Claude account API key with the current `ARTEX_CREDENTIAL_KEY` (see [Rotating the key](#rotating-the-key)) |
+| `artex-cc assets set-aside` | List, assign or delete the asset logins and details that the upgrade to assets per engagement set aside (see [`assets set-aside`](#assets-set-aside)) |
 | `artex-cc completion` | Print a shell completion script (`bash`, `zsh`, `fish`) |
 | `artex-cc version` | Print the version (`--json` for build details) |
 
@@ -244,6 +245,29 @@ Anthropic records: would delete 2210, in 12 daily files
 ```
 
 It exits 2 on bad flags and 1 on any other failure. It refuses a database other than [the one the traffic belongs to](#traffic-retention). Like `wrapup signal`, it refuses a database that a `serve` or `init` of the same version has not migrated.
+
+## `assets set-aside`
+
+ARTEX 0.15.1 and earlier stored an asset once for every engagement that recorded it. The upgrade gives each engagement its own copy, and sets aside what it cannot attribute. No tool, page or export shows that, only this command:
+
+| Command | What it does |
+|---------|--------------|
+| `artex-cc assets set-aside` | List the entries: id, reason, number of logins, the engagements each can belong to with their goals, and the asset |
+| `artex-cc assets set-aside show ID` | Print the details of an entry. Its logins are printed only with `--logins` |
+| `artex-cc assets set-aside assign ID... --task N` | Give entries to engagement `N`. With `--all` instead of ids, every entry that lists that engagement |
+| `artex-cc assets set-aside purge ID...` | Delete entries for good, and print what was deleted. With `--all` instead of ids, every entry |
+
+The reason says why nothing could tell whose the logins are:
+
+- `shared`: several engagements recorded the asset. Each has its own copy of the details, without the logins, and without the asset's company if the engagement does not name that company itself.
+- `former`: one engagement recorded it, and so did a deleted one. When you deleted an engagement and created it again, its own logins are here.
+- `orphaned`: only deleted engagements recorded it. The entry holds all details of the asset, and names no engagement, so assign it by id.
+
+`assign` adds the logins to the engagement's asset, and only the details it lacks. It creates the asset if the engagement does not have it. You can give an entry to any engagement, also one the list does not name. **The logins of a `shared` entry can be another engagement's**, and the engagement you assign it to gets them all. An entry that lists other engagements stays set aside for them until you assign it to each or purge it. Any other is removed once assigned.
+
+`assign` and `purge` act at once, without asking: run them with `--dry-run` first. An entry with a login that cannot be decrypted is not assigned and stays as it is. Deleting the last engagement an entry lists deletes the entry too.
+
+The command connects to `--pg` or `ARTEX_PG`, and can run while `serve` does. Set the same `ARTEX_CREDENTIAL_KEY`, and `ARTEX_CREDENTIAL_KEY_PREVIOUS` if you use it, as for `serve`. In Docker, run `docker compose exec artex artex-cc assets set-aside`.
 
 ## Data directory
 
