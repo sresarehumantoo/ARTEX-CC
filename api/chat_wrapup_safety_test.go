@@ -220,7 +220,7 @@ func TestGraceStopLeavesAProcessTheOperatorStops(t *testing.T) {
 	go func() { h.r.Stop(id); close(stopped) }() //nolint:errcheck
 	waitFor(t, func() bool { return h.processStopping(id) })
 	h.r.graceStop(id, row, 3*time.Minute, since)
-	h.r.hold(id, row)
+	h.r.hold(id, row, nil)
 	<-stopped
 	if c, _ := h.chat.Get(id); c.Status != ChatStatusIdle || h.resumeScheduled(id) {
 		t.Errorf("status = %s, resume scheduled %v", c.Status, h.resumeScheduled(id))
@@ -234,7 +234,7 @@ func TestOperatorStopWinsOverAHold(t *testing.T) {
 	if err := h.r.Stop(id); err != nil {
 		t.Fatal(err)
 	}
-	if h.r.markHeld(stopped, id, tools.WrapupRow{Window: tools.WindowSevenDay, Level: tools.WrapupHard, Reason: "near"}, nil) {
+	if h.r.markHeld(stopped, id, tools.WrapupRow{Window: tools.WindowSevenDay, Level: tools.WrapupHard, Reason: "near"}, nil, nil) {
 		t.Error("held a conversation the operator had stopped")
 	}
 	if c, _ := h.chat.Get(id); c.Status != ChatStatusIdle || holdEvent(t, h.chat, id) != nil {

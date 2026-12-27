@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { pendingAutomaticWrapup, type Wrapup } from '../../../lib/api/wrapup'
@@ -29,12 +29,12 @@ describe('pendingAutomaticWrapup', () => {
 })
 
 describe('WrapupHoldCard', () => {
-  function renderCard(active: boolean) {
+  function renderCard(active: boolean, reset = {}) {
     const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ level: 'none', automatic: true }), { status: 200 })))
     vi.stubGlobal('fetch', fetchMock)
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <WrapupHoldCard hold={{ level: 'hard', window: 'seven_day', reason: 'weekly', utilization: 0.95 }} active={active} />
+        <WrapupHoldCard hold={{ level: 'hard', window: 'seven_day', reason: 'weekly', utilization: 0.95, ...reset }} active={active} />
       </QueryClientProvider>,
     )
     return fetchMock
@@ -54,5 +54,18 @@ describe('WrapupHoldCard', () => {
   it('shows no buttons once decided', () => {
     renderCard(false)
     expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByText('No longer paused.')).toBeInTheDocument()
+  })
+
+  it('says when a hold is too old to go on by itself', () => {
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString()
+    renderCard(true, { resets_at: ago(25) })
+    expect(screen.getByText(/does not go on by itself any more/)).toBeInTheDocument()
+    cleanup()
+    renderCard(true, { resets_at: ago(70), last_reset: ago(1) })
+    expect(screen.queryByText(/by itself/)).toBeNull()
+    cleanup()
+    renderCard(true, { resets_at: ago(25), window: 'budget' })
+    expect(screen.queryByText(/by itself/)).toBeNull()
   })
 })

@@ -90,6 +90,7 @@ export interface ChatWrapupHold {
   reason: string
   utilization?: number
   resets_at?: string
+  last_reset?: string
 }
 
 export interface ChatApproval {

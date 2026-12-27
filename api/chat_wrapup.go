@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,8 +64,8 @@ type runnerWrapup struct {
 	// or wrap-up from the operator ends that.
 	told map[string]time.Time
 	// resetSaid has the held conversations whose transcript says the limit
-	// has reset.
-	resetSaid map[string]bool
+	// has reset, with when it did.
+	resetSaid map[string]time.Time
 	// shutdownRow is set while the manual hard StopAll signaled is in force.
 	shutdownRow bool
 	// decided is set when the operator chose to wrap up after a hold, so
@@ -91,7 +92,7 @@ func (r *Runner) SetWrapup(store tools.Store, explorationID int64, changed func(
 		resumeAt:      map[string]time.Time{},
 		retries:       map[string]int{},
 		told:          map[string]time.Time{},
-		resetSaid:     map[string]bool{},
+		resetSaid:     map[string]time.Time{},
 		holding:       map[string]bool{},
 		calls:         map[string]*convCalls{},
 	}
@@ -315,7 +316,7 @@ func (r *Runner) wrapupRateLimit(holdID string, rl *ChatRateLimit) {
 	}
 	w.mu.Unlock()
 	if held {
-		go r.hold(holdID, actionLevel(state, r.now()))
+		go r.hold(holdID, actionLevel(state, r.now()), lastUsageReset(state))
 	}
 	if state != nil {
 		r.actOnWrapup(state, s)
@@ -371,7 +372,7 @@ func (r *Runner) HoldBeforeSend(ctx, stopped context.Context, id, text string) b
 		return false
 	}
 	slog.Info("holding a message sent over a wrap-up threshold", "conversation", id)
-	return r.markHeld(stopped, id, actionLevel(state, r.now()), func(c *Conversation) {
+	return r.markHeld(stopped, id, actionLevel(state, r.now()), lastUsageReset(state), func(c *Conversation) {
 		if c.HeldMessage != "" {
 			c.HeldMessage += "\n\n"
 		}
@@ -381,7 +382,7 @@ func (r *Runner) HoldBeforeSend(ctx, stopped context.Context, id, text string) b
 
 // hold stops a conversation held by holdAtStart, marks it held, and puts
 // the choice in its transcript.
-func (r *Runner) hold(id string, row tools.WrapupRow) {
+func (r *Runner) hold(id string, row tools.WrapupRow, last *time.Time) {
 	w := r.wrapup
 	defer func() {
 		w.mu.Lock()
@@ -397,12 +398,13 @@ func (r *Runner) hold(id string, row tools.WrapupRow) {
 	}
 	slog.Info("holding a conversation that started over a wrap-up threshold", "conversation", id, "window", row.Window, "wrapup_level", row.Level)
 	r.stopProcess(id)
-	r.markHeld(stopped, id, row, nil)
+	r.markHeld(stopped, id, row, last, nil)
 }
 
 // markHeld sets the conversation held, applying also to it, and puts the
-// choice in its transcript, unless the operator has stopped it.
-func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRow, also func(*Conversation)) bool {
+// choice in its transcript, unless the operator has stopped it. last is when
+// the last usage window in force resets.
+func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRow, last *time.Time, also func(*Conversation)) bool {
 	held := false
 	if _, err := r.store.Update(id, func(c *Conversation) {
 		if held = stopped.Err() == nil; !held {
@@ -430,7 +432,7 @@ func (r *Runner) markHeld(stopped context.Context, id string, row tools.WrapupRo
 		Text: fmt.Sprintf("Paused: %s, so ARTEX would wrap up this engagement and refuse new work. Choose whether to proceed.", row.Reason),
 		Wrapup: &ChatWrapupHold{
 			Level: row.Level, Window: row.Window, Reason: row.Reason,
-			Utilization: row.Utilization, ResetsAt: row.ResetsAt,
+			Utilization: row.Utilization, ResetsAt: row.ResetsAt, LastReset: last,
 		},
 	})
 	return true
@@ -724,19 +726,28 @@ func usageReset(state *tools.Wrapup, told, now time.Time) (time.Time, bool) {
 		since := now.Sub(told)
 		return told, last != nil && tools.UsageWindow(last.Window) && last.EndedBy == "expired" && since >= 0 && since < tools.WrapupNearReset
 	}
-	if !onlyUsage(state) {
-		return time.Time{}, false
+	if at := lastUsageReset(state); at != nil {
+		return *at, true
 	}
-	var at time.Time
+	return time.Time{}, false
+}
+
+// lastUsageReset is when the last window of an active state resets, or nil
+// when anything but usage windows counts or a reset is unknown.
+func lastUsageReset(state *tools.Wrapup) *time.Time {
+	if !onlyUsage(state) {
+		return nil
+	}
+	var at *time.Time
 	for _, row := range state.Windows {
 		if row.ResetsAt == nil {
-			return time.Time{}, false
+			return nil
 		}
-		if row.ResetsAt.After(at) {
-			at = *row.ResetsAt
+		if at == nil || row.ResetsAt.After(*at) {
+			at = row.ResetsAt
 		}
 	}
-	return at, true
+	return at
 }
 
 // dropWindDowns gives up resuming the conversations that wound down for a
@@ -997,12 +1008,20 @@ func (r *Runner) checkWrapup(ctx context.Context) {
 	r.releaseHeld(state, s.Resume)
 }
 
-const heldResetNotice = "The usage limit that paused this conversation has reset. Choose Proceed anyway to go on."
+// autoResumeMax is how long after the reset a conversation may still go on by
+// itself. By then the operator, the engagement or the setting may have changed,
+// so an older one waits for the operator.
+const autoResumeMax = 24 * time.Hour
+
+const (
+	heldResetNotice = "The usage limit that paused this conversation has reset. Choose Proceed anyway to go on."
+	heldOldNotice   = "The usage limit that paused this conversation reset more than a day ago, so ARTEX does not go on by itself any more. Choose Proceed anyway to go on."
+)
 
 // releaseHeld lets the conversations held for a usage window go on once it
-// has reset and nothing asks for a wrap-up. Without resume it only says so,
-// and the choice stays open. The hold is read from the transcript, so this
-// works after a restart too.
+// has reset and nothing asks for a wrap-up. Without resume, or more than
+// autoResumeMax later, it only says so, and the choice stays open. The hold is
+// read from the transcript, so this works after a restart too.
 func (r *Runner) releaseHeld(state *tools.Wrapup, resume bool) {
 	if state.Active() {
 		return
@@ -1018,31 +1037,39 @@ func (r *Runner) releaseHeld(state *tools.Wrapup, resume bool) {
 			continue
 		}
 		w.mu.Lock()
-		said, retries := w.resetSaid[c.ID], w.retries[c.ID]
+		reset, said := w.resetSaid[c.ID]
+		retries := w.retries[c.ID]
 		w.mu.Unlock()
-		if said && !resume {
+		if !said {
+			var ok bool
+			if reset, said, ok = r.usageHold(c.ID); !ok {
+				continue
+			}
+		}
+		if r.now().Before(reset.Add(wrapupResumeDelay + resumeBackoff(retries))) {
 			continue
 		}
-		reset, said, ok := r.usageHold(c.ID)
-		if !ok || r.now().Before(reset.Add(wrapupResumeDelay+resumeBackoff(retries))) {
-			continue
-		}
-		if resume {
+		old := r.now().Sub(reset) >= autoResumeMax
+		if resume && !old {
 			r.resumeAfterHold(c.ID)
 			continue
 		}
 		if !said {
-			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: heldResetNotice})
+			text := heldResetNotice
+			if old {
+				text = heldOldNotice
+			}
+			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: text})
 		}
 		w.mu.Lock()
-		w.resetSaid[c.ID] = true
+		w.resetSaid[c.ID] = reset
 		w.mu.Unlock()
 	}
 }
 
-// usageHold returns when the usage window a conversation is held for resets,
-// and whether its transcript says that has happened. It is false for a hold
-// over the budget, or one whose reset is unknown.
+// usageHold returns when the usage windows a conversation is held for have
+// reset, and whether its transcript says so. It is false for a hold over the
+// budget, or one whose reset is unknown.
 func (r *Runner) usageHold(id string) (reset time.Time, said, ok bool) {
 	evs, err := r.store.Events(id, 0)
 	if err != nil {
@@ -1050,14 +1077,14 @@ func (r *Runner) usageHold(id string) (reset time.Time, said, ok bool) {
 		return time.Time{}, false, false
 	}
 	for _, ev := range slices.Backward(evs) {
-		if ev.Kind == ChatKindNotice && ev.Text == heldResetNotice {
+		if ev.Kind == ChatKindNotice && (ev.Text == heldResetNotice || ev.Text == heldOldNotice) {
 			said = true
 		}
 		if ev.Kind == ChatKindWrapupHold && ev.Wrapup != nil {
 			if !tools.UsageWindow(ev.Wrapup.Window) || ev.Wrapup.ResetsAt == nil {
 				return time.Time{}, false, false
 			}
-			return *ev.Wrapup.ResetsAt, said, true
+			return *cmp.Or(ev.Wrapup.LastReset, ev.Wrapup.ResetsAt), said, true
 		}
 	}
 	return time.Time{}, false, false
@@ -1147,6 +1174,13 @@ func (r *Runner) resumeLimited(state *tools.Wrapup) {
 	w.mu.Unlock()
 	slices.Sort(due)
 	for _, id := range due {
+		w.mu.Lock()
+		old := now.Sub(w.resumeAt[id]) >= autoResumeMax
+		w.mu.Unlock()
+		if old {
+			r.CancelResume(id)
+			continue
+		}
 		// An operator's send in progress cancels the resume, or fails and
 		// leaves it for the next check.
 		g, stopped := r.sendGate(id)

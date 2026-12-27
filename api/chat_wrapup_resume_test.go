@@ -3,9 +3,13 @@ package api
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
@@ -448,10 +452,10 @@ func TestAHeldConversationStaysHeldOrStopped(t *testing.T) {
 		}, ""},
 		"held for the budget": {func(t *testing.T, h *wrapupHarness, id string) {
 			reset := h.clock.Now().Add(time.Hour)
-			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "spent", ResetsAt: &reset}, nil)
+			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "spent", ResetsAt: &reset}, nil, nil)
 		}, ChatStatusHeld},
 		"no reset time": {func(t *testing.T, h *wrapupHarness, id string) {
-			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowFiveHour, Level: tools.WrapupHard, Reason: "near"}, nil)
+			h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: tools.WindowFiveHour, Level: tools.WrapupHard, Reason: "near"}, nil, nil)
 		}, ChatStatusHeld},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -500,4 +504,91 @@ func TestSeveralHeldConversationsGoOnWithinTheLimit(t *testing.T) {
 	}
 	h.tick(2 * time.Minute)
 	waitFor(t, func() bool { return h.linesContaining("scan") == 3 })
+}
+
+// storedHold writes a held conversation the way an earlier version left it.
+func (h *wrapupHarness) storedHold(t *testing.T, held, reset time.Time) string {
+	t.Helper()
+	id := uuid.NewString()
+	dir := filepath.Join(h.chat.files.root, "conversations", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at, resets := held.UTC().Format(time.RFC3339), reset.UTC().Format(time.RFC3339)
+	for name, text := range map[string]string{
+		"meta.json": `{"id":"` + id + `","title":"old","status":"held","held_message":"scan 10.0.20.0/24","created_at":"` + at + `","updated_at":"` + at + `"}`,
+		"events.jsonl": `{"seq":1,"kind":"user","text":"scan 10.0.20.0/24","time":"` + at + `"}` + "\n" +
+			`{"seq":2,"kind":"wrapup_hold","text":"Paused","wrapup":{"level":"soft","window":"five_hour","reason":"near","utilization":0.9,"resets_at":"` + resets + `"},"time":"` + at + `"}` + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
+}
+
+func TestOldHeldConversationsWaitForTheOperator(t *testing.T) {
+	h := newResumeHarness(t)
+	now := h.clock.Now()
+	ancient := h.storedHold(t, now.Add(-60*24*time.Hour), now.Add(-60*24*time.Hour+time.Hour))
+	yesterday := h.storedHold(t, now.Add(-26*time.Hour), now.Add(-autoResumeMax))
+	recent := h.storedHold(t, now.Add(-24*time.Hour), now.Add(-autoResumeMax+time.Minute))
+	h.tick(0)
+	waitFor(t, func() bool { return h.linesContaining("scan") == 1 })
+	h.tick(time.Minute)
+	h.r.SetWrapup(h.store, 1, func(string) {})
+	h.tick(time.Minute)
+	settle()
+	if n := h.linesContaining("scan"); n != 1 || h.status(t, recent) != ChatStatusRunning {
+		t.Errorf("sent %d held messages, the recent one is %s", n, h.status(t, recent))
+	}
+	for _, id := range []string{ancient, yesterday} {
+		if s, n := h.status(t, id), h.notices(t, id, heldOldNotice); s != ChatStatusHeld || n != 1 {
+			t.Errorf("an old hold is %s with %d notices", s, n)
+		}
+	}
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("scan") == 3 })
+}
+
+func TestTurningResumeOnLaterStartsOnlyRecentOnes(t *testing.T) {
+	for age, want := range map[time.Duration]int{2 * time.Hour: 2, 26 * time.Hour: 0} {
+		h := newResumeHarness(t)
+		h.set(func(s *WrapupSettings) { s.Resume = false })
+		held := h.held(t, "scan 10.0.20.0/24")
+		conv, _ := h.chat.Create(CreateConversationRequest{})
+		h.chat.Update(conv.ID, func(c *Conversation) { c.Status = ChatStatusLimited })
+		h.r.wrapup.mu.Lock()
+		h.r.wrapup.resumeAt[conv.ID] = h.clock.Now().Add(time.Hour)
+		h.r.wrapup.mu.Unlock()
+		h.tick(time.Hour + time.Minute)
+		h.tick(age)
+		h.set(func(s *WrapupSettings) { s.Resume = true })
+		h.tick(time.Second)
+		h.tick(time.Minute)
+		settle()
+		if n := h.linesContaining("scan") + h.resumes(); n != want {
+			t.Errorf("turned on %s after the reset: %d conversations went on, want %d", age, n, want)
+		}
+		if want == 0 && (h.status(t, held) != ChatStatusHeld || h.status(t, conv.ID) != ChatStatusLimited) {
+			t.Errorf("held one is %s, limited one %s", h.status(t, held), h.status(t, conv.ID))
+		}
+	}
+}
+
+func TestAHoldCountsFromTheLastResetInForce(t *testing.T) {
+	h := newResumeHarness(t)
+	h.r.wrapupRateLimit("", fiveHour(0.96, h.clock.Now().Add(time.Hour)))
+	h.r.wrapupRateLimit("", weekly(0.97, h.clock.Now().Add(40*time.Hour)))
+	conv, _ := h.chat.Create(CreateConversationRequest{})
+	h.r.HoldBeforeSend(context.Background(), context.Background(), conv.ID, "scan 10.0.20.0/24")
+	h.tick(2 * time.Hour)
+	settle()
+	if h.linesContaining("scan") != 0 {
+		t.Fatal("went on with the weekly window over its threshold")
+	}
+	h.tick(38*time.Hour + 2*time.Minute)
+	waitFor(t, func() bool { return h.linesContaining("scan") == 1 })
 }

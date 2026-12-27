@@ -46,6 +46,16 @@ export function useWrapupDecision() {
   })
 }
 
+const DAY = 24 * 60 * 60 * 1000
+
+function waitingFor(hold: ChatWrapupHold) {
+  const reset = hold.last_reset ?? hold.resets_at
+  if (hold.window !== 'budget' && reset && Date.now() - Date.parse(reset) >= DAY) {
+    return ' The limit reset more than a day ago, so ARTEX does not go on by itself any more. The conversation waits for you to proceed.'
+  }
+  return ' The conversation is waiting for you.'
+}
+
 export function WrapupHoldCard({ hold, active }: { hold: ChatWrapupHold; active: boolean }) {
   const decide = useWrapupDecision()
   return (
@@ -55,7 +65,7 @@ export function WrapupHoldCard({ hold, active }: { hold: ChatWrapupHold; active:
         <span>Paused: {wrapupSummary(hold)}</span>
       </div>
       <p className="text-xs">
-        ARTEX would wrap up this engagement{hold.level === 'hard' ? ' and refuse new work' : ''}.{active && ' The conversation is waiting for you.'}
+        ARTEX would wrap up this engagement{hold.level === 'hard' ? ' and refuse new work' : ''}.{active && waitingFor(hold)}
       </p>
       {active ? (
         <>
@@ -70,7 +80,7 @@ export function WrapupHoldCard({ hold, active }: { hold: ChatWrapupHold; active:
           <HowToChange />
         </>
       ) : (
-        <p className="text-xs text-muted-foreground">Decided.</p>
+        <p className="text-xs text-muted-foreground">No longer paused.</p>
       )}
     </div>
   )

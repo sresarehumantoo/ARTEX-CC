@@ -154,6 +154,10 @@ type ChatWrapupHold struct {
 	Reason      string     `json:"reason"`
 	Utilization *float64   `json:"utilization,omitempty"`
 	ResetsAt    *time.Time `json:"resets_at,omitempty"`
+	// LastReset is when the last of the usage windows in force resets, unless
+	// something else asked for the wrap-up too. Holds from before it was
+	// recorded lack it.
+	LastReset *time.Time `json:"last_reset,omitempty"`
 }
 
 // ChatApproval is a tool call waiting for the operator's approval.
