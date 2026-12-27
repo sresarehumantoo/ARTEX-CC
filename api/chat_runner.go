@@ -1096,7 +1096,6 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 		if res.APIError == "usage_limit_reached" {
 			c.Status = ChatStatusLimited
 		}
-		status = c.Status
 		switch {
 		case (c.Status == ChatStatusLimited && beforeStatus != ChatStatusLimited) || h.ErrorResults == stuckErrorResults:
 			release = ReleaseStuck
@@ -1104,6 +1103,11 @@ func (r *Runner) observe(id string, p parsedLine) (rateLimitChanged bool, releas
 		case res.StopReason == refusalStop && h.BackgroundTasks == 0:
 			release = ReleaseRefused
 		}
+		if beforeStatus == ChatStatusHeld {
+			// A message sent during this turn waits for the operator's choice.
+			c.Status = ChatStatusHeld
+		}
+		status = c.Status
 	})
 	if err != nil {
 		if !errors.Is(err, ErrConversationNotFound) {

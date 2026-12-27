@@ -738,6 +738,59 @@ func TestANewMessageTakesTheHeldOneAlong(t *testing.T) {
 	}
 }
 
+func TestAMessageHeldDuringATurnSurvivesItsEnd(t *testing.T) {
+	for _, next := range []string{"proceed", "send"} {
+		h := newRestartHarness(t)
+		ms := &mockStore{}
+		h.r.SetWrapup(ms, 1, nil)
+		id := h.create("claude-opus-5-5")
+		h.send(id, "slow start")
+		waitFor(t, func() bool { return h.received() == "slow start" })
+		h.r.wrapupRateLimit("", weekly(0.95, time.Now().Add(72*time.Hour)))
+		h.send(id, "check port 8443")
+		h.touch("go")
+		// The second turn answers the wrap-up message.
+		waitFor(t, func() bool { return h.results(id) == 2 })
+		settle()
+		if c, _ := h.store.Get(id); c.Status != ChatStatusHeld || c.HeldMessage != "check port 8443" {
+			t.Fatalf("after the turn it is %s and holds %q", c.Status, c.HeldMessage)
+		}
+		want := ",check port 8443"
+		if next == "proceed" {
+			if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, id); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ms.wrapupMu.Lock()
+			ms.wrapup = nil
+			ms.wrapupMu.Unlock()
+			h.send(id, "and 9443")
+			want += `\n\nand 9443`
+		}
+		h.waitIdle(id, 3)
+		if got := h.received(); !strings.HasSuffix(got, want) || strings.Count(got, "8443") != 1 {
+			t.Errorf("%s: claude got %q, want %q", next, got, want)
+		}
+		if c, _ := h.store.Get(id); c.HeldMessage != "" {
+			t.Errorf("%s: still holds %q", next, c.HeldMessage)
+		}
+	}
+}
+
+func TestATurnTheLimitEndsLeavesAHeldChatHeld(t *testing.T) {
+	h := newRestartHarness(t)
+	id := h.create("claude-opus-5-5")
+	h.store.Update(id, func(c *Conversation) { c.Status, c.HeldMessage = ChatStatusHeld, "check port 8443" })
+	p, err := parseClaudeLine([]byte(`{"type":"result","is_error":true,"terminal_reason":"api_error","api_error":"usage_limit_reached","session_id":"s"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, release := h.r.observe(id, p)
+	if c, _ := h.store.Get(id); c.Status != ChatStatusHeld || c.HeldMessage == "" || release != ReleaseStuck {
+		t.Errorf("status %s, holds %q, claims released as %q", c.Status, c.HeldMessage, release)
+	}
+}
+
 func TestWrappingUpSaysThatTheHeldMessageWasNotSent(t *testing.T) {
 	h := newResumeHarness(t)
 	id := h.held(t, "scan 10.0.20.0/24")
