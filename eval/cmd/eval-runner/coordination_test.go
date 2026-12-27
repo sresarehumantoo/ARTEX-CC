@@ -1110,7 +1110,7 @@ func TestLocalFallback(t *testing.T) {
 	}
 }
 
-func TestFallbackWatchSplitsLines(t *testing.T) {
+func TestRunWatchSplitsLines(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "claude-fallback.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -1120,7 +1120,7 @@ func TestFallbackWatchSplitsLines(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(prev)
 
-	w := &fallbackWatch{instance: 3}
+	w := newRunWatch(3)
 	for len(data) > 0 {
 		n := min(7, len(data))
 		if _, err := w.Write(data[:n]); err != nil {

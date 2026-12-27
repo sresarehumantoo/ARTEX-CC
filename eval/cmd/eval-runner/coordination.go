@@ -78,6 +78,8 @@ type Transcript struct {
 	// safeguard fallback, so only the messages show what actually ran.
 	Models    map[string]int
 	Fallbacks []ModelFallback
+	Refusals  []ModelRefusal
+	End       RunEnd
 }
 
 // ModelFallback is a model_refusal_fallback event: Claude Code withdrew a
@@ -102,17 +104,24 @@ type streamLine struct {
 	Timestamp       string  `json:"timestamp"`
 	ParentToolUseID *string `json:"parent_tool_use_id"`
 	Message         struct {
-		ID      string          `json:"id"`
-		Model   string          `json:"model"`
-		Content json.RawMessage `json:"content"`
-		Usage   *Usage          `json:"usage"`
+		ID          string          `json:"id"`
+		Model       string          `json:"model"`
+		Content     json.RawMessage `json:"content"`
+		Usage       *Usage          `json:"usage"`
+		StopReason  json.RawMessage `json:"stop_reason"`
+		StopDetails json.RawMessage `json:"stop_details"`
 	} `json:"message"`
-	TotalCostUSD    float64 `json:"total_cost_usd"`
-	Usage           *Usage  `json:"usage"`
-	OriginalModel   string  `json:"original_model"`
-	FallbackModel   string  `json:"fallback_model"`
-	Scope           string  `json:"scope"`
-	RefusalCategory string  `json:"api_refusal_category"`
+	TotalCostUSD    float64         `json:"total_cost_usd"`
+	Usage           *Usage          `json:"usage"`
+	OriginalModel   string          `json:"original_model"`
+	FallbackModel   string          `json:"fallback_model"`
+	Scope           string          `json:"scope"`
+	RefusalCategory string          `json:"api_refusal_category"`
+	IsError         bool            `json:"is_error"`
+	StopReason      json.RawMessage `json:"stop_reason"`
+	TerminalReason  json.RawMessage `json:"terminal_reason"`
+	APIError        json.RawMessage `json:"api_error"`
+	APIErrorType    json.RawMessage `json:"api_error_type"`
 }
 
 type contentBlock struct {
@@ -136,6 +145,7 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 	byID := map[string]int{}
 	seenMsg := map[string]bool{}
 	seenModel := map[string]bool{}
+	turn := newTurnState()
 	n := 0
 	var msgUsage Usage
 	var resultUsage *Usage
@@ -152,6 +162,7 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 		if ts, err := time.Parse(time.RFC3339Nano, line.Timestamp); err == nil {
 			last = ts
 		}
+		turn.read(n, &line)
 		switch line.Type {
 		case "system":
 			if line.Subtype == "model_refusal_fallback" {
@@ -207,6 +218,7 @@ func parseTranscript(instance int, path string) (*Transcript, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
+	t.End, t.Refusals = turn.end, turn.refusals
 	t.Usage = msgUsage
 	if resultUsage != nil {
 		t.Usage = *resultUsage
@@ -324,6 +336,7 @@ type Coordination struct {
 	UnownedThreshold   string              `json:"unowned_threshold,omitempty"`
 	RequestedModel     string              `json:"requested_model,omitempty"`
 	ModelMismatches    int                 `json:"model_mismatches"`
+	CutShort           []int               `json:"cut_short,omitempty"`
 	Instances          []InstanceCoord     `json:"instances"`
 	Total              InstanceCoordTotals `json:"total"`
 }
@@ -456,6 +469,8 @@ type InstanceCoord struct {
 	Models         map[string]int  `json:"served_models,omitempty"`
 	ModelFallbacks []ModelFallback `json:"model_fallbacks,omitempty"`
 	ModelMismatch  bool            `json:"model_mismatch,omitempty"`
+	Ended          RunEnd          `json:"ended"`
+	Refusals       []ModelRefusal  `json:"refusals,omitempty"`
 }
 
 type InstanceCoordTotals struct {
@@ -537,6 +552,10 @@ func scoreCoordination(in CoordinationInput) *Coordination {
 		ic.ModelFallbacks = t.Fallbacks
 		if ic.ModelMismatch = modelMismatch(in.Model, t); ic.ModelMismatch {
 			c.ModelMismatches++
+		}
+		ic.Ended, ic.Refusals = t.End, t.Refusals
+		if t.End.cutShort() {
+			c.CutShort = append(c.CutShort, t.Instance)
 		}
 		c.Total.Usage.add(t.Usage)
 		c.Total.CostUSD += t.CostUSD
@@ -1303,6 +1322,7 @@ func loadTranscripts(runs []InstanceRun) ([]*Transcript, map[int]time.Time, erro
 		if err != nil {
 			return nil, nil, fmt.Errorf("transcript %d: %w", r.Instance, err)
 		}
+		t.End = r.Ended
 		ts = append(ts, t)
 		if r.KilledAt != "" {
 			if at, err := time.Parse(time.RFC3339Nano, r.KilledAt); err == nil {
@@ -1356,6 +1376,20 @@ func (c *Coordination) Summary() string {
 			}
 			fmt.Fprintf(&b, "    safeguard fallback at line %d: %s to %s (%s, scope %s)\n", f.Line, f.Original, f.Fallback, cmp.Or(f.Category, "unspecified"), scope)
 		}
+	}
+	fmt.Fprintf(&b, "Runs cut short: %d of %d (%s)\n", len(c.CutShort), len(c.Instances), pass(len(c.CutShort) == 0))
+	for _, i := range c.Instances {
+		fmt.Fprintf(&b, "  instance %d: %s\n", i.Instance, i.Ended)
+		for _, r := range i.Refusals {
+			by := ""
+			if r.Subagent {
+				by = ", by a subagent"
+			}
+			fmt.Fprintf(&b, "    refusal at line %d (%s%s)\n", r.Line, r.Category, by)
+		}
+	}
+	if len(c.CutShort) > 0 {
+		b.WriteString("  The scores count what a cut-short instance recorded before it stopped, so do not read them as a full run of the requested model.\n")
 	}
 	if c.ImplicitRenewal {
 		fmt.Fprintf(&b, "Claim replay: start_intent plus %d implicit renewals from recorded work\n", c.ImplicitRenewals)
