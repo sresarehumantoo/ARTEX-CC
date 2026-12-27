@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,7 +166,7 @@ func TestNoResumeAfterAWindDown(t *testing.T) {
 			h.signal(t, tools.WrapupSignal{Level: tools.WrapupSoft, Reason: "done", Window: tools.WindowManual, Source: "agent", ByAgent: true})
 		}},
 		"operator chose to wrap up": {after: func(t *testing.T, h *wrapupHarness, _ string) {
-			if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+			if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup, ""); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -425,7 +427,7 @@ func TestAHeldConversationWithoutResumeSaysTheLimitReset(t *testing.T) {
 	if c, _ := h.chat.Get(id); c.Status != ChatStatusHeld || h.linesContaining("scan") != 0 {
 		t.Fatalf("status = %s, sent %d messages", c.Status, h.linesContaining("scan"))
 	}
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return h.linesContaining("scan 10.0.20.0/24") == 1 })
@@ -552,10 +554,81 @@ func TestOldHeldConversationsWaitForTheOperator(t *testing.T) {
 			t.Errorf("an old hold is %s with %d notices", s, n)
 		}
 	}
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, ancient); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return h.linesContaining("scan") == 3 })
+	waitFor(t, func() bool { return h.linesContaining("scan") == 2 })
+	settle()
+	if h.linesContaining("scan") != 2 || h.status(t, yesterday) != ChatStatusHeld {
+		t.Errorf("a click in one old chat sent %d messages, the other old one is %s", h.linesContaining("scan"), h.status(t, yesterday))
+	}
+}
+
+func TestProceedReleasesTheClickedChatAndRecentHolds(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		for _, clicked := range []string{"recent", "old", "budget", ""} {
+			h := newResumeHarness(t)
+			h.set(func(s *WrapupSettings) { s.Resume = resume })
+			now := h.clock.Now()
+			ids := map[string]string{
+				"recent":       h.storedHold(t, now.Add(-time.Hour), now.Add(time.Hour)),
+				"other recent": h.storedHold(t, now.Add(-30*time.Hour), now.Add(-23*time.Hour)),
+				"old":          h.storedHold(t, now.Add(-60*24*time.Hour), now.Add(-59*24*time.Hour)),
+				"other old":    h.storedHold(t, now.Add(-30*time.Hour), now.Add(-25*time.Hour)),
+				"budget":       h.storedHold(t, now.Add(-time.Hour), now),
+			}
+			h.r.markHeld(context.Background(), ids["budget"], tools.WrapupRow{Window: tools.WindowBudget, Level: tools.WrapupHard, Reason: "spent"}, nil, nil)
+			released, waiting := h.r.HeldByProceed()
+			if len(released) != 2 || len(waiting) != 3 {
+				t.Errorf("announced %d released and %d waiting, want 2 and 3", len(released), len(waiting))
+			}
+			if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionProceed, ids[clicked]); err != nil {
+				t.Fatal(err)
+			}
+			for name, id := range ids {
+				want := ChatStatusHeld
+				if name == clicked || strings.HasSuffix(name, "recent") {
+					want = ChatStatusRunning
+				}
+				if s := h.status(t, id); s != want {
+					t.Errorf("resume %v, click in %q: the %s one is %s, want %s", resume, clicked, name, s, want)
+				}
+				if c, _ := h.chat.Get(id); (c.HeldMessage == "") != (want == ChatStatusRunning) {
+					t.Errorf("resume %v, click in %q: the %s one holds %q", resume, clicked, name, c.HeldMessage)
+				}
+				h.r.stopProcess(id)
+			}
+		}
+	}
+}
+
+func TestTheDecisionEndpointTakesTheClickedChat(t *testing.T) {
+	h := newRestartHarness(t)
+	ms := &mockStore{}
+	h.r.SetWrapup(ms, 1, nil)
+	h.r.wrapupRateLimit("", weekly(0.95, time.Now().Add(72*time.Hour)))
+	a := New(ms, nil, 1, 1, WithDataDir(t.TempDir()))
+	a.chat, a.runner = h.store, h.r
+	srv := httptest.NewServer(a.Handler())
+	t.Cleanup(srv.Close)
+	hold := func(window string) string {
+		id := h.create("claude-opus-5-5")
+		h.r.markHeld(context.Background(), id, tools.WrapupRow{Window: window, Level: tools.WrapupSoft, Reason: "near"}, nil, nil)
+		return id
+	}
+	clicked, other := hold(tools.WindowBudget), hold(tools.WindowBudget)
+	_, body := doJSON(t, "GET", srv.URL+"/api/wrapup", nil)
+	var got wrapupResponse
+	if err := json.Unmarshal(body, &got); err != nil || len(got.HeldWaiting) != 2 || len(got.HeldReleased) != 0 {
+		t.Fatalf("wrap-up state = %s (%v)", body, err)
+	}
+	if resp, body := doJSON(t, "POST", srv.URL+"/api/wrapup/decision", map[string]string{"decision": "proceed", "conversation_id": clicked}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("decision = %d %s", resp.StatusCode, body)
+	}
+	h.waitIdle(clicked, 1)
+	if c, _ := h.store.Get(other); c.Status != ChatStatusHeld {
+		t.Errorf("the other one is %s", c.Status)
+	}
 }
 
 func TestTurningResumeOnLaterStartsOnlyRecentOnes(t *testing.T) {
@@ -668,7 +741,7 @@ func TestANewMessageTakesTheHeldOneAlong(t *testing.T) {
 func TestWrappingUpSaysThatTheHeldMessageWasNotSent(t *testing.T) {
 	h := newResumeHarness(t)
 	id := h.held(t, "scan 10.0.20.0/24")
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup, ""); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
@@ -865,7 +938,7 @@ func TestOnlyAUsageWrapupTellsAConversation(t *testing.T) {
 	if !told(h, first) {
 		t.Fatal("a usage wrap-up did not tell the conversation")
 	}
-	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup, ""); err != nil {
 		t.Fatal(err)
 	}
 	second := h.startBusy(t)

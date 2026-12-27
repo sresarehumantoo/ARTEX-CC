@@ -28,6 +28,9 @@ export interface Wrapup {
   automatic: boolean
   checklist?: string[]
   decided?: boolean
+  // Held chats that Proceed in any chat releases, and those that need their own.
+  held_released?: string[]
+  held_waiting?: string[]
 }
 
 export type WrapupDecision = 'proceed' | 'wrapup'
@@ -55,12 +58,12 @@ export function setWrapup(level: WrapupLevel, reason = '') {
   })
 }
 
-export function decideWrapup(decision: WrapupDecision) {
+export function decideWrapup(decision: WrapupDecision, conversationId?: string) {
   return request(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify({ decision, conversation_id: conversationId }),
     },
     '/api/wrapup/decision',
   )

@@ -165,9 +165,10 @@ interface EventRowProps {
   result?: ChatEvent
   toolState?: ToolState
   holdActive: boolean
+  conversationId?: string
 }
 
-const EventRow = memo(function EventRow({ event, result, toolState, holdActive }: EventRowProps) {
+const EventRow = memo(function EventRow({ event, result, toolState, holdActive, conversationId }: EventRowProps) {
   if (event.kind === 'user') {
     const sending = event.seq === PENDING_SEQ
     return (
@@ -246,7 +247,7 @@ const EventRow = memo(function EventRow({ event, result, toolState, holdActive }
     )
   }
   if (event.kind === 'approval' && event.approval) return <ApprovalCard approval={event.approval} time={event.time} />
-  if (event.kind === 'wrapup_hold' && event.wrapup) return <WrapupHoldCard hold={event.wrapup} active={holdActive} />
+  if (event.kind === 'wrapup_hold' && event.wrapup) return <WrapupHoldCard hold={event.wrapup} active={holdActive} conversationId={conversationId} />
   if (event.kind === 'error') {
     return (
       <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm break-words whitespace-pre-wrap text-red-700 dark:text-red-400">
@@ -285,10 +286,12 @@ function EmptyTranscript({ loading }: { loading?: boolean }) {
 }
 
 export function Transcript({
+  conversationId,
   events,
   status,
   loading,
 }: {
+  conversationId?: string
   events: ChatEvent[]
   status?: ConversationStatus | null
   loading?: boolean
@@ -357,6 +360,7 @@ export function Transcript({
           result={e.kind === 'tool_use' && e.tool_id ? results.get(e.tool_id) : undefined}
           toolState={state}
           holdActive={status === 'held' && e.seq === lastHold}
+          conversationId={conversationId}
         />
         {group && (
           <SubagentGroup

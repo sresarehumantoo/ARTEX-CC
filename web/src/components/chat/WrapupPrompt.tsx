@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Hourglass } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ChatWrapupHold } from '../../lib/chat-types'
-import { decideWrapup, getWrapup, pendingAutomaticWrapup, wrapupKey, type WrapupDecision } from '../../lib/api/wrapup'
+import { decideWrapup, getWrapup, pendingAutomaticWrapup, wrapupKey, type Wrapup, type WrapupDecision } from '../../lib/api/wrapup'
 import { conversationsKey } from '../../hooks/useConversations'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
@@ -33,10 +33,10 @@ function HowToChange() {
   )
 }
 
-export function useWrapupDecision() {
+export function useWrapupDecision(conversationId?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (decision: WrapupDecision) => decideWrapup(decision),
+    mutationFn: (decision: WrapupDecision) => decideWrapup(decision, conversationId),
     onSuccess: (w) => {
       qc.setQueryData(wrapupKey, w)
       qc.invalidateQueries({ queryKey: conversationsKey })
@@ -56,8 +56,16 @@ function waitingFor(hold: ChatWrapupHold) {
   return ' The conversation is waiting for you.'
 }
 
-export function WrapupHoldCard({ hold, active }: { hold: ChatWrapupHold; active: boolean }) {
-  const decide = useWrapupDecision()
+export function WrapupHoldCard({
+  hold,
+  active,
+  conversationId,
+}: {
+  hold: ChatWrapupHold
+  active: boolean
+  conversationId?: string
+}) {
+  const decide = useWrapupDecision(conversationId)
   return (
     <div role={active ? 'alert' : undefined} className="space-y-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
       <div className="flex items-center gap-2 font-medium text-amber-700 dark:text-amber-400">
@@ -91,17 +99,30 @@ export function useWrapupGate() {
   return pendingAutomaticWrapup(wrapup.data)
 }
 
+const chats = (n: number) => `${n} other paused ${n === 1 ? 'chat' : 'chats'}`
+
+function proceedNote(w: Wrapup | undefined, conversationId?: string) {
+  const others = (ids?: string[]) => (ids ?? []).filter(id => id !== conversationId).length
+  const [released, waiting] = [others(w?.held_released), others(w?.held_waiting)]
+  if (!released && !waiting) return undefined
+  const release = released ? `Proceed also lets ${chats(released)} go on.` : 'Proceed lets no other paused chat go on.'
+  return waiting ? `${release} ${chats(waiting)} held for longer or for another reason ${waiting === 1 ? 'waits' : 'wait'} for a click there.` : release
+}
+
 export function WrapupGateDialog({
   open,
+  conversationId,
   onOpenChange,
   onSend,
 }: {
   open: boolean
+  conversationId?: string
   onOpenChange: (open: boolean) => void
   onSend: () => void
 }) {
   const pending = useWrapupGate()
-  const decide = useWrapupDecision()
+  const decide = useWrapupDecision(conversationId)
+  const note = proceedNote(pending, conversationId)
   const choose = (decision: WrapupDecision) =>
     decide.mutate(decision, {
       onSuccess: () => {
@@ -119,6 +140,7 @@ export function WrapupGateDialog({
             {pending?.level === 'hard' ? ' and agents refuse new work' : ''}.
           </DialogDescription>
         </DialogHeader>
+        {note && <p className="text-xs">{note}</p>}
         <HowToChange />
         <DialogFooter className="flex-wrap">
           <Button variant="outline" disabled={decide.isPending} onClick={() => onOpenChange(false)}>

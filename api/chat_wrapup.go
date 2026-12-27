@@ -465,11 +465,12 @@ func (r *Runner) WrapupDecided() bool {
 }
 
 // DecideWrapup applies the operator's choice for a session that starts
-// over a wrap-up threshold, then resumes every held conversation with it.
-// Proceed clears the wrap-up, which also keeps the usage windows from
+// over a wrap-up threshold, then resumes held conversations with it: on
+// proceed the one it was made in, clicked, and those HeldByProceed releases,
+// on wrap up every one. Proceed clears the wrap-up, which also keeps the usage windows from
 // setting it again until they reset; it is refused while a wrap-up asked
 // for by hand counts. Wrap up keeps it and sends the checklist.
-func (r *Runner) DecideWrapup(ctx context.Context, decision string) (*tools.Wrapup, error) {
+func (r *Runner) DecideWrapup(ctx context.Context, decision, clicked string) (*tools.Wrapup, error) {
 	w := r.wrapup
 	if w == nil {
 		return nil, errors.New("wrap-up is not set up for the runner")
@@ -515,12 +516,41 @@ func (r *Runner) DecideWrapup(ctx context.Context, decision string) (*tools.Wrap
 	if err != nil {
 		return nil, err
 	}
+	// First, so that the others cannot take the last place under the limit.
+	r.resumeHeld(clicked, text, decision == WrapupDecisionProceed)
 	for _, c := range convs {
-		if c.Status == ChatStatusHeld {
+		if c.Status == ChatStatusHeld && c.ID != clicked && (decision == WrapupDecisionWrapup || r.recentHold(c.ID)) {
 			r.resumeHeld(c.ID, text, decision == WrapupDecisionProceed)
 		}
 	}
 	return state, nil
+}
+
+// recentHold reports whether ARTEX may still let a held conversation go on by
+// itself. An older one goes on only with a click of its own.
+func (r *Runner) recentHold(id string) bool {
+	reset, _, ok := r.usageHold(id)
+	return ok && r.now().Sub(reset) < autoResumeMax
+}
+
+// HeldByProceed splits the held conversations into those a Proceed made
+// anywhere releases and those that wait for their own.
+func (r *Runner) HeldByProceed() (released, waiting []string) {
+	convs, err := r.store.List()
+	if err != nil {
+		slog.Warn("listing held conversations", "err", err)
+		return nil, nil
+	}
+	for _, c := range convs {
+		switch {
+		case c.Status != ChatStatusHeld:
+		case r.recentHold(c.ID):
+			released = append(released, c.ID)
+		default:
+			waiting = append(waiting, c.ID)
+		}
+	}
+	return released, waiting
 }
 
 // resumeHeld sends a held conversation text, or, with keepMessage, the

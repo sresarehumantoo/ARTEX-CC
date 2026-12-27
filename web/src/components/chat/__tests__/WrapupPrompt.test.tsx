@@ -6,7 +6,7 @@ import { pendingAutomaticWrapup, type Wrapup } from '../../../lib/api/wrapup'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
-const { WrapupHoldCard } = await import('../WrapupPrompt')
+const { WrapupGateDialog, WrapupHoldCard } = await import('../WrapupPrompt')
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -34,7 +34,7 @@ describe('WrapupHoldCard', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <WrapupHoldCard hold={{ level: 'hard', window: 'seven_day', reason: 'weekly', utilization: 0.95, ...reset }} active={active} />
+        <WrapupHoldCard hold={{ level: 'hard', window: 'seven_day', reason: 'weekly', utilization: 0.95, ...reset }} active={active} conversationId="a" />
       </QueryClientProvider>,
     )
     return fetchMock
@@ -48,7 +48,7 @@ describe('WrapupHoldCard', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('/api/wrapup/decision')
-    expect(JSON.parse(String(init.body))).toEqual({ decision: 'proceed' })
+    expect(JSON.parse(String(init.body))).toEqual({ decision: 'proceed', conversation_id: 'a' })
   })
 
   it('shows no buttons once decided', () => {
@@ -67,5 +67,28 @@ describe('WrapupHoldCard', () => {
     cleanup()
     renderCard(true, { resets_at: ago(25), window: 'budget' })
     expect(screen.queryByText(/by itself/)).toBeNull()
+  })
+})
+
+describe('WrapupGateDialog', () => {
+  it('says which other paused chats Proceed releases, and names its own', async () => {
+    const state = { ...weekly, held_released: ['a', 'b', 'c'], held_waiting: ['d'] }
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(Response.json(state)))
+    vi.stubGlobal('fetch', fetchMock)
+    const onSend = vi.fn()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WrapupGateDialog open conversationId="a" onOpenChange={() => {}} onSend={onSend} />
+      </QueryClientProvider>,
+    )
+    expect(
+      await screen.findByText(
+        'Proceed also lets 2 other paused chats go on. 1 other paused chat held for longer or for another reason waits for a click there.',
+      ),
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }))
+    await waitFor(() => expect(onSend).toHaveBeenCalled())
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ decision: 'proceed', conversation_id: 'a' })
   })
 })
