@@ -544,6 +544,9 @@ func (r *Runner) sendHeld(ctx context.Context, c *Conversation, text string, kee
 	if _, err := r.store.Update(id, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
 		slog.Warn("clearing a held message", "conversation", id, "err", err)
 	}
+	if c.HeldMessage != "" && !keepMessage {
+		r.emit(id, ChatEvent{Kind: ChatKindNotice, Text: heldDroppedNotice(c.HeldMessage)})
+	}
 	if err := r.resumeWith(ctx, c, send, emit); err != nil {
 		slog.Warn("resuming a held conversation", "conversation", id, "err", err)
 		r.forceIdle(id)
@@ -559,6 +562,12 @@ func (r *Runner) sendHeld(ctx context.Context, c *Conversation, text string, kee
 		}
 		r.emit(id, ChatEvent{Kind: ChatKindError, IsError: true, Text: msg})
 	}
+}
+
+// heldDroppedNotice says that a message the transcript shows was on hold and
+// will not be sent any more.
+func heldDroppedNotice(message string) string {
+	return "This message was on hold and Claude never got it. Send it again if it still matters:\n\n" + message
 }
 
 // chatSpend is the runner's spend over every conversation in the store.

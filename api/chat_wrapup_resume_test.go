@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -620,5 +621,52 @@ func TestAStopWinsOverAReleaseThatFallsDue(t *testing.T) {
 		if h.r.Running(id) || c.Status != ChatStatusIdle || c.HeldMessage != "" || h.linesContaining("scan")+h.resumes() != 0 {
 			t.Errorf("%s: after the stop running %v, status %s, held message %q, sent %d", status, h.r.Running(id), c.Status, c.HeldMessage, h.linesContaining("scan")+h.resumes())
 		}
+	}
+}
+
+func TestANewMessageTakesTheHeldOneAlong(t *testing.T) {
+	h := newRestartHarness(t)
+	ms := &mockStore{}
+	h.r.SetWrapup(ms, 1, nil)
+	h.r.wrapupRateLimit("", weekly(0.95, time.Now().Add(72*time.Hour)))
+	id := h.create("claude-opus-5-5")
+	h.send(id, "first")
+	h.send(id, "second")
+	if c, _ := h.store.Get(id); c.Status != ChatStatusHeld || h.received() != "" {
+		t.Fatalf("status = %s, claude got %q", c.Status, h.received())
+	}
+	ms.wrapupMu.Lock()
+	ms.wrapup = nil
+	ms.wrapupMu.Unlock()
+	if code := h.send(id, "third"); code != http.StatusAccepted {
+		t.Fatalf("send = %d", code)
+	}
+	h.waitIdle(id, 1)
+	if got := h.received(); got != `first\n\nsecond\n\nthird` {
+		t.Errorf("claude got %q", got)
+	}
+	if got := h.userTexts(id); got != "first,second,third" {
+		t.Errorf("transcript has %s", got)
+	}
+	if c, _ := h.store.Get(id); c.HeldMessage != "" {
+		t.Errorf("still holds %q", c.HeldMessage)
+	}
+	h.send(id, "fourth")
+	h.waitIdle(id, 2)
+	if got := h.received(); !strings.HasSuffix(got, ",fourth") {
+		t.Errorf("claude got %q", got)
+	}
+}
+
+func TestWrappingUpSaysThatTheHeldMessageWasNotSent(t *testing.T) {
+	h := newResumeHarness(t)
+	id := h.held(t, "scan 10.0.20.0/24")
+	if _, err := h.r.DecideWrapup(context.Background(), WrapupDecisionWrapup); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return h.linesContaining("wrapping up") == 1 })
+	c, _ := h.chat.Get(id)
+	if n := h.notices(t, id, "Claude never got it"); n != 1 || c.HeldMessage != "" || h.linesContaining("scan") != 0 {
+		t.Errorf("%d notices, holds %q, sent %d", n, c.HeldMessage, h.linesContaining("scan"))
 	}
 }

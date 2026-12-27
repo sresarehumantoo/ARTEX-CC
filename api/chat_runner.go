@@ -1137,7 +1137,9 @@ func (r *Runner) settle(id string) {
 }
 
 // SettleInterrupted settles the conversations a serve that crashed left
-// running and says so in their transcripts. Call it once this serve holds its
+// running and says so in their transcripts. It also drops a held message left
+// in a conversation that is not held, as earlier versions left it when the
+// operator sent another one. Call it once this serve holds its
 // listen address, so that one started by mistake does not touch those of the
 // serve already there.
 func (r *Runner) SettleInterrupted() {
@@ -1150,6 +1152,13 @@ func (r *Runner) SettleInterrupted() {
 		if c.Status == ChatStatusRunning {
 			r.settle(c.ID)
 			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: interruptedNotice})
+		}
+		if c.Status != ChatStatusHeld && c.HeldMessage != "" {
+			if _, err := r.store.Update(c.ID, func(c *Conversation) { c.HeldMessage = "" }); err != nil {
+				slog.Warn("dropping a stale held message", "conversation", c.ID, "err", err)
+				continue
+			}
+			r.emit(c.ID, ChatEvent{Kind: ChatKindNotice, Text: heldDroppedNotice(c.HeldMessage)})
 		}
 	}
 }

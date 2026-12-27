@@ -508,7 +508,9 @@ func TestSettleInterrupted(t *testing.T) {
 		}
 		if _, err := store.Update(c.ID, func(c *Conversation) {
 			c.Status = status
-			c.HeldMessage = "scan"
+			if status == ChatStatusHeld {
+				c.HeldMessage = "scan"
+			}
 			c.Health = &ChatHealth{APIRetries: 2, LastRetryError: "overloaded"}
 		}); err != nil {
 			t.Fatal(err)
@@ -523,11 +525,14 @@ func TestSettleInterrupted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, retries := was, 2
+		want, retries, held := was, 2, ""
+		if was == ChatStatusHeld {
+			held = "scan"
+		}
 		if was == ChatStatusRunning {
 			want, retries = ChatStatusIdle, 0
 		}
-		if c.Status != want || c.Health.APIRetries != retries || c.HeldMessage != "scan" {
+		if c.Status != want || c.Health.APIRetries != retries || c.HeldMessage != held {
 			t.Errorf("%s became %s with %d retries and held message %q, want %s with %d", was, c.Status, c.Health.APIRetries, c.HeldMessage, want, retries)
 		}
 	}
@@ -545,6 +550,27 @@ func TestSettleInterrupted(t *testing.T) {
 		if len(evs) != want || want == 1 && (evs[0].Kind != ChatKindNotice || evs[0].Text != interruptedNotice) {
 			t.Errorf("events of the %s one after two restarts = %+v, want %d notice", was, evs, want)
 		}
+	}
+}
+
+func TestSettleInterruptedDropsAStaleHeldMessage(t *testing.T) {
+	dir := t.TempDir()
+	store := NewChatStore(NewFileStore(dir))
+	r := NewRunner("", "", dir, 0)
+	r.Bind(store, NewHub())
+	c, err := store.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(c.ID, func(c *Conversation) { c.HeldMessage = "scan 10.0.20.0/24" }); err != nil {
+		t.Fatal(err)
+	}
+	r.SettleInterrupted()
+	r.SettleInterrupted()
+	got, _ := store.Get(c.ID)
+	evs, _ := store.Events(c.ID, 0)
+	if got.HeldMessage != "" || len(evs) != 1 || !strings.Contains(evs[0].Text, "scan 10.0.20.0/24") {
+		t.Errorf("held message %q, events %+v", got.HeldMessage, evs)
 	}
 }
 

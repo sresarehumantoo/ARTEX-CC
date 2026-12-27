@@ -581,6 +581,18 @@ func TestFailedDeliveryIsInTheTranscript(t *testing.T) {
 	if last := evs[len(evs)-1]; last.Kind != ChatKindError || !strings.Contains(last.Text, "Claude did not get the message above") {
 		t.Errorf("last event = %+v", last)
 	}
+
+	if _, err := h.store.Update(id, func(c *Conversation) { c.Status, c.HeldMessage = ChatStatusHeld, "held one" }); err != nil {
+		t.Fatal(err)
+	}
+	h.send(id, "two")
+	evs, _ = h.store.Events(id, 0)
+	if last := evs[len(evs)-1]; !strings.HasSuffix(last.Text, "\n\nheld one") {
+		t.Errorf("last event = %+v, want one about the held message", last)
+	}
+	if c, _ := h.store.Get(id); c.HeldMessage != "" {
+		t.Errorf("still holds %q", c.HeldMessage)
+	}
 }
 
 func TestForgetStopsAProcessStartedDuringTheDelete(t *testing.T) {
