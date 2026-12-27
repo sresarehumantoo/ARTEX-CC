@@ -215,6 +215,7 @@ func makeDeleteEngagement(store Store, activeTaskID int64) Tool {
 		Name:     "delete_engagement",
 		Category: CategoryEngagement,
 		Description: "Delete an engagement and all its data (nodes, edges, findings, credentials, coverage, assets, constraints). " +
+			"Logins that the upgrade to per-engagement assets set aside go too when they can belong to no other engagement. " +
 			"This is irreversible. Both task_id and confirm=true are required. " +
 			"The active engagement cannot be deleted; switch_engagement to another one first. " +
 			"The engagement serve started with cannot be deleted while it runs.",

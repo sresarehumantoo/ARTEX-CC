@@ -49,7 +49,15 @@ artex-cc assets set-aside assign --all --task 7 --dry-run
 artex-cc assets set-aside assign --all --task 7
 ```
 
-When the list also names other engagements for an entry, its logins can be theirs, and engagement 7 then gets those too. Look at the entry with `artex-cc assets set-aside show ID --logins` first, and assign only the ones you want by id. See [`assets set-aside`](/docs/configuration/#assets-set-aside).
+When the list also names other engagements for an entry, its logins can be theirs, and engagement 7 then gets those too. Look at the entry with `artex-cc assets set-aside show ID --logins` first, and assign only the ones you want by id.
+
+`--all` leaves out entries with `-` under ENGAGEMENTS, which name no engagement: for example assets you had not recorded again before the upgrade, or recorded without an engagement. If they are yours, assign them by id:
+
+```sh
+artex-cc assets set-aside assign 11 12 --task 7
+```
+
+Look at the list once more before you run `purge --all`, which deletes for good whatever is left. See [`assets set-aside`](/docs/configuration/#assets-set-aside).
 
 ## Assets show no company after upgrading
 

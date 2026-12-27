@@ -79,7 +79,7 @@ func TestAssetsSetAside(t *testing.T) {
 	const many = 500
 	if _, err := s.ExecContext(ctx, `
 		INSERT INTO asset_set_aside (asset_id, reason, task_ids, gone_task_ids, asset, auth) VALUES
-			(1, 'former', '{1}', '{99}', '{"type":"ip","ip":"192.0.2.1"}', ARRAY['{"user":"u","pass":"pw-<&>"}', '"pw-2"']),
+			(1, 'former', '{1}', '{99}', '{"type":"ip","ip":"192.0.2.1"}', ARRAY['{"user":"u","pass":"pw-<&>"}', '"pw-2\u009b2J\u202e\ud83d\ude00\udb40\udc01"']),
 			(2, 'shared', '{1,2}', '{}', '{"type":"service","service_type":"http","url":"http://shared.example/"}', ARRAY['"pw-3"']),
 			(3, 'orphaned', '{}', '{99}', '{"type":"app","app_name":"Dead\u001b[2J\u009b app","extra":{"category":"old"}}', '{}'),
 			(4, 'shared', '{2,1}', '{}', '{"type":"ip","ip":"192.0.2.4"}', ARRAY['"pw-4"']);
@@ -107,7 +107,7 @@ func TestAssetsSetAside(t *testing.T) {
 				t.Errorf("%s lacks %q:\n%.2000s", args, w, out)
 			}
 		}
-		if strings.ContainsAny(out, "\x1b\u009b") {
+		if strings.ContainsAny(out, "\x1b\u009b\u202e\U000e0001") {
 			t.Errorf("%s prints a control character", args)
 		}
 		if !strings.Contains(args, "--logins") && (strings.Contains(out, "pw-") || strings.Contains(out, "enc:")) {
@@ -120,8 +120,9 @@ func TestAssetsSetAside(t *testing.T) {
 		"ENGAGEMENT GOAL 1 recreated [31mgoal 2 other goal", "504 entries with 504 logins")
 	run(0, "show 1", "1 former 2 1 ip 192.0.2.1", "Deleted engagements that recorded it: 99", `"ip": "192.0.2.1"`)
 	run(0, "show 3 --logins", `"category": "old"`)
-	run(0, "show 1 --logins", `{"pass":"pw-<&>","user":"u"} "pw-2"`)
+	run(0, "show 1 --logins", `{"pass":"pw-<&>","user":"u"} "pw-2\u009b2J\u202e😀\udb40\udc01"`)
 	run(1, "show 9999", "entry 9999: no such set-aside entry")
+	run(0, "assign --all --task 2 --dry-run", "Left out: 1 entry with 0 logins that no engagement is named for. If they are engagement 2's, assign them by id.")
 	env["ARTEX_CREDENTIAL_KEY"] = other
 	run(1, "show 1 --logins", "entry 1: login 1 of 2 cannot be decrypted")
 	run(1, "assign 1 3 --task 1", "Assigned 1 entry with 0 logins to engagement 1", "entry 1: login 1 of 2 cannot be decrypted", "1 not assigned")
@@ -137,7 +138,7 @@ func TestAssetsSetAside(t *testing.T) {
 		"2 entries with 2 logins stay set aside for the other engagements that recorded the asset (2)", "engagement 1 can get theirs")
 	run(0, "assign --task 1 --all", "Assigned 0 entries with 0 logins")
 	assets, total, err := s.ListAssets(ctx, tools.AssetFilter{TaskID: 1, DSL: `ip=="192.0.2.1"`})
-	if err != nil || total != 1 || fmt.Sprint(assets[0].Data["auth"]) != "[map[pass:pw-<&> user:u] pw-2]" {
+	if err != nil || total != 1 || fmt.Sprint(assets[0].Data["auth"]) != "[map[pass:pw-<&> user:u] pw-2\u009b2J\u202e😀\U000e0001]" {
 		t.Errorf("assigned asset: %+v, %v", assets, err)
 	}
 

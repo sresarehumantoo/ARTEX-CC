@@ -261,7 +261,7 @@ The reason says why nothing could tell whose the logins are:
 
 - `shared`: several engagements recorded the asset. Each has its own copy of the details, without the logins, and without the asset's company if the engagement does not name that company itself.
 - `former`: one engagement recorded it, and so did a deleted one. When you deleted an engagement and created it again, its own logins are here.
-- `orphaned`: only deleted engagements recorded it. The entry holds all details of the asset, and names no engagement, so assign it by id.
+- `orphaned`: no engagement that still exists recorded it. The entry holds all details of the asset, and names no engagement, so assign it by id.
 
 `assign` adds the logins to the engagement's asset, and only the details it lacks. It creates the asset if the engagement does not have it. You can give an entry to any engagement, also one the list does not name. **The logins of a `shared` entry can be another engagement's**, and the engagement you assign it to gets them all. An entry that lists other engagements stays set aside for them until you assign it to each or purge it. Any other is removed once assigned.
 

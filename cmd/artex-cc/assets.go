@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/store"
 )
@@ -35,7 +36,7 @@ func assetsUsage(w io.Writer) {
 	fmt.Fprintln(w, "  purge ID...|--all              Delete entries for good")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "An entry is shared when several engagements recorded the asset, former when one did")
-	fmt.Fprintln(w, "and so did a deleted one, and orphaned when only deleted ones did.")
+	fmt.Fprintln(w, "and so did a deleted one, and orphaned when none that still exists did.")
 }
 
 func runAssets(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -119,6 +120,23 @@ func printable(s string) string {
 		}
 		return ' '
 	}, s)
+}
+
+// escaped is JSON with every character that printable would replace written as
+// an escape, so that a login stays exact.
+func escaped(encoded string) string {
+	var b strings.Builder
+	for _, r := range encoded {
+		switch hi, lo := utf16.EncodeRune(r); {
+		case unicode.IsPrint(r) || r == '\n':
+			b.WriteRune(r)
+		case r > 0xffff:
+			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
 }
 
 func joinIDs(ids []int64) string {
@@ -243,8 +261,9 @@ func setAsideShow(ctx context.Context, args []string, getenv func(string) string
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if len(e.GoneTaskIDs) > 0 {
-		fmt.Fprintf(stdout, "Deleted engagements that recorded it: %s\n\n", joinIDs(e.GoneTaskIDs))
+	// 0.15 and earlier recorded assets without an engagement under 0.
+	if gone := slices.DeleteFunc(e.GoneTaskIDs, func(id int64) bool { return id == 0 }); len(gone) > 0 {
+		fmt.Fprintf(stdout, "Deleted engagements that recorded it: %s\n\n", joinIDs(gone))
 	}
 	var details bytes.Buffer
 	if err := json.Indent(&details, []byte(printable(string(e.Details))), "", "  "); err != nil {
@@ -261,7 +280,8 @@ func setAsideShow(ctx context.Context, args []string, getenv func(string) string
 		return 1
 	}
 	fmt.Fprintln(stdout, "\nLogins:")
-	enc := json.NewEncoder(stdout)
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false) // a password has to be readable as it is
 	for _, l := range logins {
 		dec := json.NewDecoder(strings.NewReader(l))
@@ -272,6 +292,7 @@ func setAsideShow(ctx context.Context, args []string, getenv func(string) string
 			return 1
 		}
 	}
+	fmt.Fprint(stdout, escaped(out.String()))
 	return 0
 }
 
@@ -311,6 +332,7 @@ func setAsideAssign(ctx context.Context, args []string, getenv func(string) stri
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	var unnamed []store.SetAsideEntry
 	if *all {
 		entries, err := s.ListSetAside(ctx)
 		if err != nil {
@@ -320,6 +342,8 @@ func setAsideAssign(ctx context.Context, args []string, getenv func(string) stri
 		for _, e := range entries {
 			if slices.Contains(e.TaskIDs, *taskID) {
 				ids = append(ids, e.ID)
+			} else if len(e.TaskIDs) == 0 {
+				unnamed = append(unnamed, e)
 			}
 		}
 	}
@@ -357,6 +381,9 @@ func setAsideAssign(ctx context.Context, args []string, getenv func(string) stri
 		fmt.Fprintf(stdout, "Of these, %s %s set aside for the other engagements that recorded the asset (%s). "+
 			"Nothing says which of them recorded a login, so engagement %d can get theirs. Assign the entries to them too, or purge them.\n",
 			tally(kept), stay, joinIDs(slices.Compact(others)), *taskID)
+	}
+	if len(unnamed) > 0 {
+		fmt.Fprintf(stdout, "Left out: %s that no engagement is named for. If they are engagement %d's, assign them by id.\n", tally(unnamed), *taskID)
 	}
 	if stopped != nil {
 		fmt.Fprintf(stderr, "stopped before the last entry: %v\nNothing is lost: the entries not assigned are still set aside.\n", stopped)
