@@ -83,6 +83,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With `ARTEX_MCP_MASK_CREDENTIALS` on, a tool result withheld because the stored passwords could not be read says whether the call completed. It read as a failed call, so an agent could repeat a write or a command.
 - `traffic_replay` replays an exchange with the scheme it was recorded with. It always used `https`, so replaying a plain HTTP request failed with an error that read as a fault of the target. A `modify_url` to another host in scope no longer needs the recorded `Host` header removed by hand. A `Host` set in `modify_headers` that differs from the URL's host is still refused.
 - `traffic_replay` leaves out the recorded `Cookie`, `Authorization` and `Proxy-Authorization` when `modify_url` names another scheme, host or port, so one target's session does not reach another, and names them in `dropped_headers`. Set them in `modify_headers` to send them on purpose. `modify_headers` matches header names in any case: `cookie` sent a second `Cookie` beside the recorded one, and an empty value for it removed nothing.
+- The SOCKS5 listener makes a connection past its limit of 64 streams wait up to 30 seconds for one to end, instead of refusing it at once with "general failure", and logs how many it turned away. A parallel scan through `proxychains` could take open ports for closed, with nothing in the log.
 
 ## [0.15.1] - 2026-12-25
 
