@@ -286,6 +286,7 @@ func TestNmapXMLRejectedConnections(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		data         string
+		assets       int
 		down         int
 		inconclusive []InconclusiveHost
 	}{
@@ -320,7 +321,8 @@ func TestNmapXMLRejectedConnections(t *testing.T) {
 `),
 			inconclusive: []InconclusiveHost{{IP: "2001:db8:2::9", FilteredPorts: 1000, FilteredReasons: []string{"admin-prohibited", "no-response"}}},
 		},
-		"host discovery": {data: scan("", "0", "1"), down: 1},
+		"no ports scanned": {data: noPing("ipv4", "203.0.113.9", ""), assets: 1},
+		"host discovery":   {data: scan("", "0", "1"), down: 1},
 		"host discovery, verbose": {
 			data: scan(`<host><status state="down" reason="host-unreach" reason_ttl="0"/>
 <address addr="203.0.113.9" addrtype="ipv4"/>
@@ -335,8 +337,8 @@ func TestNmapXMLRejectedConnections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(r.Assets) != 0 {
-				t.Errorf("Assets = %+v, want none", r.Assets)
+			if len(r.Assets) != tc.assets {
+				t.Errorf("Assets = %+v, want %d", r.Assets, tc.assets)
 			}
 			if r.HostsDown != tc.down {
 				t.Errorf("HostsDown = %d, want %d", r.HostsDown, tc.down)

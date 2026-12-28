@@ -14,8 +14,8 @@ var ExecEgress string
 // execEgressNotes tell an agent what a target being in scope does not say:
 // whether its commands can connect to it.
 var execEgressNotes = map[string]string{
-	"proxy": "Commands (Bash, capture_command_output) reach this target only through the recording proxy, since ARTEX_EXEC_EGRESS=proxy rejects every direct connection. " + rejectedNote,
-	"scope": "Commands (Bash, capture_command_output) connect directly only to in-scope IPs and CIDRs and to the addresses in-scope domain names themselves resolve to. " +
+	"proxy": "Commands ARTEX runs (a chat agent's Bash, capture_command_output) reach this target only through the recording proxy, since ARTEX_EXEC_EGRESS=proxy rejects every direct connection. " + rejectedNote,
+	"scope": "Commands ARTEX runs (a chat agent's Bash, capture_command_output) connect directly only to in-scope IPs and CIDRs and to the addresses in-scope domain names themselves resolve to. " +
 		"Any other subdomain is reached only through the recording proxy until its address or range is in scope. " + rejectedNote,
 }
 
