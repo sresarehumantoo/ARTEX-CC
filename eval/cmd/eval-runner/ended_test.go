@@ -184,3 +184,17 @@ func TestInstanceRecordsHowItEnded(t *testing.T) {
 		t.Errorf("timed out run: %+v\n%s", r, logs)
 	}
 }
+
+func TestLoadTranscriptsKeepsHowTheRunEnded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"system","subtype":"init"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts, _, err := loadTranscripts([]InstanceRun{{Instance: 1, Transcript: path, Ended: RunEnd{Reason: endKilled}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts[0].End.Reason != endKilled {
+		t.Errorf("End.Reason = %q, want %q", ts[0].End.Reason, endKilled)
+	}
+}

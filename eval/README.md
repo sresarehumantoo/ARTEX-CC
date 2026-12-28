@@ -184,7 +184,8 @@ transcript line, also a subagent's and those of earlier turns, which do not end
 the run by themselves.
 
 Every reason but `completed`, `timeout` and `killed` counts as cut short. The
-runner logs a warning as soon as it happens and again when the instance ends, and
+runner logs a warning when the instance ends, and for a refusal, a limit or an
+error also as soon as it happens, and
 the scorecard's `cut_short` lists those instances. The score formula does not
 change: a run that was cut short is scored on what it recorded before it stopped,
 since instances share one engagement and their work cannot be scored apart. So do

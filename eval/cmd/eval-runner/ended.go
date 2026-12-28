@@ -111,7 +111,7 @@ func (s *turnState) read(n int, l *streamLine) {
 		refused := rawText(l.Message.StopReason) == stopRefusal
 		switch {
 		case l.ParentToolUseID != nil:
-			if refused && !s.messages[l.Message.ID] {
+			if refused && (l.Message.ID == "" || !s.messages[l.Message.ID]) {
 				s.messages[l.Message.ID] = true
 				s.refusals = append(s.refusals, ModelRefusal{Line: n, Category: stopCategory(l.Message.StopDetails), Subagent: true})
 			}
@@ -156,7 +156,10 @@ func (s *turnState) result(n int, l *streamLine) {
 	case apiError != "" || end.TerminalReason == "api_error":
 		end.Reason, end.Detail = endAPIError, apiError
 	case l.IsError || strings.HasPrefix(l.Subtype, "error") || (end.TerminalReason != "" && end.TerminalReason != "completed"):
-		end.Reason, end.Detail = endError, cmp.Or(end.TerminalReason, l.Subtype)
+		end.Reason, end.Detail = endError, end.TerminalReason
+		if end.Detail == "" && l.Subtype != "success" {
+			end.Detail = l.Subtype
+		}
 	}
 	s.end, s.refused = end, false
 }
