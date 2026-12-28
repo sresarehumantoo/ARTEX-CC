@@ -2,7 +2,9 @@ package tools
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -374,8 +376,11 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			}
 
 			req, _, err := t.Get(a.ID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errResult(fmt.Sprintf("exchange %q not found in captured traffic; use traffic_search to find a valid id", a.ID)), nil
+			}
 			if err != nil {
-				return errResult("exchange not found: " + err.Error()), nil
+				return errResult("read exchange: " + err.Error()), nil
 			}
 			method, reqURL, headers, body := parseRawRequest(req)
 

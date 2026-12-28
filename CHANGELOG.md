@@ -79,6 +79,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The default chat prompt and the **Recon Specialist** agent name tools that exist, `insert_assets` and `report_finding`. They named `insert_asset` and `insert_finding`. Stored copies of the old defaults are corrected when they are read; a prompt or tool list you edited stays as you wrote it.
 - Eval runner: a safeguard fallback of a subagent or another request beside the session no longer marks the whole instance as answered by another model. It is still logged and listed.
 - Eval runner: a run that a model refusal, the turn limit, a usage limit, an API error or an early exit cut short is marked as such. It looked like a normal run of the requested model. Each entry in the scorecard's `runs` has `ended` and `refusals`, `cut_short` lists the instances, the summary prints both, and the runner warns when the instance ends, and for a refusal, a limit or an error also as soon as it happens. Scores are computed as before.
+- A database error or timeout while a tool checks an id is reported as that error. `report_finding`, `record_fact`, `add_intent`, `prove_goal`, `bind_fact_traffic`, `bind_fact_evidence` and `traffic_replay` said that the id was wrong, so an agent dropped a correct one, or the finding with it.
+- With `ARTEX_MCP_MASK_CREDENTIALS` on, a tool result withheld because the stored passwords could not be read says whether the call completed. It read as a failed call, so an agent could repeat a write or a command.
 
 ## [0.15.1] - 2026-12-25
 
