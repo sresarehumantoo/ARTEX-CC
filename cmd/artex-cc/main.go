@@ -755,6 +755,7 @@ func cmdServe(args []string) {
 		}
 	}
 	execCfg.NoNewPrivs = execCfg.Drop && execEgressOn()
+	tools.ExecEgress = bannerEgress(execCfg.Drop, os.Getenv)
 	riskScorer := tools.RiskScorer(func(cmd string) (int, string, []string) {
 		r := api.ShellRisk(cmd)
 		return r.Score, r.Level, r.Reasons
