@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-30
+
 ### Upgrade notes
 - Stop every running `serve` and back up the database and the data directory before you upgrade. 0.15.1 and earlier refuse to start on a database this version has opened, so restoring both backups is the only way back.
 - The first start copies assets that several engagements recorded, which can take minutes on a large database. Run `artex-cc serve` once in a terminal, without `--stdio`, until it logs `serving`, with the database, data directory and `ARTEX_CREDENTIAL_KEY` your MCP client uses. An MCP client that stops a server which takes long to start would never get past the upgrade.
@@ -953,7 +955,8 @@ Coming from v0.7.1 or earlier, three changes from v0.7.2 still catch Docker user
 - Dockerfile for container deployments
 - GitHub Actions CI with PostgreSQL service container
 
-[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/SREsAreHumanToo/ARTEX-CC/compare/v0.14.1...v0.14.2
