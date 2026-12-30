@@ -1,12 +1,12 @@
 ---
 title: "What's new in ARTEX-CC v0.16.0"
-description: Who is affected by the 19 security issues fixed in ARTEX-CC v0.16.0, how to upgrade safely, and what changes in your daily work.
+description: Who is affected by the 19 security issues fixed in ARTEX-CC v0.16.0, what to do before you upgrade, and what works differently afterward.
 date: 2026-12-30
 authors: artex
 tags:
   - release
   - security
-excerpt: v0.16.0 fixes 19 security issues, three of them high, so upgrade before your next engagement. It also gives each engagement its own assets, adds a listener for blind callbacks, and changes which shell commands agents may run. Back up first, because there is no other way back to v0.15.1.
+excerpt: v0.16.0 fixes 19 security issues, three of them high, so upgrade before your next engagement. Each engagement now has its own assets, agents can catch callbacks from blind bugs, and the scope check blocks some shell commands it used to let through. Back up first, because restoring that backup is the only way back to v0.15.1.
 head:
   - tag: link
     attrs:
@@ -14,88 +14,97 @@ head:
       href: https://artex-cc.com/blog/artex-cc-v0-16-0/
 ---
 
-ARTEX-CC v0.16.0 fixes 19 security issues, three of them rated high. Upgrade before your next engagement, however you run ARTEX: several need nothing beyond default settings.
+ARTEX-CC v0.16.0 fixes 19 security issues, three of them high. Several need nothing beyond default settings, so upgrade before your next engagement.
 
-It also closes a gap we named in the [v0.15.0 post](/blog/artex-cc-v0-15-0/#client-data-in-exports): engagements that recorded the same asset saw each other's logins. The [changelog](/changelog/) has everything else.
+It also fixes what we warned about in the [v0.15.0 post](/blog/artex-cc-v0-15-0/#client-data-in-exports): engagements that recorded the same asset saw each other's logins. The [changelog](/changelog/) has everything else.
 
 ## Are you affected?
 
-The three high ones depend on how you use ARTEX:
+The three high ones first:
 
-- **Docker Compose, 0.14.0 to 0.15.1.** While the `claude-login` service was not running, which is the default, another host on your network could answer in its place. If you then pressed **Sign in** for a Claude account, that host could run script in the web UI with your session ([GHSA-53rr-w479-9q26](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-53rr-w479-9q26)).
-- **Copy as curl on the Traffic page, 0.2.0 to 0.15.1.** A target could choose text in the copied command that ran something else as you, or sent it a local file, once you pasted and ran it. Read commands you kept from earlier versions in full before you run them ([GHSA-ph5j-wjv3-6cvg](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-ph5j-wjv3-6cvg)).
-- **Claude Code in a clone of the repository, 0.4.0 to 0.15.1.** The project settings let it start another `claude` without permission checks, so text it read could make it run any command as you. Pull, and delete `Bash(claude --print --dangerously-skip-permissions:*)` from your own settings if you copied it there ([GHSA-3cwc-3gh2-vc26](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-3cwc-3gh2-vc26)).
+- **Docker Compose, 0.14.0 to 0.15.1.** While the `claude-login` service was off, which is the default, another host on your network could answer in its place. If you then clicked **Sign in** for a Claude account, that host could run script in the web UI with your session ([GHSA-53rr-w479-9q26](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-53rr-w479-9q26)).
+- **Copy as curl on the Traffic page, 0.2.0 to 0.15.1.** A target could get text into the copied command that, once you pasted and ran it, ran something else as you or sent the target a local file. If you kept such commands, read them in full before you run them ([GHSA-ph5j-wjv3-6cvg](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-ph5j-wjv3-6cvg)).
+- **Claude Code in a clone of the repository, 0.4.0 to 0.15.1.** Once you had trusted the folder, our project settings let Claude start another `claude` without permission checks, so text it read could make it run any command as you. Pull, and delete `Bash(claude --print --dangerously-skip-permissions:*)` from your own settings if you copied it there ([GHSA-3cwc-3gh2-vc26](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-3cwc-3gh2-vc26)).
 
-Of the other 16, one is low and the rest are medium:
+The other 16 are medium, except for one low. Seven are crashes and freezes. A target could run `serve` out of memory, for example with an event stream through the recording proxy, and so could some agent searches.
 
-- **Crashes and freezes (7).** A target could run `serve` out of memory, for example with an event stream through the recording proxy. So could some searches and asset filters from an agent.
-- **Scope (6).** Agents could reach hosts outside the approved scope, for example by switching engagements. On some clouds they could also reach the metadata service, which may hand out credentials. Where the web UI ran without login, chat agents could call its API and approve their own calls.
-- **Approvals and login (3).** An approval could show a different call than the one that ran, and a script could change while you were deciding. Any local user could set the password of a web UI that ran without login.
+Six are about scope. Agents could reach hosts outside it, for example by switching engagements, and the metadata service on some clouds. If the web UI ran without login, chat agents could call its API and approve their own calls.
 
-Not everything is covered. A target whose page you open in a browser behind the recording proxy can still use up the memory of `serve` with exchanges that never complete. No setting prevents that, and restarting frees the memory. Details are in the [advisories](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories).
+The last three: an approval could show a different call than the one that ran, a script could change while you were deciding, and any local user could set the password of a web UI that ran without login.
+
+If you open a target's page in a browser behind the recording proxy, it can still use up the memory of `serve`. No setting prevents that, but a restart frees the memory. Details are in the [advisories](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories).
 
 ## Before you upgrade
 
 1. **Stop every running `serve`,** including any that an MCP client started over stdio.
 2. **Back up the database and the data directory together.** v0.15.1 and earlier refuse to start on a database that v0.16.0 has opened, so restoring both is the only way back. The [upgrade guide](/docs/getting-started/#upgrade) has the commands and the disk space you need.
-3. **Do the first start in a terminal.** It copies assets, which can take minutes, and an MCP client that gives up waiting stops the upgrade every time. Run `artex-cc serve` without `--stdio`, with the database, data directory and `ARTEX_CREDENTIAL_KEY` your client uses, until it logs `serving`, then stop it. In Docker, run `git pull` and then `docker compose up --build`.
-4. **In Docker, remove `ARTEX_CLAUDE_LOGIN_URL` from `.env`.** It has no effect anymore.
-5. **Check that the host has seccomp filters** if you use Docker, or run `serve` as root with `ARTEX_EXEC_EGRESS` on. Without them, or on a processor other than amd64 or arm64, `serve` does not start unless you set `ARTEX_EXEC_EGRESS=off`, which also lifts the limit on where agents' commands can connect.
+3. **Check that the host has seccomp filters** if you use Docker, or run `serve` as root with `ARTEX_EXEC_EGRESS` on. Without them, or on a processor other than amd64 or arm64, `serve` starts only with `ARTEX_EXEC_EGRESS=off`, which also lifts the limit on where agents' commands can connect.
+4. **Do the first start in a terminal.** In Docker, run `git pull`, then `docker compose up --build`. Otherwise, run `artex-cc serve` without `--stdio`, with the database, data directory and `ARTEX_CREDENTIAL_KEY` your MCP client uses, and stop it when it logs `serving`. This start copies assets, which can take minutes, and a client that gives up waiting stops the upgrade every time.
 
-Coming from v0.14.2 or earlier, follow the [v0.15.0 steps](/blog/artex-cc-v0-15-0/#before-you-upgrade) first. If you skipped v0.15.1, you also get its fix for a [server crash](https://github.com/sresarehumantoo/ARTEX-CC/security/advisories/GHSA-v4x5-g6cg-9f24).
+Coming from v0.14.2 or earlier, follow the [v0.15.0 steps](/blog/artex-cc-v0-15-0/#before-you-upgrade) first.
 
-Afterward, if you ran `serve --web` without login on a host you share, see whether it now asks for a password you did not choose. If so, stop `serve`, delete `auth.json` in the data directory and start it again. Then review the global system prompt, Intercept rules, agents, skills, scope, pending approvals and Claude accounts, since a new password undoes none of the changes made before.
+If you ran `serve --web` without login on a host you share, check the banner after the upgrade. If it says to log in with a password and you never chose one, someone else did, even if the web UI still opens without asking. Stop `serve`, delete `auth.json` in the data directory and start it again. Then look for changes that aren't yours in the global system prompt, Intercept rules, agents, skills, scope, pending approvals and Claude accounts.
+
+If your browser sends everything through the recording proxy, exempt `localhost`, or the web UI won't open.
 
 ## Assets stay with their engagement
 
-An asset that two engagements recorded used to be stored once. Now each has its own copy, and reports and exports show only that ([issue #784](https://github.com/sresarehumantoo/ARTEX-CC/issues/784)).
+Each engagement now has its own copy of an asset, and its reports and exports show only that ([issue #784](https://github.com/sresarehumantoo/ARTEX-CC/issues/784)).
 
-Logins on assets that were shared are set aside during the upgrade, since nothing says whose they are. `artex-cc assets set-aside` lists them and [gives them back](/docs/troubleshooting/#logins-of-an-asset-are-gone-after-upgrading). Do that before you delete an old engagement, which can delete them for good. One case can't be told apart: if a deleted engagement was the last to record an asset, the one that still has it keeps those details and logins.
+On assets that were shared, the upgrade can't tell whose logins are whose, so it sets them aside. `artex-cc assets set-aside` lists them and [gives them back](/docs/troubleshooting/#logins-of-an-asset-are-gone-after-upgrading). An engagement gets every login of an entry you assign to it, another client's included, so look at each entry first. Do this before you delete an old engagement, which can delete them for good.
 
-Recorded traffic still belongs to the data directory, not to an engagement, so keep using one for each client whose traffic must stay apart.
+The upgrade misses one case: if a deleted engagement was the last to record an asset, the one that still has it keeps those details and logins.
 
-## One scope limits the rest
+Recorded traffic isn't split by engagement, so keep one data directory for each client whose traffic must stay apart.
 
-Agents can create an engagement and switch to it without asking you. A target must now also be in the scope of the engagement `serve` started with. If you started on client A's engagement and an agent switches to client B's, client B's hosts are still out of scope.
+## Scope when agents switch engagements
 
-To work for client B, set both `task_id` and `exploration_id` in `.artex.json` and restart `serve`, or add the hosts on the Scope page. The limit exists only once the engagement `serve` started with [has a host scope](/docs/web-ui/#several-engagements), so enter one first.
+Agents can create and switch engagements without asking you. A target must now also be in the scope of the engagement `serve` started with. Switching from client A's engagement to client B's doesn't bring client B's hosts into scope. The limit applies only once the engagement `serve` started with [has a host scope](/docs/web-ui/#several-engagements), so enter one first.
+
+To work for client B, start `serve` with client B's data directory. If both clients share one, point both `task_id` and `exploration_id` in `.artex.json` at client B's engagement and restart, or add the hosts on the Scope page.
 
 ## Shell commands you may need to rewrite
 
-The scope check on `Bash` in web UI chats and on `capture_command_output` now catches hosts it used to miss, but also blocks some commands that used to run. The message names what it could not read. You may have to rewrite these:
+The scope check on `Bash` in web UI chats and on `capture_command_output` now catches hosts it used to miss. It also blocks some commands that used to run, and the message names what it could not read. Among them:
 
-- **GNU `parallel` with a network tool:** use a loop, or `xargs` with its [common options](/docs/web-ui/#xargs-and-parallel).
-- **Writing a script and running it in the same command:** write it in one call and run it in the next.
-- **A `%` in a host,** as in `http://%s.example.com/`: use a shell variable.
+- **GNU `parallel` with a network tool:** use `xargs` or a loop, as below.
+- **A script that gets its hosts from `xargs` as `$1`:** let the script read the list itself.
+- **Changing a script and running it in the same command:** use two calls, as you already had to for a new script.
+- **A `%` in a host,** as in `http://%s.example.com/`: use a shell variable, if the whole domain is in scope.
 
-For a list of hosts in scope, both of these work:
+For a list of hosts in scope, use `xargs` with its [common options](/docs/web-ui/#xargs-and-parallel):
 
 ```sh
 xargs -a hosts.txt -P 10 -I{} nmap -sV {}
+```
+
+Or a loop, in a call of its own:
+
+```sh
 while read -r h; do nmap -sV "$h" & done < hosts.txt; wait
 ```
 
-The check is still best effort. `ARTEX_EXEC_EGRESS=scope`, the default in Docker, does not depend on reading a command: it rejects direct connections outside the scope. `nmap` now shows those ports as `filtered`, or the host as down, not every port closed. HTTP and HTTPS through the recording proxy can still reach any external host unless you set `ARTEX_EGRESS_POLICY=block`.
+The check is still best effort. `ARTEX_EXEC_EGRESS=scope`, the default in Docker, doesn't depend on it and rejects direct connections outside the scope. `nmap` now shows those ports as `filtered`, or the host as down. HTTP and HTTPS through the recording proxy can still reach any external host unless you set `ARTEX_EGRESS_POLICY=block`.
 
 ## What an approval shows
 
 An approval now shows every argument of the call and the time left to decide. For a shell command it also lists the scripts and config files the scope check read, and you can open the text files while the call waits. If one has changed when you approve, the call is refused.
 
-That doesn't cover everything that runs. Files a script loads itself are not listed, and a background command can change a file after the last check. [When in doubt, deny the call](/docs/web-ui/#intercept-rules).
+The list leaves out files a script loads itself, and a background command can change a file after the last check. [When in doubt, deny the call](/docs/web-ui/#intercept-rules).
 
-## Callbacks from blind targets
+## Blind SSRF, XSS and command injection
 
-With `--oob https://oob.example.com`, pointed at your own [interactsh](https://github.com/projectdiscovery/interactsh) server, agents can test for blind SSRF, XSS or command injection. They get a unique domain from `oob_url`, plant it, and read the DNS, HTTP and SMTP callbacks with `oob_interactions`. `bind_finding_oob` attaches one to a finding, and the web UI shows it there.
+Agents can now look for these with callbacks to your own [interactsh](https://github.com/projectdiscovery/interactsh) server. Start `serve` with `--oob https://oob.example.com`. In Docker, set `ARTEX_OOB_URL` in `.env` and add `-f docker-compose.yml -f docker-compose.oob.yml` to `docker compose`.
 
-Anyone who learns the name can call it, so a callback alone proves little: [bind the request that planted it](/docs/configuration/#callbacks-as-evidence) too.
+`bind_finding_oob` attaches a callback to a finding, and the web UI shows it there. Anyone who learns the callback domain can call it, so a callback alone proves little. [Bind the request that planted it](/docs/configuration/#callbacks-as-evidence) too.
 
 ## Chats that wait out a usage limit
 
-Turn on **Resume at reset** under **Settings > LLM > Wrap-up**, or set `ARTEX_WRAPUP_RESUME=1` outside Docker, and web UI chats go on by themselves after a usage limit resets. That now includes chats ARTEX paused for the limit and chats that wrapped up because of it. A chat still paused a day after the reset waits until you click **Proceed anyway**.
+With **Resume at reset** on (**Settings > LLM > Wrap-up**), web UI chats that ARTEX paused for a usage limit, or that wrapped up because of one, now go on after the reset.
 
 ## Thanks
 
-- [@spamr](https://github.com/spamr) built the callback listener, the binding of callbacks to findings, and their view in the web UI.
+- [@spamr](https://github.com/spamr) built the callback listener, `bind_finding_oob` and the callbacks on findings in the web UI.
 - [@MohanaKrishna090033](https://github.com/MohanaKrishna090033) fixed deleting conversations in the web UI, which used to fail silently.
 
 Get v0.16.0 from the [release page](https://github.com/sresarehumantoo/ARTEX-CC/releases/tag/v0.16.0). If something breaks, [open an issue](https://github.com/sresarehumantoo/ARTEX-CC/issues).
