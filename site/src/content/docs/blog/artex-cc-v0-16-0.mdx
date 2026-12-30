@@ -14,7 +14,7 @@ head:
       href: https://artex-cc.com/blog/artex-cc-v0-16-0/
 ---
 
-ARTEX-CC v0.16.0 fixes 19 security issues, three of them high. Several need nothing beyond default settings, so upgrade before your next engagement.
+ARTEX-CC v0.16.0 fixes 19 security issues, three of them high. Several affect default setups, so upgrade before your next engagement.
 
 It also fixes what we warned about in the [v0.15.0 post](/blog/artex-cc-v0-15-0/#client-data-in-exports): engagements that recorded the same asset saw each other's logins. The [changelog](/changelog/) has everything else.
 
@@ -39,11 +39,11 @@ If you open a target's page in a browser behind the recording proxy, it can stil
 1. **Stop every running `serve`,** including any that an MCP client started over stdio.
 2. **Back up the database and the data directory together.** v0.15.1 and earlier refuse to start on a database that v0.16.0 has opened, so restoring both is the only way back. The [upgrade guide](/docs/getting-started/#upgrade) has the commands and the disk space you need.
 3. **Check that the host has seccomp filters** if you use Docker, or run `serve` as root with `ARTEX_EXEC_EGRESS` on. Without them, or on a processor other than amd64 or arm64, `serve` starts only with `ARTEX_EXEC_EGRESS=off`, which also lifts the limit on where agents' commands can connect.
-4. **Do the first start in a terminal.** In Docker, run `git pull`, then `docker compose up --build`. Otherwise, run `artex-cc serve` without `--stdio`, with the database, data directory and `ARTEX_CREDENTIAL_KEY` your MCP client uses, and stop it when it logs `serving`. This start copies assets, which can take minutes, and a client that gives up waiting stops the upgrade every time.
+4. **Do the first start in a terminal.** In Docker, run `git pull`, then `docker compose up --build`. Otherwise, install v0.16.0 and run `artex-cc serve` without `--stdio`, with the database, data directory and `ARTEX_CREDENTIAL_KEY` your MCP client uses, and stop it when it logs `serving`. This start copies assets, which can take minutes, and a client that gives up waiting stops the upgrade every time.
 
 Coming from v0.14.2 or earlier, follow the [v0.15.0 steps](/blog/artex-cc-v0-15-0/#before-you-upgrade) first.
 
-If you ran `serve --web` without login on a host you share, check the banner after the upgrade. If it says to log in with a password and you never chose one, someone else did, even if the web UI still opens without asking. Stop `serve`, delete `auth.json` in the data directory and start it again. Then look for changes that aren't yours in the global system prompt, Intercept rules, agents, skills, scope, pending approvals and Claude accounts.
+If you ran `serve --web` without login on a host you share, check the banner it prints after the upgrade. If it says to log in with a password and you never chose one, someone else did, even if the web UI still opens without asking. Stop `serve`, delete `auth.json` in the data directory and start it again. Then look for changes that aren't yours in the global system prompt, Intercept rules, agents, skills, scope, pending approvals and Claude accounts.
 
 If your browser sends everything through the recording proxy, exempt `localhost`, or the web UI won't open.
 
@@ -51,7 +51,7 @@ If your browser sends everything through the recording proxy, exempt `localhost`
 
 Each engagement now has its own copy of an asset, and its reports and exports show only that ([issue #784](https://github.com/sresarehumantoo/ARTEX-CC/issues/784)).
 
-On assets that were shared, the upgrade can't tell whose logins are whose, so it sets them aside. `artex-cc assets set-aside` lists them and [gives them back](/docs/troubleshooting/#logins-of-an-asset-are-gone-after-upgrading). An engagement gets every login of an entry you assign to it, another client's included, so look at each entry first. Do this before you delete an old engagement, which can delete them for good.
+On assets that were shared, the upgrade can't tell whose logins are whose, so it sets them aside. `artex-cc assets set-aside` lists them and [gives them back](/docs/troubleshooting/#logins-of-an-asset-are-gone-after-upgrading). Assigning an entry gives the engagement every login in it, another client's included, so look at each entry first. Get logins back before you delete an old engagement, since that can delete them for good.
 
 The upgrade misses one case: if a deleted engagement was the last to record an asset, the one that still has it keeps those details and logins.
 
@@ -84,7 +84,7 @@ Or a loop, in a call of its own:
 while read -r h; do nmap -sV "$h" & done < hosts.txt; wait
 ```
 
-The check is still best effort. `ARTEX_EXEC_EGRESS=scope`, the default in Docker, doesn't depend on it and rejects direct connections outside the scope. `nmap` now shows those ports as `filtered`, or the host as down. HTTP and HTTPS through the recording proxy can still reach any external host unless you set `ARTEX_EGRESS_POLICY=block`.
+The check is still best effort. `ARTEX_EXEC_EGRESS=scope`, the default in Docker, doesn't depend on it and rejects direct connections outside the scope. `nmap` now shows the ports of a rejected host as `filtered`, or the host as down. HTTP and HTTPS through the recording proxy can still reach any external host unless you set `ARTEX_EGRESS_POLICY=block`.
 
 ## What an approval shows
 
@@ -94,7 +94,7 @@ The list leaves out files a script loads itself, and a background command can ch
 
 ## Blind SSRF, XSS and command injection
 
-Agents can now look for these with callbacks to your own [interactsh](https://github.com/projectdiscovery/interactsh) server. Start `serve` with `--oob https://oob.example.com`. In Docker, set `ARTEX_OOB_URL` in `.env` and add `-f docker-compose.yml -f docker-compose.oob.yml` to `docker compose`.
+Agents can now test for these blind bugs with callbacks to your own [interactsh](https://github.com/projectdiscovery/interactsh) server. Start `serve` with `--oob https://oob.example.com`. In Docker, set `ARTEX_OOB_URL` in `.env` and add `-f docker-compose.yml -f docker-compose.oob.yml` to `docker compose`. If the server uses a token, set `ARTEX_OOB_TOKEN` too.
 
 `bind_finding_oob` attaches a callback to a finding, and the web UI shows it there. Anyone who learns the callback domain can call it, so a callback alone proves little. [Bind the request that planted it](/docs/configuration/#callbacks-as-evidence) too.
 
