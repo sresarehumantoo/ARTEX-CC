@@ -239,7 +239,7 @@ const cmdStart = "(^|[\\s;&|`]|\\$\\(|(^|[\\s;&|])\\()"
 
 var shellRiskSignals = []riskSignal{
 	{"destructive", "destructive command (rm -r, dd, mkfs, shred, truncate, DROP TABLE, DELETE FROM, shutdown)", 60,
-		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b`), nil, nil, nil},
+		regexp.MustCompile(`(?i)\brm\s+([^;&|]*\s)?(-[a-z]*r[a-z]*|--recursive)(\s|$)|\bdd\s+[^;&|]*\b(if|of)=|\bmkfs\b|\bshred\b|\btruncate\b|\bdrop\s+table\b|\bdelete\s+from\b|\bshutdown\b|\breboot\b|\bfind\b[^;&|]*\s-delete\b|\bfind\b[^;&|]*\s-(?:exec|execdir|ok|okdir)\s+(?:[^\s;&|]*/)?(?:sudo\s+)?(?:[^\s;&|]*/)?rm\b|\brsync\b[^;&|]*\s--del(?:ete)?\b|\brmtree\b`), nil, nil, nil},
 	{"reverse-shell", "reverse shell pattern (/dev/tcp, nc -e)", 60,
 		regexp.MustCompile(`/dev/tcp/|\b(nc|ncat)\b[^;&|]*\s-e(\s|$)`), nil, nil, nil},
 	{name: "privilege", reason: "privilege change (sudo, su, chmod 777, setcap)", points: 40,
