@@ -256,6 +256,39 @@ func (fs *FileStore) ReadJSONL(path string, after int64) ([]json.RawMessage, err
 	return out, sc.Err()
 }
 
+// ReadJSONLFrom returns the lines that start at offset, up to about limit bytes
+// of them, and the offset after them. A negative offset is the end of the file.
+func (fs *FileStore) ReadJSONLFrom(path string, offset, limit int64) (lines []json.RawMessage, next int64, err error) {
+	next = max(offset, 0)
+	err = fs.Read(path, func(r io.Reader) error {
+		f := r.(io.Seeker)
+		if offset < 0 {
+			next, err = f.Seek(0, io.SeekEnd)
+			return err
+		}
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return err
+		}
+		br := bufio.NewReader(r)
+		for next-offset < limit {
+			line, err := br.ReadBytes('\n')
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			next += int64(len(line))
+			lines = append(lines, bytes.TrimSpace(line))
+		}
+		return nil
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return lines, next, err
+}
+
 func (fs *FileStore) ListDir(path string) ([]string, error) {
 	p, err := fs.resolve(path)
 	if err != nil {

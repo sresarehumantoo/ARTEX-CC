@@ -1246,7 +1246,7 @@ func chatTopic(id string) string {
 }
 
 func emitChatEvent(store *ChatStore, hub *Hub, id string, ev ChatEvent) {
-	saved, err := store.AppendEvent(id, ev)
+	_, err := store.AppendEvent(id, ev)
 	if errors.Is(err, ErrConversationNotFound) {
 		return
 	}
@@ -1254,11 +1254,7 @@ func emitChatEvent(store *ChatStore, hub *Hub, id string, ev ChatEvent) {
 		slog.Error("appending chat event", "conversation", id, "err", err)
 		return
 	}
-	payload, err := json.Marshal(saved)
-	if err != nil {
-		return
-	}
-	hub.Publish(chatTopic(id), payload)
+	hub.Publish(chatTopic(id), nil)
 }
 
 type parsedLine struct {

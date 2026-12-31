@@ -13,6 +13,9 @@ func NewHub() *Hub {
 	return &Hub{topics: make(map[string]map[chan []byte]struct{})}
 }
 
+// Subscribe returns a channel with what is published on topic, and a function
+// that ends the subscription. A subscriber that falls subscriberBuffer
+// messages behind gets those, and then its channel is closed.
 func (h *Hub) Subscribe(topic string) (<-chan []byte, func()) {
 	ch := make(chan []byte, subscriberBuffer)
 	h.mu.Lock()
@@ -36,12 +39,14 @@ func (h *Hub) Subscribe(topic string) (<-chan []byte, func()) {
 }
 
 func (h *Hub) Publish(topic string, data []byte) {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	for ch := range h.topics[topic] {
 		select {
 		case ch <- data:
 		default:
+			delete(h.topics[topic], ch)
+			close(ch)
 		}
 	}
 }

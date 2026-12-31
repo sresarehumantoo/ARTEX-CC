@@ -176,3 +176,13 @@ func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 	}
 	return out, nil
 }
+
+// EventsFrom returns the stored events that start at offset, up to about limit
+// bytes of them, and the offset after them. A negative offset is the end.
+func (s *ChatStore) EventsFrom(id string, offset, limit int64) ([]json.RawMessage, int64, error) {
+	dir, err := convDir(id)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.files.ReadJSONLFrom(dir+"/events.jsonl", offset, limit)
+}

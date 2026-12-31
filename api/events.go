@@ -183,7 +183,12 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-a.streams.Done():
 			return
-		case msg := <-ch:
+		case msg, ok := <-ch:
+			if !ok {
+				// The client missed events. It reloads what it shows when it
+				// connects again.
+				return
+			}
 			w.Write([]byte("data: "))
 			w.Write(msg)
 			w.Write([]byte("\n\n"))

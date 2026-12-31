@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - `serve --web` stops within a second or so when web UI tabs or MCP clients are connected. It waited for their event streams, so Ctrl+C took the full `--timeout`, 30 seconds by default. Tool calls and uploads that are running still finish first. `docker-compose.yml` now allows 60 seconds for a stop (`stop_grace_period`): Docker killed the container after 10, before the traffic, database and audit stores were closed.
+- Chat shows every message, in order, on a connection slower than the messages arrive. The server dropped what such a client had not read yet, and the page did not notice. The Logs page likewise gets every line the server still holds, the newest 1,000, and goes on after a restart of `serve`, when it showed nothing until as many new lines had been logged as before. A page that misses change events on a slow connection reloads its data.
 
 ## [0.16.0] - 2026-12-30
 
