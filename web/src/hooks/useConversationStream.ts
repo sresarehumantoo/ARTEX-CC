@@ -83,8 +83,8 @@ export function useConversationStream(id: string | null) {
       es.onopen = () => {
         delay = INITIAL_DELAY
         dispatch({ type: 'error', error: null })
-        // The stream only carries what is published after it opens, so fetch
-        // anything that landed between the last fetch and now.
+        // The stream itself sends everything after lastSeq. This fetch brings
+        // a long gap in one piece, and events that arrive twice are merged.
         void backfill()
       }
 
