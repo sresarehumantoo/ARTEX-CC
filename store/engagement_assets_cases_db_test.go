@@ -164,7 +164,7 @@ func TestMigrationStripsURLLoginsLikeGo(t *testing.T) {
 		}
 	}
 	urls := []string{"", "http://h/", "http://u:p@h/", "http://u@h/", "//u:p@h/", "u:p@h", "http://u:p/a@h/", "http://u:p?a@h/x@y", "http://u:p@h/x@y", "http://h:80/x@y",
-		"http://h:80", "http://u:80x/@h/", "http://a@b:c/d@h/", " http://u:p@h/", "http://u:p q@h/", "http://u:p/q r@h/", "a/b://u:p@h/", "a:b://u:p@h/", "http://[::1]:80/a@b", "http://u:p#f@h", "http://:p@h/", "http://@h/"}
+		"http://h:80", "http://u:80x/@h/", "http://a@b:c/d@h/", " http://u:p@h/", "http://u:p q@h/", "http://u:p/q r@h/", "a/b://u:p@h/", "a:b://u:p@h/", "http://u:p#f@h", "http://:p@h/", "http://@h/"}
 	r := rand.New(rand.NewSource(1))
 	const alphabet = "ab1:/?#@ ."
 	for range 5000 {

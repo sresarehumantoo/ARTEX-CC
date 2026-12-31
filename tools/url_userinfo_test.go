@@ -24,6 +24,11 @@ func TestSplitURLUserinfo(t *testing.T) {
 		{"example.com/?u=http://u:p@other/", "example.com/?u=http://u:p@other/", "", false},
 		{"mailto:user@example.com", "mailto:user@example.com", "", false},
 		{"", "", "", false},
+		{in: "http://[2001:db8::2]:8080/@httpxhost/x", stripped: "http://[2001:db8::2]:8080/@httpxhost/x"},
+		{in: "http://[::1]:80/a@b", stripped: "http://[::1]:80/a@b"},
+		{in: "http://[::1]/@x", stripped: "http://[::1]/@x"},
+		{in: "http://user:pass@[2001:db8::2]:8080/@httpxhost/x", stripped: "http://[2001:db8::2]:8080/@httpxhost/x", userinfo: "user:pass", found: true},
+		{in: "http://user:p/a@[2001:db8::2]:8080/x", stripped: "http://[2001:db8::2]:8080/x", userinfo: "user:p/a", found: true},
 	}
 	for _, tt := range tests {
 		stripped, userinfo, found := SplitURLUserinfo(tt.in)

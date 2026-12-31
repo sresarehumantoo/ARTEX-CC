@@ -52,6 +52,9 @@ func RedactURLUserinfo(raw string) string {
 }
 
 func delimitedUserinfoEnd(rest string) int {
+	if strings.HasPrefix(rest, "[") {
+		return -1
+	}
 	if i := strings.IndexFunc(rest, unicode.IsSpace); i >= 0 {
 		rest = rest[:i]
 	}
