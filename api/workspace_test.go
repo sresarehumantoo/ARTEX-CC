@@ -119,6 +119,41 @@ func TestWorkspaceBrokenUploadKeepsFile(t *testing.T) {
 	}
 }
 
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestWorkspaceBrokenCreateKeepsNewerFile(t *testing.T) {
+	dir := t.TempDir()
+	mux := http.NewServeMux()
+	New(nil, nil, 1, 1, WithDataDir(dir)).registerWorkspaceRoutes(mux)
+	put := func(url string, body io.Reader) int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("PUT", url, body))
+		return rec.Code
+	}
+	broken := readerFunc(func([]byte) (int, error) {
+		if c := put("/api/workspace/file?path=a.txt", strings.NewReader("complete")); c != 204 {
+			t.Errorf("the other upload: %d", c)
+		}
+		return 0, io.ErrUnexpectedEOF
+	})
+	if c := put("/api/workspace/file?create=1&path=a.txt", broken); c != 500 {
+		t.Errorf("broken create: %d, want 500", c)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "workspace", "a.txt")); string(b) != "complete" {
+		t.Errorf("the file of the other upload: %q %v", b, err)
+	}
+}
+
+func TestWorkspaceDeleteFolderNotEmpty(t *testing.T) {
+	do := workspaceDoHelper(t, t.TempDir())
+	do("PUT", "/api/workspace/file?path=sub/a.txt", "x")
+	if rec := do("DELETE", "/api/workspace/file?path=sub", ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "not empty") {
+		t.Errorf("delete a folder with a file in it: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestWorkspaceCreateRefusesTakenName(t *testing.T) {
 	dir := t.TempDir()
 	do := workspaceDoHelper(t, dir)

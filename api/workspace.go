@@ -233,6 +233,7 @@ func (a *API) handleWorkspaceWrite(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, maxWorkspaceUploadBytes))
 	}
+	own, _ := f.Stat()
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -240,7 +241,10 @@ func (a *API) handleWorkspaceWrite(w http.ResponseWriter, r *http.Request) {
 		err = root.Rename(name, target)
 	}
 	if err != nil {
-		_ = root.Remove(name)
+		// Another upload can have replaced a file made with create.
+		if now, lerr := root.Lstat(name); lerr == nil && os.SameFile(own, now) {
+			_ = root.Remove(name)
+		}
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		writeError(w, http.StatusRequestTimeout, "the upload stalled")
@@ -259,7 +263,12 @@ func (a *API) handleWorkspaceDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	if err := root.Remove(rel); err != nil {
+	err := root.Remove(rel)
+	if errors.Is(err, os.ErrExist) { // what Go calls a folder that is not empty
+		writeError(w, http.StatusConflict, "the folder is not empty")
+		return
+	}
+	if err != nil {
 		workspaceError(w, err)
 		return
 	}
