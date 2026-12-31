@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - `ingest_scanner_output` stores the address that httpx reports in `host_ip` as the service's IP (#856). Since httpx 1.7.3 the `host` field holds the host name, and that was stored as the IP. Output of older versions still works, and a service with no address in the output is imported without an IP. Importing output that has the address again corrects services stored with a host name.
+- On the Workspace page, an upload or save replaces a file only once it is complete. A dropped connection, a stalled upload or a file over the size limit used to leave the first part in place of the old file. **New file**, **New folder** and **New skill** refuse a name that is taken; the first emptied the existing file and the last replaced the skill. In the REST API, `PUT /api/workspace/file` and `PUT /api/skills/{name}` do so with `create=1`, and `POST /api/workspace/mkdir` answers `409` for a folder that exists. (#871)
 
 ## [0.16.0] - 2026-12-30
 

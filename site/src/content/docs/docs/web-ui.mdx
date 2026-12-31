@@ -426,7 +426,7 @@ The **Hints** tab on the Tasks page adds hints and lists every hint with its sta
 
 ## Workspace
 
-The workspace page browses, edits, uploads and deletes files under `workspace/` in the data directory (for example `./pentest/workspace/` with `--data ./pentest`). The server creates the folder owner-only (0700) on first use. Paths cannot leave it: `..` segments and absolute paths are refused, and so is any symlink that resolves outside it. ARTEX's own files in the data directory (`auth.json`, `identity.key`, `mcp-config.json`, `traffic/`, conversations and so on) are not reachable from the workspace.
+The workspace page browses, edits, uploads and deletes files under `workspace/` in the data directory (for example `./pentest/workspace/` with `--data ./pentest`). The server creates the folder owner-only (0700) on first use. An upload or a saved edit replaces a file of the same name once it has arrived in full, and **New file** and **New folder** refuse a name that is taken. Paths cannot leave it: `..` segments and absolute paths are refused, and so is any symlink that resolves outside it. ARTEX's own files in the data directory (`auth.json`, `identity.key`, `mcp-config.json`, `traffic/`, conversations and so on) are not reachable from the workspace.
 
 Up to 0.6.1 the workspace was the data directory itself. Upgrading does not move anything, so files of your own that you kept at the top of the data directory stay where they are; move them into `workspace/` to see them in the UI.
 
