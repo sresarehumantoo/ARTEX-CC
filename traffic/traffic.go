@@ -471,7 +471,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, err
 	}
-	logShortTimeouts()
+	logShortErrors()
 	if err := limitRequests(p); err != nil {
 		db.Close()
 		return nil, err

@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -124,6 +125,60 @@ func TestProxyLogOfFailedRequest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A client can give up before the answer starts or while it is sent.
+func TestProxyLogOfCanceledRequest(t *testing.T) {
+	level := logrus.GetLevel()
+	t.Cleanup(func() { logrus.SetLevel(level) })
+	started := make(chan struct{})
+	targets := tunnelTargets(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			return
+		case "/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: x\n\n")
+			w.(http.Flusher).Flush()
+		}
+		started <- struct{}{}
+		<-r.Context().Done()
+	})
+	tr := startProxy(t)
+	for name, target := range targets {
+		for _, path := range []string{"/wait", "/stream"} {
+			client := proxyClient(t, tr)
+			if name != "http" {
+				client = connectTunnel(t, tr, target, name == "h2")
+			}
+			logrus.SetLevel(logrus.DebugLevel)
+			buf := captureProxyLog(t, LogProxyText)
+			ctx, cancel := context.WithCancel(t.Context())
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target.URL+path, nil)
+			go func() {
+				<-started
+				if path == "/wait" {
+					cancel()
+				}
+			}()
+			if res, err := client.Do(req); err == nil {
+				cancel()
+				res.Body.Close()
+			}
+			waitFor(t, "the canceled request is logged", func() bool { return strings.Contains(buf.String(), "context canceled") })
+			for line := range strings.Lines(buf.String()) {
+				if strings.Contains(line, "goroutine ") || strings.Contains(line, "context canceled") && !strings.Contains(line, "level=debug") {
+					t.Errorf("%s%s: %s", name, path, line)
+				}
+			}
+			logrus.SetLevel(level)
+		}
+	}
+
+	e := &logrus.Entry{Logger: logrus.New(), Level: logrus.DebugLevel, Message: "context canceled"}
+	if line, err := (urlRedactor{&logrus.TextFormatter{}}).Format(e); err != nil || len(line) != 0 {
+		t.Errorf("a debug entry was written at level info: %q, %v", line, err)
 	}
 }
 
