@@ -238,6 +238,8 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	defer a.limitLastWrite(w)()
+
 	w.Write([]byte(": connected\n\n"))
 	flusher.Flush()
 
@@ -268,6 +270,8 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-a.streams.Done():
 			return
 		case msg := <-ch:
 			var e LogEntry

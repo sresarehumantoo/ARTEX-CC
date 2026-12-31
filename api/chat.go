@@ -365,6 +365,8 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
+	defer a.limitLastWrite(w)()
+
 	ch, unsubscribe := a.hub.Subscribe(chatTopic(id))
 	defer unsubscribe()
 
@@ -395,6 +397,8 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-a.streams.Done():
 			return
 		case msg := <-ch:
 			var head struct {

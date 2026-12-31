@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Importing nmap XML with `ingest_scanner_output` keeps the product, version, extra info and CPE names that `-sV` detects, in a new `software` field of the service asset. They were dropped, so a scan that found `Apache httpd 2.4.49 (Unix) PHP/7.4.33` recorded only that a web server was there. The field is replaced as a whole, so a version never stays behind when the product changes, and a scan that detects no software leaves it alone. `insert_assets` accepts it, and `list_assets` finds it with `software=`; match the parts separately, as in `software=Apache AND software=2.4.49`, since nmap calls that product `Apache httpd`. nmap's greppable output joins product, version and extra info into one string, so nothing is kept from it.
 
+### Fixed
+- `serve --web` stops within a second or so when web UI tabs or MCP clients are connected. It waited for their event streams, so Ctrl+C took the full `--timeout`, 30 seconds by default. Tool calls and uploads that are running still finish first. `docker-compose.yml` now allows 60 seconds for a stop (`stop_grace_period`): Docker killed the container after 10, before the traffic, database and audit stores were closed.
+
 ## [0.16.0] - 2026-12-30
 
 ### Upgrade notes
