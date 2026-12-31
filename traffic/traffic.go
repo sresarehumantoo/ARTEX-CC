@@ -1795,7 +1795,7 @@ type PageQuery struct {
 	Status    string // exact code ("404") or class bucket ("4xx")
 	Rewritten string // all (default) | rewritten (or true) | original (or false)
 	Identity  string // attribution tag label substring
-	Tag       string // valid | invalid | untagged; anything else is no filter
+	Tag       string // valid | invalid | untagged
 	RespMin   int64  // minimum resp_len, or -1 when unset
 	RespMax   int64  // maximum resp_len, or -1 when unset
 	Sort      string // ts | status | resp_len (default ts)
@@ -1820,22 +1820,25 @@ func rewriteFilterSQL(s string) (cond string, ok bool) {
 // Sort can never reach the SQL as anything but one of these fixed names.
 var sortColumns = map[string]string{"ts": "ts", "status": "status", "resp_len": "resp_len"}
 
+// ErrFilter is the error of a search with a filter that cannot be applied.
+var ErrFilter = errors.New("filter cannot be applied")
+
 // statusFilter turns a status token into a SQL condition: an exact code ("404")
 // matches that status, an "Nxx" class ("4xx") matches the whole hundreds band.
-// ok is false for an empty or unrecognized token.
-func statusFilter(s string) (cond string, args []any, ok bool) {
-	s = strings.ToLower(strings.TrimSpace(s))
+// cond is empty for an empty token.
+func statusFilter(token string) (cond string, args []any, err error) {
+	s := strings.ToLower(strings.TrimSpace(token))
 	if s == "" {
-		return "", nil, false
+		return "", nil, nil
 	}
 	if len(s) == 3 && s[0] >= '1' && s[0] <= '5' && s[1] == 'x' && s[2] == 'x' {
 		base := int(s[0]-'0') * 100
-		return "status>=? AND status<?", []any{base, base + 100}, true
+		return "status>=? AND status<?", []any{base, base + 100}, nil
 	}
 	if n, err := strconv.Atoi(s); err == nil {
-		return "status=?", []any{n}, true
+		return "status=?", []any{n}, nil
 	}
-	return "", nil, false
+	return "", nil, fmt.Errorf("%w: status %q is neither a code such as 404 nor a class such as 4xx", ErrFilter, token)
 }
 
 // pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
@@ -1871,7 +1874,11 @@ func (t *Traffic) pageWhere(ctx context.Context, f PageQuery) (where string, arg
 		cond, pargs := likeFilter(ctx, p, "url_template")
 		add(cond, pargs...)
 	}
-	if cond, sargs, ok := statusFilter(f.Status); ok {
+	cond, sargs, err := statusFilter(f.Status)
+	if err != nil {
+		return "", nil, err
+	}
+	if cond != "" {
 		add(cond, sargs...)
 	}
 	if cond, ok := rewriteFilterSQL(f.Rewritten); ok {
@@ -1881,7 +1888,10 @@ func (t *Traffic) pageWhere(ctx context.Context, f PageQuery) (where string, arg
 		cond, iargs := likeFilter(ctx, id, "identity")
 		add(cond, iargs...)
 	}
-	if cond, ok := tagFilterSQL(f.Tag); ok {
+	if cond, err = tagFilterSQL(f.Tag); err != nil {
+		return "", nil, err
+	}
+	if cond != "" {
 		add(cond)
 	}
 	if f.RespMin >= 0 {
@@ -1906,16 +1916,20 @@ func (t *Traffic) pageWhere(ctx context.Context, f PageQuery) (where string, arg
 	}
 	// Body is the dedicated content box: it only searches captured request/response
 	// text, so it goes straight to the full-text index with no metadata fallback. A
-	// term too short for the trigram tokenizer cannot be served and is skipped
-	// rather than guessed at — the UI hints at the three-character minimum.
-	if b := strings.TrimSpace(f.Body); b != "" {
+	// term too short for the trigram tokenizer cannot be served.
+	if f.Body != "" {
+		b := strings.TrimSpace(f.Body)
 		cond, arg, ok, err := t.ftsFilter(ctx, b, where, args)
 		if err != nil {
 			return "", nil, err
 		}
-		if ok {
-			add(cond, arg)
+		if !ok {
+			if !t.fts {
+				return "", nil, fmt.Errorf("%w: body search needs a full-text index, which this traffic store has not", ErrFilter)
+			}
+			return "", nil, fmt.Errorf("%w: body search needs at least %d characters, not %d", ErrFilter, minTrigram, utf8.RuneCountInString(b))
 		}
+		add(cond, arg)
 	}
 	return where, args, nil
 }

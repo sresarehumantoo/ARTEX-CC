@@ -190,6 +190,28 @@ func TestTrafficMessagesInvalidJSON(t *testing.T) {
 	}
 }
 
+func TestTrafficFiltersThatCannotBeApplied(t *testing.T) {
+	t.Parallel()
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &mockStore{}, 1, 1, nil)
+	for _, tt := range []struct{ tool, in, want string }{
+		{"traffic_search", `{"host":"a.test","body_contains":"id"}`, "body"},
+		{"traffic_search", `{"host":"a.test","body_contains":"   "}`, "body"},
+		{"traffic_har_export", `{"status":"4x"}`, "status"},
+	} {
+		tool, _ := reg.Lookup(tt.tool)
+		r, err := tool.Run(t.Context(), json.RawMessage(tt.in))
+		if err != nil || !r.IsError || !strings.Contains(r.Content, tt.want) {
+			t.Errorf("%s %s = %s, %v; want an error naming %s", tt.tool, tt.in, r.Content, err, tt.want)
+		}
+	}
+}
+
 func TestTrafficMessagesMessageTotalExcludesLimitMarker(t *testing.T) {
 	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
