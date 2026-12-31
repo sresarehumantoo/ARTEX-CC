@@ -35,12 +35,14 @@ type LogBuffer struct {
 	mu      sync.Mutex
 	entries []LogEntry
 	next    int
-	seq     int
-	hub     *Hub
+	// seq starts at the clock's milliseconds, so that lines after a restart
+	// have higher numbers than those a client has seen.
+	seq int
+	hub *Hub
 }
 
 func NewLogBuffer(hub *Hub) *LogBuffer {
-	return &LogBuffer{entries: make([]LogEntry, 0, logBufferSize), hub: hub}
+	return &LogBuffer{entries: make([]LogEntry, 0, logBufferSize), seq: int(time.Now().UnixMilli()), hub: hub}
 }
 
 func (b *LogBuffer) add(e LogEntry) {
@@ -55,9 +57,13 @@ func (b *LogBuffer) add(e LogEntry) {
 	}
 	b.mu.Unlock()
 
-	if data, err := json.Marshal(e); err == nil {
-		b.hub.Publish(logsTopic, data)
-	}
+	b.hub.Publish(logsTopic, nil)
+}
+
+func (b *LogBuffer) lastSeq() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.seq
 }
 
 func (b *LogBuffer) Entries(after int, minLevel string) []LogEntry {
@@ -229,11 +235,19 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// As in handleConversationStream, the hub only says that there are new
+	// lines, and the buffer has them.
+	ch, unsubscribe := a.hub.Subscribe(logsTopic)
+	defer func() { unsubscribe() }()
+
 	after := parseIntParam(r, "after", 0)
 	if id, err := strconv.Atoi(r.Header.Get("Last-Event-ID")); err == nil && id > after {
 		after = id
 	}
-	min := levelRank(r.URL.Query().Get("level"))
+	if !r.URL.Query().Has("after") && r.Header.Get("Last-Event-ID") == "" {
+		after = a.logs.lastSeq()
+	}
+	level := r.URL.Query().Get("level")
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -243,42 +257,27 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(": connected\n\n"))
 	flusher.Flush()
 
-	ch, unsubscribe := a.hub.Subscribe(logsTopic)
-	defer unsubscribe()
-
-	send := func(e LogEntry) {
-		data, err := json.Marshal(e)
-		if err != nil {
-			return
-		}
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, data)
-		flusher.Flush()
-		after = e.Seq
-	}
-
-	if r.URL.Query().Has("after") || r.Header.Get("Last-Event-ID") != "" {
-		for _, e := range a.logs.Entries(after, "") {
-			if levelRank(e.Level) >= min {
-				send(e)
-			}
-		}
-	}
-
 	ticker := time.NewTicker(sseKeepaliveEvery)
 	defer ticker.Stop()
 
 	for {
+		for _, e := range a.logs.Entries(after, level) {
+			after = e.Seq
+			if data, err := json.Marshal(e); err == nil {
+				fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, data)
+			}
+		}
+		flusher.Flush()
+
 		select {
 		case <-r.Context().Done():
 			return
 		case <-a.streams.Done():
 			return
-		case msg := <-ch:
-			var e LogEntry
-			if json.Unmarshal(msg, &e) != nil || e.Seq <= after || levelRank(e.Level) < min {
-				continue
+		case _, ok := <-ch:
+			if !ok {
+				ch, unsubscribe = a.hub.Subscribe(logsTopic)
 			}
-			send(e)
 		case <-ticker.C:
 			if !a.sessionLive(r) {
 				return
