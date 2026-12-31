@@ -9,6 +9,13 @@ updates:
     schedule:
       interval: monthly
 
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /eval/vulnapp
+    schedule:
+      interval: weekly
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
