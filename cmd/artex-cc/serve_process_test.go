@@ -125,6 +125,7 @@ func request(t *testing.T, method, url, body string, header map[string]string) *
 }
 
 func TestServeStopsWithOpenStreams(t *testing.T) {
+	t.Setenv("ARTEX_MCP_TOKEN", "") // so that serve writes the token file read below
 	pg, dir, addr := testPGDSN(t), t.TempDir(), freeAddr(t)
 	if out, err := serveCommand(pg, "init --goal streams --data "+dir).CombinedOutput(); err != nil {
 		t.Fatalf("init: %v: %s", err, out)
