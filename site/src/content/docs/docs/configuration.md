@@ -651,7 +651,7 @@ When one tagged client raises `scope.out` and `body.large` within five minutes, 
 
 Callbacks are **fetched on demand**: each time an agent calls `oob_interactions`, ARTEX polls the server once, stores the new callbacks under the engagement that minted each correlation subdomain, prunes, and lists them. A self-hosted interactsh server (its default retention is 30 days) holds callbacks until the next fetch. These fetches go straight to the interactsh server and are **not** sent through the recording proxy, or any other proxy that `HTTPS_PROXY` names, so they do not appear in the `traffic_*` store.
 
-The server drops callbacks as it hands them over, so a fetch runs to the end even when the client that asked for it times out or disconnects, and `serve` waits up to `--timeout` for one before it exits. Callbacks the database does not take are held in memory and stored on the next fetch or at exit. Docker kills a container 10 seconds after asking it to stop, so `docker-compose.oob.yml` raises that to 90.
+The server drops callbacks as it hands them over, so a fetch runs to the end even when the client that asked for it times out or disconnects, and `serve` waits up to `--timeout` for one before it exits. Callbacks the database does not take are held in memory and stored on the next fetch or at exit. Docker kills the container when it takes longer than the 60 seconds `docker-compose.yml` allows, so `docker-compose.oob.yml` raises that to 90.
 
 An empty list only means something if nothing was lost, so `oob_interactions` adds `warnings` to its result when something may have been:
 
