@@ -301,9 +301,7 @@ func (a *API) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, err)
 		return
 	}
-	if payload, err := json.Marshal(ev); err == nil {
-		a.hub.Publish(chatTopic(id), payload)
-	}
+	a.hub.Publish(chatTopic(id), nil)
 	if rr != nil && rr.HoldBeforeSend(r.Context(), ctx, id, req.Message) {
 		writeJSON(w, http.StatusAccepted, ev)
 		return
@@ -349,6 +347,10 @@ func (a *API) handleStopConversation(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// streamBatch is about how much of a conversation a stream reads at once, and
+// so what a client that does not keep up can make it hold.
+const streamBatch = 1 << 20
+
 func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, err := a.chat.Get(id); err != nil {
@@ -361,51 +363,75 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The hub only says that there is something new. The events come from the
+	// store, so a client that falls behind misses none.
+	ch, unsubscribe := a.hub.Subscribe(chatTopic(id))
+	defer func() { unsubscribe() }()
+
+	var lastSeq, offset int64
+	after := r.Header.Get("Last-Event-ID")
+	if after == "" {
+		after = r.URL.Query().Get("last_event_id")
+	}
+	if after != "" {
+		lastSeq, _ = strconv.ParseInt(after, 10, 64)
+	} else {
+		var err error
+		if _, offset, err = a.chat.EventsFrom(id, -1, 0); err != nil {
+			writeChatError(w, err)
+			return
+		}
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch, unsubscribe := a.hub.Subscribe(chatTopic(id))
-	defer unsubscribe()
+	defer a.limitLastWrite(w)()
 
 	w.Write([]byte(": connected\n\n"))
 	flusher.Flush()
 
-	var lastSeq int64
-	if h := r.Header.Get("Last-Event-ID"); h != "" {
-		lastSeq, _ = strconv.ParseInt(h, 10, 64)
-		backfill, err := a.chat.Events(id, lastSeq)
+	ticker := time.NewTicker(sseKeepaliveEvery)
+	defer ticker.Stop()
+	ready := make(chan struct{})
+	close(ready)
+
+	for {
+		events, next, err := a.chat.EventsFrom(id, offset, streamBatch)
 		if err != nil {
 			return
 		}
-		for _, ev := range backfill {
-			payload, err := json.Marshal(ev)
-			if err != nil {
-				continue
+		for _, ev := range events {
+			if a.streams.Err() != nil {
+				return
 			}
-			writeSSEEvent(w, ev.Seq, payload)
-			lastSeq = ev.Seq
-		}
-		flusher.Flush()
-	}
-
-	ticker := time.NewTicker(sseKeepaliveEvery)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case msg := <-ch:
 			var head struct {
 				Seq int64 `json:"seq"`
 			}
-			if json.Unmarshal(msg, &head) != nil || head.Seq <= lastSeq {
+			if json.Unmarshal(ev, &head) != nil || head.Seq <= lastSeq {
 				continue
 			}
 			lastSeq = head.Seq
-			writeSSEEvent(w, head.Seq, msg)
-			flusher.Flush()
+			writeSSEEvent(w, head.Seq, ev)
+		}
+		flusher.Flush()
+		var more <-chan struct{}
+		if next-offset >= streamBatch {
+			more = ready
+		}
+		offset = next
+
+		select {
+		case <-r.Context().Done():
+			return
+		case <-a.streams.Done():
+			return
+		case <-more:
+		case _, ok := <-ch:
+			if !ok {
+				ch, unsubscribe = a.hub.Subscribe(chatTopic(id))
+			}
 		case <-ticker.C:
 			if !a.sessionLive(r) {
 				return
@@ -418,6 +444,6 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 
 func writeSSEEvent(w http.ResponseWriter, seq int64, payload []byte) {
 	w.Write([]byte("id: " + strconv.FormatInt(seq, 10) + "\ndata: "))
-	w.Write(payload)
+	w.Write(payload) //nolint:gosec // one line of JSON on a text/event-stream
 	w.Write([]byte("\n\n"))
 }

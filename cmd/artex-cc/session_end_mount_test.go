@@ -40,7 +40,7 @@ func TestSessionDeleteReleasesOnBothHTTPPaths(t *testing.T) {
 	}
 	webStore, listenStore := &releaseRecorder{}, &releaseRecorder{}
 	web := mcpserver.New(holderRegistry(), mcpserver.WithEngagement(webStore, 0, 0))
-	ts := httptest.NewServer(webMCPHandler(web, mountToken, signer))
+	ts := httptest.NewServer(webMCPHandler(web, web.StreamableHTTP(), mountToken, signer))
 	t.Cleanup(ts.Close)
 	addr := serveListen(t, mcpserver.New(holderRegistry(), mcpserver.WithEngagement(listenStore, 0, 0)), signer, mountToken)
 

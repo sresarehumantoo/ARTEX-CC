@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"path/filepath"
 	"sync"
@@ -13,6 +14,9 @@ import (
 )
 
 type API struct {
+	streams    context.Context // done after EndStreams
+	endStreams context.CancelFunc
+
 	seedReadLog   seedLog
 	seedWriteLog  seedLog
 	store         tools.Store
@@ -156,6 +160,7 @@ func New(s tools.Store, t *traffic.Traffic, taskID, explorationID int64, opts ..
 		claudeBin:     "claude",
 		hub:           NewHub(),
 	}
+	a.streams, a.endStreams = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(a)
 	}

@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,11 +66,12 @@ func TestLogBufferClipsLongText(t *testing.T) {
 
 func TestLogBufferWraps(t *testing.T) {
 	buf := NewLogBuffer(NewHub())
+	start := buf.lastSeq()
 	for i := 0; i < logBufferSize+10; i++ {
 		buf.add(LogEntry{Level: "info"})
 	}
 	got := buf.Entries(0, "")
-	if len(got) != logBufferSize || got[0].Seq != 11 || got[len(got)-1].Seq != logBufferSize+10 {
+	if len(got) != logBufferSize || got[0].Seq != start+11 || got[len(got)-1].Seq != start+logBufferSize+10 {
 		t.Fatalf("wrap order wrong: len=%d first=%d last=%d", len(got), got[0].Seq, got[len(got)-1].Seq)
 	}
 }
@@ -97,9 +100,10 @@ func TestHandleLogs_AfterParam(t *testing.T) {
 	a := newTestAPI(&mockStore{})
 	h := a.Handler()
 	a.logs.add(LogEntry{Level: "info", Message: "first"})
+	first := a.logs.lastSeq()
 	a.logs.add(LogEntry{Level: "info", Message: "second"})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/logs?after=1", nil)
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/logs?after=%d", first), nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
@@ -109,8 +113,8 @@ func TestHandleLogs_AfterParam(t *testing.T) {
 	var entries []LogEntry
 	json.NewDecoder(rec.Body).Decode(&entries)
 	for _, e := range entries {
-		if e.Seq <= 1 {
-			t.Fatalf("got entry with seq %d, expected only after 1", e.Seq)
+		if e.Seq <= first {
+			t.Fatalf("got entry with seq %d, expected only after %d", e.Seq, first)
 		}
 	}
 }
@@ -270,13 +274,14 @@ func TestHandleLogStream_LastEventID(t *testing.T) {
 	defer srv.Close()
 
 	a.logs.add(LogEntry{Level: "info", Message: "first"})
+	first := a.logs.lastSeq()
 	a.logs.add(LogEntry{Level: "info", Message: "second"})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	req, _ := http.NewRequest("GET", srv.URL+"/api/logs/stream", nil)
-	req.Header.Set("Last-Event-ID", "1")
+	req.Header.Set("Last-Event-ID", strconv.Itoa(first))
 	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
 	if err != nil {
 		t.Fatal(err)
@@ -292,6 +297,9 @@ func TestHandleLogStream_LastEventID(t *testing.T) {
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
 		line := sc.Text()
+		if strings.Contains(line, "first") {
+			t.Fatal("got the line the client already has")
+		}
 		if strings.Contains(line, "second") {
 			lines = append(lines, line)
 			break
