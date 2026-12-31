@@ -8,6 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Importing nmap XML with `ingest_scanner_output` keeps the product, version, extra info and CPE names that `-sV` detects, in a new `software` field of the service asset. They were dropped, so a scan that found `Apache httpd 2.4.49 (Unix) PHP/7.4.33` recorded only that a web server was there. The field is replaced as a whole, so a version never stays behind when the product changes, and a scan that detects no software leaves it alone. `insert_assets` accepts it, and `list_assets` finds it with `software=`; match the parts separately, as in `software=Apache AND software=2.4.49`, since nmap calls that product `Apache httpd`. nmap's greppable output joins product, version and extra info into one string, so nothing is kept from it.
 
+### Changed
+- The Docker image is built on Alpine 3.25, since 3.21 has had no security updates since 2026-11-01 (#890). Rebuild it with `docker compose up --build`. The Python tools, evil-winrm, nuclei and ffuf keep their versions; Python moves from 3.12 to 3.14, Ruby from 3.3 to 4.0, Node.js from 22 to 26, Bash from 5.2 to 5.3, nmap from 7.95 to 7.992, Samba's clients from 4.20 to 4.23, OpenSSH from 9.9 to 10.6, dig from 9.18 to 9.20 and OpenSSL from 3.3 to 3.5. Three differences to know in an engagement:
+  - Alpine builds `curl` without NTLM, SMB and TLS-SRP now, so `curl --ntlm` stops with an error. `wget --user --password` still answers NTLM, with NTLMv1 only, and `smbclient` reads shares.
+  - `ssh` warns when a server offers no post-quantum key exchange. `-o WarnWeakCrypto=no` hides it.
+  - nmap writes SMB dialects as `2.0.2` instead of `2:0:2`.
+- Building from source needs Go 1.26.12 or later (#890). Go 1.26.11 has three standard library vulnerabilities that ARTEX can reach (GO-2026-7049, GO-2026-7051 and GO-2026-7052). The 0.16.0 release was already built with 1.26.12.
+
 ### Fixed
 - `ingest_scanner_output` stores the address that httpx reports in `host_ip` as the service's IP (#856). Since httpx 1.7.3 the `host` field holds the host name, and that was stored as the IP. Output of older versions still works, and a service with no address in the output is imported without an IP. Importing output that has the address again corrects services stored with a host name.
 - A plugin that passes its time limit or the 8 MiB stdout limit is now stopped together with the programs it started (#848). Only the plugin itself was killed, so a scanner run by a shell script kept going and the call returned when that ended, or never. During `--manifest` this delayed the start of `serve`. Stopping `serve` now also stops the plugins that are running.
