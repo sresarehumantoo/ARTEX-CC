@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
       -o /out/artex-cc ./cmd/artex-cc
 
 # --------------------------------------------------------------- runtime ---
-FROM alpine:3.21
+FROM alpine:3.25
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/SREsAreHumanToo/ARTEX-CC"
 # Claude Code's Bash tool needs bash; chat agents run their commands with it.
@@ -38,7 +38,7 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
 # `npm view @anthropic-ai/claude-code version`.
 ARG CLAUDE_CODE_VERSION=2.1.354
 RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tables tini \
-    && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 # --------------------------------------------------------- pentest tools ---
 # nmap, ldapsearch, smbclient, rpcclient, curl, wget, john, netcat, socat,
