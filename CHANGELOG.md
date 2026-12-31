@@ -10,7 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - `ingest_scanner_output` stores the address that httpx reports in `host_ip` as the service's IP (#856). Since httpx 1.7.3 the `host` field holds the host name, and that was stored as the IP. Output of older versions still works, and a service with no address in the output is imported without an IP. Importing output that has the address again corrects services stored with a host name.
-- The **Add MCP server** form takes one argument per line, so an argument can contain spaces. It split them at every space, and `--dir "/my path"` reached the server as three arguments with the quotes still in them. An environment line that is not `KEY=value` is now named and nothing is saved; it was dropped without a message. (#886)
+- The **Add MCP server** form takes one argument per line, so an argument can contain spaces. It split them at every space, and `--dir "/my path"` reached the server as three arguments with the quotes still in them. A server saved that way keeps the split arguments: delete it and add it again. An environment line that is not `KEY=value` is now named and nothing is saved; it was dropped without a message. (#886)
 
 ## [0.16.0] - 2026-12-30
 
