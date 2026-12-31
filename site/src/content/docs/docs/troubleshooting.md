@@ -11,7 +11,7 @@ description: Fixes for the errors people hit most often when setting up ARTEX.
 artex-cc health --pg "postgres://localhost/ccartex"
 ```
 
-When the address does not answer at all, as behind a firewall or with a wrong port, `serve` and `init` give up after 10 seconds. For a database that needs longer, set `connect_timeout` in the DSN, in seconds: `postgres://db.example/ccartex?connect_timeout=30`.
+When the address does not answer at all, as behind a firewall, `serve` and `init` give up after 10 seconds. For a database that needs longer, set `connect_timeout` in the DSN, in seconds: `postgres://db.example/ccartex?connect_timeout=30`. `0` means the 10 seconds, not no limit. With several addresses, each one gets that time.
 
 ## `failed to load engagement config`
 

@@ -63,6 +63,10 @@ func extractHost(dsn string) string {
 // the same time on a busy host.
 const startConnectTimeout = 10 * time.Second
 
+// ensureDatabaseTimeout bounds the use of the postgres database, which a pooler
+// can accept and then never answer for.
+const ensureDatabaseTimeout = 20 * time.Second
+
 // connConfig parses dsn, with timeout as its connect_timeout unless it sets one.
 func connConfig(dsn string, timeout time.Duration) (*pgx.ConnConfig, error) {
 	cfg, err := pgx.ParseConfig(dsn)
@@ -76,10 +80,6 @@ func connConfig(dsn string, timeout time.Duration) (*pgx.ConnConfig, error) {
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	if err := ensureDatabase(ctx, dsn); pgconn.Timeout(err) {
-		return nil, fmt.Errorf("ping: %w", err)
-	}
-
 	cfg, err := connConfig(dsn, startConnectTimeout)
 	if err != nil {
 		return nil, err
@@ -90,7 +90,15 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 
-	if err := sqlDB.PingContext(ctx); err != nil {
+	err = sqlDB.PingContext(ctx)
+	var refusal *pgconn.PgError
+	if errors.As(err, &refusal) {
+		// Tried again whatever ensureDatabase says, since another process can
+		// have created the database meanwhile.
+		_ = ensureDatabase(ctx, dsn)
+		err = sqlDB.PingContext(ctx)
+	}
+	if err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("ping: %w", err)
 	}
@@ -168,6 +176,8 @@ func (s *Store) CreateEngagement(ctx context.Context, goal, description string) 
 }
 
 func ensureDatabase(ctx context.Context, dsn string) error {
+	ctx, cancel := context.WithTimeout(ctx, ensureDatabaseTimeout)
+	defer cancel()
 	u, err := url.Parse(dsn)
 	if err != nil {
 		return nil
