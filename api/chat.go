@@ -403,6 +403,9 @@ func (a *API) handleConversationStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, ev := range events {
+			if a.streams.Err() != nil {
+				return
+			}
 			var head struct {
 				Seq int64 `json:"seq"`
 			}

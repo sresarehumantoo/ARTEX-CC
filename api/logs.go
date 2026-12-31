@@ -262,6 +262,9 @@ func (a *API) handleLogStream(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		for _, e := range a.logs.Entries(after, level) {
+			if a.streams.Err() != nil {
+				return
+			}
 			after = e.Seq
 			if data, err := json.Marshal(e); err == nil {
 				fmt.Fprintf(w, "id: %d\ndata: %s\n\n", e.Seq, data)

@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SREsAreHumanToo/ARTEX-CC/internal/httpserver"
 )
 
 // openStream returns the stream at url once the server has begun it.
@@ -81,7 +85,7 @@ func TestChatStreamSendsEverythingToASlowClient(t *testing.T) {
 func TestLogStreamSendsEverythingToASlowClient(t *testing.T) {
 	a := newTestAPI(&mockStore{})
 	srv := httptest.NewServer(a.Handler())
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	a.logs.add(LogEntry{Level: "info", Message: "before"})
 	r := openStream(t, srv.URL+"/api/logs/stream?level=warn")
 	const lines = logBufferSize - 100
@@ -123,7 +127,7 @@ func TestLogStreamAfterARestart(t *testing.T) {
 func TestEventStreamEndsForAClientThatFallsBehind(t *testing.T) {
 	a := newTestAPI(&mockStore{})
 	srv := httptest.NewServer(a.Handler())
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	r := openStream(t, srv.URL+"/api/events")
 	const sent = 400
 	for i := range sent {
@@ -147,5 +151,59 @@ func TestEventStreamEndsForAClientThatFallsBehind(t *testing.T) {
 		if ev.Data.I != want {
 			t.Fatalf("got event %d, want %d", ev.Data.I, want)
 		}
+	}
+}
+
+// internal/httpserver gives each piece of a response its own write deadline, so
+// a client that keeps reading slowly is not cut off by one.
+func TestStreamsEndForASlowReader(t *testing.T) {
+	_, a := newChatTestServer(t, nil)
+	c, err := a.chat.Create(CreateConversationRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("x", 60<<10)
+	for range 200 {
+		emitChatEvent(a.chat, a.hub, c.ID, ChatEvent{Kind: ChatKindText, Text: pad})
+		a.logs.add(LogEntry{Level: "info", Message: "line", Attrs: map[string]any{"pad": pad}})
+	}
+	for _, path := range []string{"/api/conversations/" + c.ID + "/stream?last_event_id=0", "/api/logs/stream?after=0"} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended := make(chan struct{})
+		mux := http.NewServeMux()
+		a.registerChatRoutes(mux)
+		mux.HandleFunc("GET /api/logs/stream", a.handleLogStream)
+		srv := httpserver.New("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(ended)
+			mux.ServeHTTP(w, r)
+		}))
+		go func() { _ = srv.Serve(ln) }()
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Small, so that the server's writes go on at the pace of the reads.
+		_ = conn.(*net.TCPConn).SetReadBuffer(32 << 10)
+		fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n", path)
+		go func() {
+			for buf := make([]byte, 15<<10); ; time.Sleep(50 * time.Millisecond) {
+				if _, err := io.ReadFull(conn, buf); err != nil {
+					return
+				}
+			}
+		}()
+		time.Sleep(2500 * time.Millisecond)
+		a.EndStreams()
+		select {
+		case <-ended:
+		case <-time.After(3 * time.Second):
+			t.Errorf("%s still open 3 seconds after EndStreams", path)
+		}
+		srv.Close()
+		conn.Close()
+		a.streams, a.endStreams = context.WithCancel(context.Background())
 	}
 }
