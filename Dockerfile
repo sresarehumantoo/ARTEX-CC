@@ -100,6 +100,7 @@ RUN set -eux; \
     && chmod +x /usr/local/bin/ffuf \
     && setcap cap_net_raw+eip /usr/bin/nmap \
     && sed -i '/^local nmap = require "nmap";$/a _G.nmap = nmap;' /usr/share/nmap/nse_main.lua \
+    && grep -q '^_G.nmap = nmap;$' /usr/share/nmap/nse_main.lua \
     && apk del .pentest-build-deps \
     && rm -rf /root/.cache /root/.cargo /tmp/*
 # Executors run Python with PYTHONPYCACHEPREFIX here, so it never reads a
