@@ -602,6 +602,16 @@ func cmdServe(args []string) {
 	}
 	initServeLogging(os.Stderr, format, *debug)
 
+	// A start that cannot listen must not change anything, so open the port
+	// before the database.
+	var ln net.Listener
+	if !*stdio {
+		if ln, err = net.Listen("tcp", *listen); err != nil {
+			slog.Error("http server failed", "err", err)
+			os.Exit(1)
+		}
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
@@ -1158,12 +1168,8 @@ func cmdServe(args []string) {
 			Egress:       egress,
 		})
 		errCh := make(chan error, 1)
-		if ln, err := net.Listen("tcp", *listen); err != nil {
-			errCh <- err
-		} else {
-			runner.SettleInterrupted()
-			go func() { errCh <- httpServer.Serve(ln) }()
-		}
+		runner.SettleInterrupted()
+		go func() { errCh <- httpServer.Serve(ln) }()
 
 		slog.Info("serving", "addr", *listen, "web", true, "allowed_hosts", hosts)
 		select {
@@ -1184,7 +1190,7 @@ func cmdServe(args []string) {
 		middleware := listenMiddleware(srv, loadIdentitySigner(*dataDir), listenToken)
 		middleware = append(middleware, loopbackHostOnly(hosts), api.SecurityHeaders)
 		slog.Info("serving", "addr", *listen, "mcp_auth", listenToken != "", "allowed_hosts", hosts)
-		if err := srv.ServeHTTP(ctx, *listen, middleware...); err != nil && ctx.Err() == nil {
+		if err := srv.Serve(ctx, ln, middleware...); err != nil && ctx.Err() == nil {
 			slog.Error("http server failed", "err", err)
 			failed = true
 		}
