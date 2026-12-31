@@ -20,7 +20,8 @@ import (
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 	"github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 var _ tools.Store = (*Store)(nil)
@@ -57,13 +58,33 @@ func extractHost(dsn string) string {
 	return u.Hostname()
 }
 
-func Open(ctx context.Context, dsn string) (*Store, error) {
-	_ = ensureDatabase(dsn)
+// startConnectTimeout bounds each connection attempt of Open when the DSN sets
+// no connect_timeout. It leaves room for a database container that starts at
+// the same time on a busy host.
+const startConnectTimeout = 10 * time.Second
 
-	sqlDB, err := sql.Open("pgx", dsn)
+// connConfig parses dsn, with timeout as its connect_timeout unless it sets one.
+func connConfig(dsn string, timeout time.Duration) (*pgx.ConnConfig, error) {
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
+	if cfg.ConnectTimeout == 0 {
+		cfg.ConnectTimeout = timeout
+	}
+	return cfg, nil
+}
+
+func Open(ctx context.Context, dsn string) (*Store, error) {
+	if err := ensureDatabase(ctx, dsn); pgconn.Timeout(err) {
+		return nil, fmt.Errorf("ping: %w", err)
+	}
+
+	cfg, err := connConfig(dsn, startConnectTimeout)
+	if err != nil {
+		return nil, err
+	}
+	sqlDB := stdlib.OpenDB(*cfg)
 	sqlDB.SetMaxOpenConns(32)
 	sqlDB.SetMaxIdleConns(32)
 	sqlDB.SetConnMaxLifetime(30 * time.Minute)
@@ -76,11 +97,11 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 
 	s := &Store{DB: sqlDB}
 
-	err = withSchemaMigrationLock(context.Background(), sqlDB, func(conn *sql.Conn) error {
-		if err := applySchema(context.Background(), conn); err != nil {
+	err = withSchemaMigrationLock(ctx, sqlDB, func(conn *sql.Conn) error {
+		if err := applySchema(ctx, conn); err != nil {
 			return fmt.Errorf("apply schema: %w", err)
 		}
-		if err := applyMigrations(context.Background(), conn, migrationsFS()); err != nil {
+		if err := applyMigrations(ctx, conn, migrationsFS()); err != nil {
 			return fmt.Errorf("apply migrations: %w", err)
 		}
 		return nil
@@ -146,7 +167,7 @@ func (s *Store) CreateEngagement(ctx context.Context, goal, description string) 
 	return taskID, explorationID, nil
 }
 
-func ensureDatabase(dsn string) error {
+func ensureDatabase(ctx context.Context, dsn string) error {
 	u, err := url.Parse(dsn)
 	if err != nil {
 		return nil
@@ -157,18 +178,19 @@ func ensureDatabase(dsn string) error {
 	}
 	adminDSN := *u
 	adminDSN.Path = "/postgres"
-	admin, err := sql.Open("pgx", adminDSN.String())
+	cfg, err := connConfig(adminDSN.String(), startConnectTimeout)
 	if err != nil {
 		return nil
 	}
+	admin := stdlib.OpenDB(*cfg)
 	defer admin.Close()
-	if err := admin.Ping(); err != nil {
-		return nil
+	if err := admin.PingContext(ctx); err != nil {
+		return err
 	}
 	var exists bool
-	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
+	_ = admin.QueryRowContext(ctx, `SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
 	if !exists {
-		if _, err := admin.Exec("CREATE DATABASE " + pgx.Identifier{dbName}.Sanitize()); err != nil { //nolint:gosec // dbName is quoted with pgx.Identifier.Sanitize; DDL cannot take bind parameters
+		if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+pgx.Identifier{dbName}.Sanitize()); err != nil { //nolint:gosec // dbName is quoted with pgx.Identifier.Sanitize; DDL cannot take bind parameters
 			return fmt.Errorf("create database %q: %w", dbName, err)
 		}
 	}
