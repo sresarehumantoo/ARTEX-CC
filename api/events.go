@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -141,6 +142,19 @@ func (a *API) flushChanges() {
 // that the session they were opened with is still live.
 var sseKeepaliveEvery = 15 * time.Second
 
+// EndStreams ends every open event stream, and new ones at once, since the
+// HTTP server waits for them when it stops.
+func (a *API) EndStreams() { a.endStreams() }
+
+// limitLastWrite gives a stream's client a second to take what is being
+// written when EndStreams runs, so one that does not read cannot hold up the
+// stop. The returned function ends the watch.
+func (a *API) limitLastWrite(w http.ResponseWriter) func() bool {
+	return context.AfterFunc(a.streams, func() {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Second))
+	})
+}
+
 func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -151,6 +165,8 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+
+	defer a.limitLastWrite(w)()
 
 	ch, unsubscribe := a.hub.Subscribe(globalTopic)
 	defer unsubscribe()
@@ -164,6 +180,8 @@ func (a *API) handleSSE(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-a.streams.Done():
 			return
 		case msg := <-ch:
 			w.Write([]byte("data: "))

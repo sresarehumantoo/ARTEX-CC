@@ -22,7 +22,8 @@
 services:
   artex:
     # On exit serve finishes a running fetch and stores what it holds, since the
-    # server has dropped those callbacks. Docker would kill it after 10 seconds.
+    # server has dropped those callbacks. That can take longer than the 60
+    # seconds docker-compose.yml allows.
     stop_grace_period: 90s
     environment:
       # The interactsh server to use, e.g. https://oob.example.com, and the

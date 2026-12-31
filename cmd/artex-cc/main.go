@@ -452,8 +452,8 @@ func loadIdentitySigner(dataDir string) *identity.Signer {
 }
 
 // webMCPHandler is /mcp under --web: bearer auth, then identity.
-func webMCPHandler(srv *mcpserver.Server, token string, signer *identity.Signer) http.Handler {
-	return bearerAuth(token, srv.IdentityMiddleware(signer)(srv.ReleaseOnSessionEnd(srv.StreamableHTTP())))
+func webMCPHandler(srv *mcpserver.Server, transport http.Handler, token string, signer *identity.Signer) http.Handler {
+	return bearerAuth(token, srv.IdentityMiddleware(signer)(srv.ReleaseOnSessionEnd(transport)))
 }
 
 // listenMiddleware is the ServeHTTP middleware for plain --listen. ServeHTTP
@@ -1138,9 +1138,12 @@ func cmdServe(args []string) {
 			failed = true
 		}
 	} else if *webUI {
-		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
+		transport := srv.StreamableHTTP()
+		mcpHandler := webMCPHandler(srv, transport, mcpToken, webIdentity)
 		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
 		httpServer := httpserver.New(*listen, handler)
+		httpServer.RegisterOnShutdown(restAPI.EndStreams)
+		httpServer.RegisterOnShutdown(func() { transport.CloseSessions(context.Background()) })
 		proxyShown := ""
 		if t != nil {
 			proxyShown = publicProxy(t.Addr())

@@ -54,7 +54,7 @@ func mountPaths(t *testing.T, dataDir string) []mountPath {
 		t.Fatal(err)
 	}
 	web := mcpserver.New(holderRegistry())
-	ts := httptest.NewServer(webMCPHandler(web, mountToken, signer))
+	ts := httptest.NewServer(webMCPHandler(web, web.StreamableHTTP(), mountToken, signer))
 	t.Cleanup(ts.Close)
 	addr := serveListen(t, mcpserver.New(holderRegistry()), signer, mountToken)
 	return []mountPath{
