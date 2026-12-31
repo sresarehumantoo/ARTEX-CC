@@ -72,6 +72,7 @@ function Exchanges(detailHeight: DetailHeight) {
   const debouncedRespMin = useDebounced(respMin)
   const debouncedRespMax = useDebounced(respMax)
   const debouncedIdentity = useDebounced(identity)
+  const statusUnfinished = /^[1-5][\dx]?$/i.test(debouncedStatus.trim())
   const bodyTooShort = bodySearch && debouncedQuery !== '' && [...debouncedQuery.trim()].length < 3
   const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -89,7 +90,7 @@ function Exchanges(detailHeight: DetailHeight) {
     () => ({
       host: debouncedHost,
       method,
-      status: debouncedStatus,
+      status: statusUnfinished ? '' : debouncedStatus,
       query: bodySearch ? '' : debouncedQuery,
       body: bodySearch && !bodyTooShort ? debouncedQuery : '',
       respMin: debouncedRespMin,
@@ -101,7 +102,7 @@ function Exchanges(detailHeight: DetailHeight) {
       page,
       size: PAGE_SIZE,
     }),
-    [debouncedHost, method, debouncedStatus, debouncedQuery, bodySearch, bodyTooShort, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
+    [debouncedHost, method, debouncedStatus, statusUnfinished, debouncedQuery, bodySearch, bodyTooShort, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
   )
 
   const { data, error, refetch } = useTraffic(filters)
@@ -262,6 +263,9 @@ function Exchanges(detailHeight: DetailHeight) {
             </div>
           </div>
         </div>
+        {statusUnfinished && (
+          <p role="status" className="text-xs text-muted-foreground">Type a whole status, such as 404 or 4xx.</p>
+        )}
         {bodyTooShort && (
           <p role="status" className="text-xs text-muted-foreground">Type at least 3 characters to search bodies.</p>
         )}

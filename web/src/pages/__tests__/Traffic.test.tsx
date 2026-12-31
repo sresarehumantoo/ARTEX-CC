@@ -92,10 +92,23 @@ describe('Traffic', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('body='))).toHaveLength(1)
   })
 
+  it('filters by status once it is whole', async () => {
+    const fetchMock = stubTraffic(() => new Response('{}', { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic()
+    const status = await screen.findByLabelText('Status codes')
+    await user.type(status, '4x')
+    expect(await screen.findByText('Type a whole status, such as 404 or 4xx.')).toBeInTheDocument()
+    await user.type(status, 'x')
+    await waitFor(() => expect(String(fetchMock.mock.lastCall![0])).toContain('status=4xx'))
+    expect(screen.queryByText('Type a whole status, such as 404 or 4xx.')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('status='))).toHaveLength(1)
+  })
+
   it('says why a filter was refused', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ error: 'status "4x" is not a code' }), { status: 400 }))))
-    renderTraffic('/traffic?status=4x')
-    expect(await screen.findByText('Failed to load traffic: status "4x" is not a code (400)')).toBeInTheDocument()
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ error: 'status "4y" is not a code' }), { status: 400 }))))
+    renderTraffic('/traffic?status=4y')
+    expect(await screen.findByText('Failed to load traffic: status "4y" is not a code (400)')).toBeInTheDocument()
   })
 
   it('reports an exchange that cannot be loaded', async () => {
