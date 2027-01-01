@@ -185,6 +185,10 @@ The recording proxy does not relay to destinations internal to ARTEX: the databa
 
 A `502` with `ARTEX recording proxy could not resolve` means the proxy could not look up the name to check it, so it did not connect. Check DNS on the `serve` host.
 
+## The proxy answers `502` with `ARTEX recording proxy: the request to ... failed`
+
+The target closed the connection, or sent an answer that the proxy cannot read, and the text ends with the reason. The request is not recorded, and the next one to the host is tried and recorded as usual. The proxy is stricter than `curl` or a browser: a target that always sends such an answer, for example one with `Transfer-Encoding: identity`, cannot be tested through it. Start `serve` with the [SOCKS5 listener](/docs/configuration/#socks5-listener), which is off by default, and send those requests through it, as in `curl --proxy socks5h://127.0.0.1:1080 URL`. It relays any answer and records the bytes of the connection, which for HTTPS are the encrypted ones, so keep the output as evidence with `capture_command_output`. `curl` itself refuses some answers, such as a header line without a colon; those need a client that shows the raw bytes. A `502` without a text means that the proxy could not connect to the target, or that the request had a body of 5 MiB or more.
+
 ## Agents' commands fail behind a VPN, or a firewall rule of yours blocks them
 
 [Executor egress](/docs/web-ui/#executor-egress) returns the traffic it allows to the rest of `OUTPUT` instead of accepting it, so a rule of yours or of a VPN container whose network namespace `artex` shares (`network_mode: "container:<vpn>"`) can still block it. That is intended: a VPN kill switch keeps covering executors' traffic while the tunnel is down. When commands fail with the tunnel up, check that the VPN container's rules let out the container's traffic to the targets and to the nameservers in `/etc/resolv.conf` (`iptables -S OUTPUT` in the VPN container), and that `artex` was restarted after the VPN container was last recreated. A VPN on the host needs nothing of this.
