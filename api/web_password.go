@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -254,10 +255,14 @@ func (p WebPassword) matches(hash string) bool {
 
 // UsePasswordFile makes p, read from path, the web UI password in place of a
 // setup token, and refuses password changes in the web UI. It reports whether
-// p replaced another password, which ends every session.
+// p replaced another password, which ends every session. The file decides the
+// password whatever auth.json held, so it also replaces one that cannot be read.
 func (a *API) UsePasswordFile(p WebPassword, path string) (replaced bool, err error) {
 	defer a.lockAuth()()
 	a.passwordFile = true
+	if _, err := a.readAuth(); err != nil {
+		slog.Warn("replacing the web UI login file, which ends every session", "err", err)
+	}
 	cfg, ok := a.loadAuth()
 	if !ok || !p.matches(cfg.PasswordHash) {
 		hash, err := p.Hash()
@@ -284,6 +289,12 @@ func SetWebPassword(dataDir string, p WebPassword) (passwordFile string, err err
 	}
 	a := &API{files: NewFileStore(dataDir)}
 	unlock, err := a.files.Lock(authLockFile)
+	if errors.Is(err, os.ErrPermission) {
+		// A serve that once ran as another user left both files to that user.
+		if err = a.files.Delete(authLockFile); err == nil {
+			unlock, err = a.files.Lock(authLockFile)
+		}
+	}
 	if err != nil {
 		return "", err
 	}

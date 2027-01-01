@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/term"
@@ -62,6 +63,23 @@ func runWebPassword(args []string, getenv func(string) string, stdin io.Reader, 
 		fmt.Fprintf(stderr, "warning: serve last took the password from %s. If %s is still set for it, the next start puts that one back: change the file as well.\n", passwordFile, webPasswordFileEnv)
 	}
 	return 0
+}
+
+// resetPasswordCommand is how to run web-password for dataDir. In a container
+// whose serve does not start there is nothing to exec into.
+func resetPasswordCommand(dataDir, container string, running bool) string {
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
+	prefix := "artex-cc"
+	switch {
+	case container == "":
+	case running:
+		prefix = container + " compose exec artex artex-cc"
+	default:
+		prefix = container + " compose run --rm --no-deps --entrypoint artex-cc artex"
+	}
+	return prefix + " web-password --data " + dataDir
 }
 
 func readNewWebPassword(stdin io.Reader, stderr io.Writer) (api.WebPassword, error) {
