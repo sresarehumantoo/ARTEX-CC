@@ -161,6 +161,7 @@ Authelia's access control rules do not apply to this client; `authorization_poli
 - **Removing or blocking someone at the provider only stops new sign-ins.** ARTEX does not hear of it, so a session they have goes on for up to 12 hours. To end it at once, take their entry off the allow list and restart `serve`. With a `group:` entry that others need, set a new password instead, which ends everyone's session.
 - While the provider is down, `serve` starts and the password works. Nobody can sign in through the provider, and existing sessions go on.
 - After 10 sign-ins that failed from one address, or 15 from all addresses, single sign-on waits until their 15 minutes are over, so that nobody can use up the provider's limit on ARTEX's requests. Behind a [reverse proxy](#behind-a-reverse-proxy) every client has the proxy's address and shares its 10. The password and existing sessions are not affected, and an address that signed in before is not held by the limit of 15.
+- When a browser repeats the last step of a sign-in within 10 seconds, as Firefox can do behind Authelia's forward auth, the repeat gets the same result: one session, and one attempt toward the limit.
 - A browser can have four sign-ins under way at once, for example in several tabs, each for 10 minutes.
 - `/mcp` and the recording proxy keep their own credentials and accept neither these sessions nor the provider's tokens. ARTEX does not read `Remote-User` or similar headers, so a proxy that signs people in can stand in front but does not replace the login.
 
