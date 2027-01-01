@@ -260,6 +260,26 @@ docker compose exec artex artex-cc web-password --data /app/data
 
 It asks for the password twice, or reads it from stdin (`docker compose exec -T`). When the password comes from a [password file](/docs/web-ui/#password-file), change that file and restart instead.
 
+## `serve` refuses to start: `the web UI login file auth.json cannot be used`
+
+`auth.json` in the data directory holds the hash of the web UI password. It is there, but it is empty, damaged or not readable for the user `serve` runs as, so `serve` cannot tell which password applies and does not offer the first setup again. The log line after the error shows the command that sets a new password, which also replaces the file:
+
+```sh
+artex-cc web-password --data DIR
+```
+
+With Docker, the container restarts over and over, so use a new one. The `artex` service then starts by itself:
+
+```sh
+docker compose run --rm --no-deps --entrypoint artex-cc artex web-password --data /app/data
+```
+
+To keep the old password instead, restore `auth.json` from a backup or, if its owner is wrong, give it back to the user `serve` runs as. When this happens while `serve` runs, every session ends and the login page says that the server cannot read its login file; `docker compose exec artex artex-cc web-password --data /app/data` works then.
+
+## `serve` refuses to start: `ARTEX_AUTH=... is not a boolean`
+
+Use `1`, `true`, `yes` or `on` to require a password, and `0`, `false`, `no`, `off` or an empty value for the default. Older versions read `yes`, `on` and any value they did not know as off.
+
 ## `serve` refuses to start: `ARTEX_WEB_PASSWORD_FILE`
 
 The [password file](/docs/web-ui/#password-file) cannot be used, and `serve` does not start without the password you declared. The message says why:
