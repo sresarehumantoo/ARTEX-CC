@@ -60,6 +60,12 @@ services:
       # A file in the container with the web UI password or its bcrypt hash,
       # in place of the setup token. Mount it with mode 0600.
       ARTEX_WEB_PASSWORD_FILE: ${ARTEX_WEB_PASSWORD_FILE:-}
+      # Single sign-on through an OpenID Connect provider, off while all are
+      # empty. The client secret is a file in the container with mode 0600.
+      ARTEX_OIDC_ISSUER: ${ARTEX_OIDC_ISSUER:-}
+      ARTEX_OIDC_CLIENT_ID: ${ARTEX_OIDC_CLIENT_ID:-}
+      ARTEX_OIDC_CLIENT_SECRET_FILE: ${ARTEX_OIDC_CLIENT_SECRET_FILE:-}
+      ARTEX_OIDC_ALLOW: ${ARTEX_OIDC_ALLOW:-}
       # Empty keeps the bearer generated once into /app/data/mcp-token.
       ARTEX_MCP_TOKEN: ${ARTEX_MCP_TOKEN:-}
       # Empty means unset for each of these: generated proxy credentials in

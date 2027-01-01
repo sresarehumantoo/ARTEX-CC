@@ -22,6 +22,7 @@ type webInfo struct {
 	PasswordSet  bool
 	SetupToken   string
 	PasswordFile string
+	SSO          string
 	DataDir      string
 	ProxyAddr    string
 	Container    string // "docker", "podman" or "" outside a container
@@ -119,6 +120,9 @@ func printWebInfo(w io.Writer, i webInfo) {
 	default:
 		fmt.Fprintln(w, "  Log in:       no password or setup token (login off, or server not started)")
 	}
+	if i.SSO != "" {
+		fmt.Fprintf(w, "  Or log in:    with single sign-on at %s, once a password is set\n", i.SSO)
+	}
 	fmt.Fprintf(w, "  MCP:          %s/mcp  (bearer in %s)\n", i.URL, filepath.Join(data, "mcp-config.json"))
 	if i.ProxyAddr != "" {
 		creds := ""
@@ -188,6 +192,7 @@ func cmdWebInfo(args []string) {
 		PasswordSet:  passwordSet,
 		SetupToken:   token,
 		PasswordFile: os.Getenv(webPasswordFileEnv),
+		SSO:          os.Getenv(api.OIDCIssuerEnv),
 		DataDir:      *dataDir,
 		ProxyAddr:    os.Getenv("ARTEX_PUBLIC_PROXY"),
 		Container:    containerRuntime(),

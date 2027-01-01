@@ -503,11 +503,12 @@ func loopbackHostOnly(allowed []string) func(http.Handler) http.Handler {
 	}
 }
 
-func webHandler(mcp, restAPI http.Handler, runnerHook http.Handler) http.Handler {
+func webHandler(mcp, restAPI, runnerHook, oidc http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcp)
 	mux.Handle("/runner/pretooluse", runnerHook)
 	mux.Handle("/api/", restAPI)
+	mux.Handle("/oidc/", oidc)
 	mux.Handle("/", web.Handler())
 	return api.SecurityHeaders(mux)
 }
@@ -592,12 +593,22 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 	}
+	var oidc *api.OIDCConfig
+	if *webUI && !*stdio {
+		if oidc, err = api.ReadOIDCConfig(os.Getenv, hosts, execCfg); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+	}
 	authOn, err := authEnv(os.Getenv("ARTEX_AUTH"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 	webAuth := webAuthReason(*authFlag || authOn || passwordFile != "", *listen, hosts, execCfg.Drop || shellCfg.Enabled)
+	if webAuth == "" && oidc != nil {
+		webAuth = api.OIDCIssuerEnv + " set"
+	}
 
 	var listenToken string
 	if !*stdio && !*webUI {
@@ -1012,7 +1023,13 @@ func cmdServe(args []string) {
 			return taskID
 		})
 		runner.SetUserConfig(envEnabled("ARTEX_CHAT_USER_CONFIG"))
-		runner.SetSecretFiles(passwordFile)
+		secretFiles := []string{passwordFile}
+		if oidc != nil {
+			secretFiles = append(secretFiles, oidc.SecretFile)
+			apiOpts = append(apiOpts, api.WithOIDC(oidc))
+			slog.Info("web UI single sign-on is on", "issuer", oidc.Issuer, "redirect_url", oidc.RedirectURL)
+		}
+		runner.SetSecretFiles(secretFiles...)
 		chatTools, err := api.ParseChatAllowedTools(os.Getenv("ARTEX_CHAT_ALLOWED_TOOLS"))
 		if err != nil {
 			slog.Error("invalid chat allowed tools", "err", err)
@@ -1064,6 +1081,10 @@ func cmdServe(args []string) {
 			apiOpts = append(apiOpts, api.WithScopeChanged(pscope.changed))
 		}
 		restAPI = api.New(s, t, engCfg.TaskID, engCfg.ExplorationID, apiOpts...)
+		if err := restAPI.EndStaleOIDCSessions(); err != nil {
+			slog.Error("ending web UI sessions that the single sign-on settings no longer allow failed", "err", err)
+			os.Exit(1)
+		}
 		if passwordFile != "" {
 			replaced, err := restAPI.UsePasswordFile(webPassword, passwordFile)
 			if err != nil {
@@ -1185,7 +1206,7 @@ func cmdServe(args []string) {
 		}
 	} else if *webUI {
 		mcpHandler := webMCPHandler(srv, mcpToken, webIdentity)
-		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler()))
+		handler := loopbackHostOnly(hosts)(webHandler(mcpHandler, restAPI.Handler(), restAPI.RunnerHookHandler(), restAPI.OIDCHandler()))
 		httpServer := httpserver.New(*listen, handler)
 		proxyShown := ""
 		if t != nil {
@@ -1199,6 +1220,7 @@ func cmdServe(args []string) {
 			PasswordSet:  passwordSet,
 			SetupToken:   setupToken,
 			PasswordFile: passwordFile,
+			SSO:          os.Getenv(api.OIDCIssuerEnv),
 			DataDir:      *dataDir,
 			ProxyAddr:    proxyShown,
 			Container:    containerRuntime(),

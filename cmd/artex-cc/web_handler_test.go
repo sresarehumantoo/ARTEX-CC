@@ -20,7 +20,7 @@ func TestWebHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(webHandler(mcp, restAPI.Handler(), http.NotFoundHandler()))
+	srv := httptest.NewServer(webHandler(mcp, restAPI.Handler(), http.NotFoundHandler(), restAPI.OIDCHandler()))
 	t.Cleanup(srv.Close)
 	addr := strings.TrimPrefix(srv.URL, "http://")
 

@@ -168,9 +168,10 @@ func TestServeUsesThePasswordFile(t *testing.T) {
 	defer cancel()
 	dir := passwordFileDir(t)
 	data, password, settings := filepath.Join(dir, "data"), filepath.Join(dir, "pw"), filepath.Join(dir, "settings")
-	claude := filepath.Join(dir, "claude")
+	claude, clientSecret := filepath.Join(dir, "claude"), filepath.Join(dir, "client-secret")
 	for path, content := range map[string]string{
-		password: "correct horse\n",
+		password:     "correct horse\n",
+		clientSecret: "s3cret",
 		claude: "#!" + sh + `
 while [ $# -gt 0 ]; do
 	if [ "$1" = --settings ]; then cat "$2" >"` + settings + `.tmp" && mv "` + settings + `.tmp" "` + settings + `"; fi
@@ -194,7 +195,10 @@ done
 	command := func(args string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeUsesThePasswordFile$")
 		cmd.Env = append(os.Environ(), "ARTEX_PG="+dsn, "ARTEX_TEST_SERVE_ARGS="+args+" --data "+data,
-			"ARTEX_WEB_PASSWORD_FILE="+password, "ARTEX_AUTH=", "ARTEX_ALLOWED_HOSTS=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off")
+			"ARTEX_WEB_PASSWORD_FILE="+password, "ARTEX_AUTH=", "ARTEX_ALLOWED_HOSTS=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off",
+			// Nothing answers there: a provider that is down must not matter.
+			"ARTEX_OIDC_ISSUER=http://127.0.0.1:1", "ARTEX_OIDC_CLIENT_ID=artex-cc", "ARTEX_OIDC_CLIENT_SECRET_FILE="+clientSecret,
+			"ARTEX_OIDC_ALLOW=sub:x", "ARTEX_PUBLIC_URL=http://"+addr)
 		return cmd
 	}
 	if out, err := command("init --goal password-file").CombinedOutput(); err != nil {
@@ -209,7 +213,7 @@ done
 	t.Cleanup(func() {
 		_ = serve.Process.Kill()
 		_ = serve.Wait()
-		if out := stderr.String(); t.Failed() || strings.Contains(out, "correct horse") || strings.Contains(out, "etup token") {
+		if out := stderr.String(); t.Failed() || strings.Contains(out, "correct horse") || strings.Contains(out, "s3cret") || strings.Contains(out, "etup token") {
 			t.Errorf("serve: %s", out)
 		}
 	})
@@ -250,6 +254,10 @@ done
 		t.Errorf("after the login: %d %s", code, body)
 	}
 
+	if code, _ := call("GET", "/mcp", ""); code != http.StatusUnauthorized {
+		t.Errorf("/mcp with a web UI session: %d", code)
+	}
+
 	code, body := call("POST", "/api/conversations", `{}`)
 	var conv struct {
 		ID string `json:"id"`
@@ -261,8 +269,10 @@ done
 	for {
 		got, err := os.ReadFile(settings)
 		if err == nil {
-			if !strings.Contains(string(got), "Read(/"+password+")") {
-				t.Errorf("claude's file tools may read the password file: %s", got)
+			for _, file := range []string{password, clientSecret} {
+				if !strings.Contains(string(got), "Read(/"+file+")") {
+					t.Errorf("claude's file tools may read %s: %s", file, got)
+				}
 			}
 			break
 		}
