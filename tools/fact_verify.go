@@ -2,8 +2,10 @@ package tools
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -44,6 +46,29 @@ func findQuote(text, evidence string) (found, byNUL bool) {
 
 func withoutNUL(evidence string) string {
 	return strings.ReplaceAll(normalizeQuote(evidence), visibleNUL, "")
+}
+
+var writtenOut = regexp.MustCompile(`\\x\{[0-9A-Fa-f]{2}(?: [0-9A-Fa-f]{2})*\}`)
+
+// readBack returns quote with what printableBytes wrote out as the bytes it
+// stands for, in the form of exactText.
+func readBack(quote string) string {
+	return exactText(writtenOut.ReplaceAllStringFunc(quote, func(m string) string {
+		b, _ := hex.DecodeString(strings.ReplaceAll(m[3:len(m)-1], " ", ""))
+		return string(b)
+	}))
+}
+
+// exactText is normalizeQuote with the case of ASCII letters only and every
+// other byte kept, so that a part of a character matches no other character.
+func exactText(s string) string {
+	b := []byte(strings.Join(strings.Fields(s), " "))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // factVerified reports whether a fact may prove a goal: its evidence quote was
@@ -153,6 +178,14 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 				return errResult(fmt.Sprintf("traffic %q: %s", trafficID, err.Error())), nil
 			}
 			found, byNUL := findQuote(text, evidence)
+			if !found && writtenOut.MatchString(evidence) {
+				// The quote may hold characters as traffic_get writes them out.
+				exact, whole := readBack(evidence), exactText(text)
+				if len(strings.NewReplacer(visibleNUL, "", "\x00", "").Replace(exact)) < minEvidenceQuote {
+					return errResult(tooShort), nil
+				}
+				found = strings.Contains(whole, exact) || strings.Contains(whole, strings.ReplaceAll(exact, visibleNUL, "\x00"))
+			}
 			if !found {
 				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (bodies stored as blobs are not searched)", factID, trafficID)), nil
 			}
