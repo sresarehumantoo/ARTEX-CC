@@ -46,6 +46,8 @@ type authSession struct {
 	Hash    string    `json:"hash"`
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires"`
+	// OIDC is nil for a login with the password.
+	OIDC *oidcLogin `json:"oidc,omitempty"`
 }
 
 func WithAuthRequired(required bool) Option {
@@ -129,14 +131,14 @@ func pruneSessions(sessions []authSession, now time.Time) []authSession {
 }
 
 // requestSession returns the live session the request's cookie names.
-func requestSession(r *http.Request, cfg AuthConfig, now time.Time) (authSession, bool) {
+func (a *API) requestSession(r *http.Request, cfg AuthConfig, now time.Time) (authSession, bool) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
 		return authSession{}, false
 	}
 	h := hashSessionToken(c.Value)
 	for _, s := range cfg.Sessions {
-		if s.Hash == h && s.live(now) {
+		if s.Hash == h && s.live(now) && (s.OIDC == nil || a.oidc.admits(*s.OIDC)) {
 			return s, true
 		}
 	}
@@ -166,12 +168,16 @@ func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token str
 }
 
 // startSession adds a new session to cfg, writes cfg and sets the session
-// cookie. The caller holds lockAuth.
-func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig) error {
+// cookie. login is nil for a login with the password. The caller holds
+// lockAuth.
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig, login *oidcLogin) error {
 	now := time.Now()
 	token, s, err := newSession(now)
 	if err != nil {
 		return err
+	}
+	if login != nil {
+		s.OIDC, s.Expires = login, now.Add(oidcSessionLifetime)
 	}
 	cfg.Sessions = pruneSessions(cfg.Sessions, now)
 	slices.SortFunc(cfg.Sessions, func(x, y authSession) int { return x.Created.Compare(y.Created) })
@@ -251,13 +257,13 @@ func (a *API) authMiddleware(next http.Handler) http.Handler {
 		now := time.Now()
 		var s authSession
 		if ok {
-			s, ok = requestSession(r, cfg, now)
+			s, ok = a.requestSession(r, cfg, now)
 		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		if sessionExpiry(s.Created, now).Sub(s.Expires) >= sessionRenewEvery {
+		if s.OIDC == nil && sessionExpiry(s.Created, now).Sub(s.Expires) >= sessionRenewEvery {
 			a.renewSession(w, r)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionHashKey{}, s.Hash)))
@@ -293,6 +299,7 @@ func (a *API) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{
 		"initialized":   err != nil || cfg.PasswordHash != "",
 		"auth_required": a.authRequired,
+		"oidc":          a.oidc != nil,
 	})
 }
 
@@ -416,7 +423,7 @@ func CheckLoginFile(dataDir string) error {
 func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string) bool {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err == nil {
-		err = a.startSession(w, r, AuthConfig{PasswordHash: string(hash)})
+		err = a.startSession(w, r, AuthConfig{PasswordHash: string(hash)}, nil)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -457,7 +464,7 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.authAttempts.refund(client)
-	if err := a.startSession(w, r, latest); err != nil {
+	if err := a.startSession(w, r, latest, nil); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -483,7 +490,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
-	s, live := requestSession(r, cfg, time.Now())
+	s, live := a.requestSession(r, cfg, time.Now())
 	if a.authRequired && !live {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return

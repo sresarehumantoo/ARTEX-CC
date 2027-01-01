@@ -63,6 +63,7 @@ type API struct {
 	setupToken   string
 	passwordFile bool
 	authAttempts attemptLimiter
+	oidc         *oidcClient
 }
 
 type Option func(*API)
