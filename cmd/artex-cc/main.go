@@ -610,9 +610,6 @@ func cmdServe(args []string) {
 		os.Exit(1)
 	}
 	webAuth := webAuthReason(*authFlag || authOn || passwordFile != "", *listen, hosts, execCfg.Drop || shellCfg.Enabled)
-	if webAuth == "" && oidc != nil {
-		webAuth = api.OIDCIssuerEnv + " set"
-	}
 
 	var listenToken string
 	if !*stdio && !*webUI {

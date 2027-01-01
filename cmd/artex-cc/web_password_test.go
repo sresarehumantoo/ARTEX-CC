@@ -195,10 +195,10 @@ done
 	command := func(args string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeUsesThePasswordFile$")
 		cmd.Env = append(os.Environ(), "ARTEX_PG="+dsn, "ARTEX_TEST_SERVE_ARGS="+args+" --data "+data,
-			"ARTEX_WEB_PASSWORD_FILE="+password, "ARTEX_AUTH=", "ARTEX_ALLOWED_HOSTS=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off",
+			"ARTEX_WEB_PASSWORD_FILE="+password, "ARTEX_AUTH=", "ARTEX_ALLOWED_HOSTS=artex.example.com", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off",
 			// Nothing answers there: a provider that is down must not matter.
-			"ARTEX_OIDC_ISSUER=http://127.0.0.1:1", "ARTEX_OIDC_CLIENT_ID=artex-cc", "ARTEX_OIDC_CLIENT_SECRET_FILE="+clientSecret,
-			"ARTEX_OIDC_ALLOW=sub:x", "ARTEX_PUBLIC_URL=http://"+addr)
+			"ARTEX_OIDC_ISSUER=https://127.0.0.1:1", "ARTEX_OIDC_CLIENT_ID=artex-cc", "ARTEX_OIDC_CLIENT_SECRET_FILE="+clientSecret,
+			"ARTEX_OIDC_ALLOW=sub:x", "ARTEX_PUBLIC_URL=https://artex.example.com")
 		return cmd
 	}
 	if out, err := command("init --goal password-file").CombinedOutput(); err != nil {

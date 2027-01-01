@@ -121,7 +121,11 @@ func printWebInfo(w io.Writer, i webInfo) {
 		fmt.Fprintln(w, "  Log in:       no password or setup token (login off, or server not started)")
 	}
 	if i.SSO != "" {
-		fmt.Fprintf(w, "  Or log in:    with single sign-on at %s, once a password is set\n", i.SSO)
+		once := ""
+		if !i.PasswordSet && i.PasswordFile == "" {
+			once = ", once a password is set"
+		}
+		fmt.Fprintf(w, "  Or log in:    with single sign-on at %s%s\n", i.SSO, once)
 	}
 	fmt.Fprintf(w, "  MCP:          %s/mcp  (bearer in %s)\n", i.URL, filepath.Join(data, "mcp-config.json"))
 	if i.ProxyAddr != "" {
