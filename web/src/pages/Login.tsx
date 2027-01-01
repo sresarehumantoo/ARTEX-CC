@@ -8,19 +8,28 @@ import { Spinner } from '../components/ui/spinner'
 import { checkAuthStatus, login } from '../lib/auth'
 import { authErrorText, SERVER_UNREACHABLE } from '../lib/authError'
 
+const SSO_ERRORS = new Map([
+  ['refused', 'Your account is not allowed to sign in here. Ask the operator of this server to add it.'],
+  ['unavailable', 'The sign-in provider cannot be reached. Try again later, or use the password.'],
+  ['failed', 'Single sign-on did not work. Try again. The server log has the reason.'],
+])
+
 export default function Login() {
   const navigate = useNavigate()
   const location = useLocation()
   const from = (location.state as { from?: string } | null)?.from ?? '/'
   const [password, setPassword] = useState('')
+  const ssoError = SSO_ERRORS.get(new URLSearchParams(location.search).get('sso') ?? '')
   const [error, setError] = useState('')
+  const [oidc, setOidc] = useState(false)
   const [loading, setLoading] = useState(false)
   const [checking, setChecking] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     checkAuthStatus()
-      .then(({ initialized, auth_required }) => {
+      .then(({ initialized, auth_required, oidc }) => {
+        setOidc(!!oidc)
         if (!auth_required) navigate('/', { replace: true })
         else if (!initialized) navigate('/setup', { replace: true })
       })
@@ -46,7 +55,7 @@ export default function Login() {
   if (checking) return <AuthChecking label="Checking sign-in status" />
 
   return (
-    <AuthShell title="Sign in" description="Enter your password to continue to ARTEX-CC.">
+    <AuthShell title="Sign in" description={oidc ? 'Use your password or single sign-on to continue to ARTEX-CC.' : 'Enter your password to continue to ARTEX-CC.'}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="password">Password</Label>
@@ -68,6 +77,14 @@ export default function Login() {
           {loading ? 'Signing in' : 'Sign in'}
         </Button>
       </form>
+      {oidc && (
+        <div className="flex flex-col gap-4">
+          {ssoError && <AuthError id="sso-error">{ssoError}</AuthError>}
+          <Button variant="outline" className="h-10 w-full" asChild>
+            <a href={`/oidc/login?next=${encodeURIComponent(from)}`}>Sign in with SSO</a>
+          </Button>
+        </div>
+      )}
     </AuthShell>
   )
 }

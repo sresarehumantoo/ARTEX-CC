@@ -66,6 +66,55 @@ describe('Login', () => {
   })
 })
 
+describe('Login with SSO', () => {
+  const ssoLink = () => screen.queryByRole('link', { name: 'Sign in with SSO' })
+
+  it('offers it beside the password only when the server has it', async () => {
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
+    renderAt('/login')
+    expect(await screen.findByLabelText('Password')).toHaveFocus()
+    expect(ssoLink()).toHaveAttribute('href', '/oidc/login?next=%2F')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('is absent without a provider, whatever the address says', async () => {
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: false })
+    renderAt('/login?sso=failed')
+    await screen.findByLabelText('Password')
+    expect(ssoLink()).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['refused', 'not allowed to sign in here'],
+    ['unavailable', 'or use the password'],
+    ['failed', 'The server log has the reason'],
+  ])('explains %s and leaves the password usable', async (reason, text) => {
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
+    renderAt(`/login?sso=${reason}`)
+    expect(await screen.findByRole('alert')).toHaveTextContent(text)
+    expect(screen.getByLabelText('Password')).toBeValid()
+  })
+
+  it.each(['Call+this+number', 'constructor', '__proto__'])('shows nothing for %s', async reason => {
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
+    renderAt(`/login?sso=${reason}`)
+    await screen.findByLabelText('Password')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('comes back to the page that asked for the login', async () => {
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/findings?id=3' } }]}>
+        <Login />
+      </MemoryRouter>,
+    )
+    await screen.findByLabelText('Password')
+    expect(ssoLink()).toHaveAttribute('href', '/oidc/login?next=%2Ffindings%3Fid%3D3')
+  })
+})
+
 describe('Setup', () => {
   beforeEach(() => checkAuthStatus.mockResolvedValue({ initialized: false, auth_required: true }))
 

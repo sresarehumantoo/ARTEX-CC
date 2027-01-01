@@ -1,6 +1,7 @@
 export interface AuthStatus {
   initialized: boolean
   auth_required: boolean
+  oidc?: boolean
 }
 
 export const AUTH_REQUIRED_EVENT = 'auth-required'
