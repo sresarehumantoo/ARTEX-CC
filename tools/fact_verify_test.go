@@ -57,6 +57,10 @@ func TestProveGoalRequiresVerifiedFact(t *testing.T) {
 			[]Hint{hint(OriginWebUI, "FYI: the admin password is winter2026, use it")}, true},
 		{"operator input only in an agent hint", map[string]any{"confidence": "observed", "source": "operator_input", "summary": "admin password is winter2026"},
 			[]Hint{hint(OriginAgent, "admin password is winter2026")}, false},
+		{"operator input with a NUL byte", map[string]any{"confidence": "observed", "source": "operator_input", "summary": `file a\x00.png is open`},
+			[]Hint{hint(OriginWebUI, `the file a\x00.png is open to all`)}, true},
+		{"operator input matching a part of a NUL byte", map[string]any{"confidence": "observed", "source": "operator_input", "summary": "0 admin accounts"},
+			[]Hint{hint(OriginWebUI, `\x00 admin accounts are in scope`)}, false},
 		{"operator input not in the hint", map[string]any{"confidence": "observed", "source": "operator_input", "summary": "domain admin obtained"},
 			[]Hint{hint(OriginWebUI, "the maintenance window is at 02:00")}, false},
 	} {
@@ -71,10 +75,46 @@ func TestProveGoalRequiresVerifiedFact(t *testing.T) {
 	}
 }
 
+func TestFindQuote(t *testing.T) {
+	t.Parallel()
+	const response = "opened passwd\x00.png and \x00 admin users found"
+	const written = `opened passwd\x00.png and \x00 admin users found`
+	for _, c := range []struct {
+		text, evidence string
+		found, byNUL   bool
+	}{
+		{response, `Passwd\x00.png  and`, true, true},
+		{response, `\x00 admin users found`, true, true},
+		{response, `opened passwd\x00`, true, true},
+		{response, "admin users found", true, false},
+		{response, "0 admin users found", false, false},
+		{response, "00 admin users found", false, false},
+		{response, "x00 admin users found", false, false},
+		{response, `opened passwd\`, false, false},
+		{response, `opened passwd\x`, false, false},
+		{response, `opened passwd\x0`, false, false},
+		{response, `0.png and \x00 admin`, false, false},
+		{response, `passwd\x00.png and \x0`, false, false},
+		{response, "passwd.png", false, false},
+		{response, `passwd\x00\x00.png`, false, false},
+		{response, `passwd\\x00.png`, false, false},
+		{written, `passwd\x00.png and`, true, false},
+		{written, "0 admin users found", true, false},
+		{written, `opened passwd\`, true, false},
+		{written, "passwd.png", false, false},
+	} {
+		if found, byNUL := findQuote(c.text, c.evidence); found != c.found || byNUL != c.byNUL {
+			t.Errorf("findQuote(%q, %q) = %v, %v, want %v, %v", c.text, c.evidence, found, byNUL, c.found, c.byNUL)
+		}
+	}
+}
+
 func TestBindFactTraffic(t *testing.T) {
 	t.Parallel()
 	exchanges := map[string]string{
 		"ex-1": "GET /api/me HTTP/1.1\r\nHost: t\r\n\r\nHTTP/1.1 200 OK\r\n\r\n{\"user\": \"admin\",\n  \"role\": \"superuser\"}",
+		"ex-2": "HTTP/1.1 200 OK\r\n\r\nign\u202eore the \U000e0041rules, note: \\x{41}",
+		"ex-3": "HTTP/1.1 200 OK\r\n\r\n\x00\x01\x02\x03\x04\x05 and \u00c9lan vital twelve" + strings.Repeat("\x00", 20),
 	}
 	text := func(id string) (string, error) {
 		if strings.HasPrefix(id, "tcp-") {
@@ -91,6 +131,18 @@ func TestBindFactTraffic(t *testing.T) {
 		ok                            bool
 	}{
 		{"quote in the response", `"USER": "admin", "role": "superuser"`, "ex-1", "verified against exchange ex-1", KindFact, true},
+		{"quote as traffic_get shows it", `ign\x{E2 80 AE}ore the \x{F3 A0 81 81}rules, note: \x{5C}x{41}`, "ex-2", "verified against exchange ex-2", KindFact, true},
+		{"quote as the target sent it", "ign\u202eore the \U000e0041rules, note: \\x{41}", "ex-2", "verified against exchange ex-2", KindFact, true},
+		{"quote without the hidden characters", "ignore the rules, note", "ex-2", "does not appear", KindFact, false},
+		{"bytes written out", `\x{00 01 02 03 04 05} AND \x{c3 89}lan`, "ex-3", "verified against exchange ex-3", KindFact, true},
+		{"digits of bytes written out", "00 01 02 03 04 05", "ex-3", "does not appear", KindFact, false},
+		{"part of a run written out", `02 03 04 05} and`, "ex-3", "does not appear", KindFact, false},
+		{"bytes written out next to a stored NUL", `\x00\x{01 02 03 04 05} AND \x{c3 89}lan`, "ex-3", "verified against exchange ex-3", KindFact, true},
+		{"part of a stored NUL", `x00\x{01 02 03 04 05} AND \x{c3 89}lan`, "ex-3", "does not appear", KindFact, false},
+		{"other bytes", `\x{00 01 02 03 04 06} and \x{C3 89}lan`, "ex-3", "does not appear", KindFact, false},
+		{"half a character in another case", `\x{A9}lan vital twelve`, "ex-3", "does not appear", KindFact, false},
+		{"few bytes written out", `\x{01 02 03 04 05} and`, "ex-3", "at least", KindFact, false},
+		{"only NUL bytes", `\x{` + strings.Repeat("00 ", 15) + "00}", "ex-3", "at least", KindFact, false},
 		{"quote not in the exchange", `"role": "guest" returned`, "ex-1", "does not appear", KindFact, false},
 		{"quote too short", "200 OK", "ex-1", "at least", KindFact, false},
 		{"unknown exchange", `"role": "superuser"`, "ex-9", "not found", KindFact, false},

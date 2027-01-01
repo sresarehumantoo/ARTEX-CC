@@ -2,6 +2,7 @@
 package urlutil
 
 import (
+	"net/netip"
 	"strings"
 	"unicode"
 )
@@ -52,6 +53,13 @@ func RedactURLUserinfo(raw string) string {
 }
 
 func delimitedUserinfoEnd(rest string) int {
+	if addr, after, ok := strings.Cut(rest, "]"); ok && strings.HasPrefix(addr, "[") {
+		_, err := netip.ParseAddr(addr[1:])
+		port, hasPort := strings.CutPrefix(after, ":")
+		if err == nil && (!hasPort || isPortPrefix(port)) {
+			return -1
+		}
+	}
 	if i := strings.IndexFunc(rest, unicode.IsSpace); i >= 0 {
 		rest = rest[:i]
 	}

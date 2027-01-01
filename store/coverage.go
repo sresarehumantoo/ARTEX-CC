@@ -59,6 +59,7 @@ func ValidCoverageOutcome(o string) bool {
 }
 
 func normalizeCoverageField(s string) string {
+	s = visibleNUL(s)
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == ' ' || r == ' ' {
 			return ' '
@@ -101,6 +102,12 @@ func (s *Store) RecordCoverage(ctx context.Context, taskID int64, entry tools.Co
 		if utf8.RuneCountInString(f.v) > f.max {
 			return fmt.Errorf("%s too long (max %d)", f.name, f.max)
 		}
+	}
+	switch {
+	case e.Outcome == OutcomeNoIssueFound && e.Evidence == "":
+		return fmt.Errorf("no_issue_found needs evidence that shows the test; record needs_follow_up when there is none")
+	case (e.Outcome == OutcomeRuledOut || e.Outcome == OutcomeNotApplicable) && e.Reason == "":
+		return fmt.Errorf("%s needs a reason", e.Outcome)
 	}
 
 	tx, err := s.BeginTx(ctx, nil)

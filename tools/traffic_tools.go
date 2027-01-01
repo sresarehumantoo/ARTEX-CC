@@ -23,6 +23,7 @@ type AuditEmitter interface {
 }
 
 func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID, explorationID int64, auditor AuditEmitter) {
+	reg.trafficExists = t.Exists
 	reg.Register(makeTrafficSearch(t))
 	reg.Register(makeTrafficGet(t))
 	reg.Register(makeTrafficBlob(t))
@@ -215,7 +216,7 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 				return errResult(err.Error()), nil
 			}
 			if stream != nil {
-				return readTCPStream(t, stream, a.Direction, a.Offset, a.Limit)
+				return readTCPStream(ctx, t, stream, a.Direction, a.Offset, a.Limit)
 			}
 			if a.Direction != "" {
 				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction reads only those; page an exchange's response with offset and limit, read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
@@ -239,6 +240,10 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 
 			const maxGet = 32 * 1024
+			mask, err := newPageMask(ctx)
+			if err != nil {
+				return errResult("mask the stored passwords in it: " + err.Error()), nil
+			}
 			paged := a.Offset != 0 || a.Limit != 0
 			if a.Limit == 0 || a.Limit > maxGet {
 				a.Limit = maxGet
@@ -250,6 +255,13 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if paged && a.Offset >= int64(total) && total > 0 {
 				return errResult(fmt.Sprintf("offset %d is past the end of the response, which is %d characters", a.Offset, total)), nil
 			}
+			// Mask with the text beside the page, so a password crossing an
+			// edge of it is masked too, then write out hidden characters.
+			from := len(firstChars(resp, int(a.Offset)))
+			before, after := resp[:from], resp[from+len(seg):]
+			before = before[max(0, len(before)-int(mask.margin)):]
+			after = after[:min(len(after), int(mask.margin))]
+			seg = printableBytes(mask.apply([]byte(before), []byte(seg), []byte(after)))
 			if end < total {
 				seg += fmt.Sprintf("\n... [truncated at character %d of %d; read on with offset %d] ...", end, total, end)
 			}
@@ -266,7 +278,7 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 				sb.WriteString(frameTargetData(respTitle + "\n" + seg))
 				return textResult(sb.String()), nil
 			}
-			sb.WriteString(frameTargetData("--- REQUEST ---\n" + clip(req, maxGet) + "\n\n" + respTitle + "\n" + seg))
+			sb.WriteString(frameTargetData("--- REQUEST ---\n" + mask.start(req, maxGet) + "\n\n" + respTitle + "\n" + seg))
 			return textResult(sb.String()), nil
 		},
 	}
@@ -298,15 +310,23 @@ func makeTrafficBlob(t *traffic.Traffic) Tool {
 			if a.Limit <= 0 || a.Limit > 8192 {
 				a.Limit = 8192
 			}
+			a.Offset = max(a.Offset, 0)
 			data, total, err := t.BlobRange(a.Hash, a.Offset, a.Limit)
 			if err != nil {
 				return errResult(err.Error()), nil
+			}
+			shown, err := maskPage(ctx, data, a.Offset, func(offset, length int64) ([]byte, error) {
+				b, _, err := t.BlobRange(a.Hash, offset, length)
+				return b, err
+			})
+			if err != nil {
+				return errResult("mask the stored passwords in it: " + err.Error()), nil
 			}
 			return jsonResult(map[string]any{
 				"total":     total,
 				"offset":    a.Offset,
 				"length":    len(data),
-				"data":      string(data),
+				"data":      printableBytes(shown),
 				"data_note": targetDataNote,
 			})
 		},
@@ -342,6 +362,11 @@ func makeTrafficMessages(t *traffic.Traffic) Tool {
 			if err != nil {
 				return errResult(err.Error()), nil
 			}
+			mask, err := newPageMask(ctx)
+			if err != nil {
+				return errResult("mask the stored passwords in it: " + err.Error()), nil
+			}
+			show := func(s string) string { return printableBytes(mask.apply(nil, []byte(s), nil)) }
 			type row struct {
 				Seq       int64  `json:"seq"`
 				Direction string `json:"direction"`
@@ -349,6 +374,8 @@ func makeTrafficMessages(t *traffic.Traffic) Tool {
 				Size      int    `json:"size"`
 				Payload   string `json:"payload"`
 				Event     string `json:"event,omitempty"`
+				ID        string `json:"id,omitempty"`
+				Retry     int    `json:"retry,omitempty"`
 				Blob      string `json:"blob,omitempty"`
 				Truncated bool   `json:"truncated,omitempty"`
 			}
@@ -359,8 +386,10 @@ func makeTrafficMessages(t *traffic.Traffic) Tool {
 					Direction: m.Direction,
 					Type:      m.Type,
 					Size:      m.Size,
-					Payload:   truncRunes(m.Payload, 1024),
-					Event:     m.Event,
+					Payload:   truncRunes(show(m.Payload), 1024),
+					Event:     show(m.Event),
+					ID:        show(m.EventID),
+					Retry:     m.Retry,
 					Blob:      m.Blob,
 					Truncated: m.Truncated,
 				}
@@ -501,17 +530,16 @@ func makeTrafficReplay(t *traffic.Traffic, store Store, taskID int64) Tool {
 			}
 
 			const maxReplay = 32 * 1024
-			raw := result.Raw
-			if len(raw) > maxReplay {
-				raw = raw[:maxReplay] + fmt.Sprintf("\n... [truncated, %d bytes total]", len(result.Raw))
+			mask, err := newPageMask(ctx)
+			if err != nil {
+				return errResult("the request was sent, but the stored passwords in the answer could not be masked: " + err.Error()), nil
 			}
 
 			out := map[string]any{
 				"status":      result.Status,
 				"duration_ms": result.DurationMS,
-				"recorded":    result.Recorded,
 				"truncated":   result.Truncated,
-				"raw":         raw,
+				"raw":         mask.start(result.Raw, maxReplay),
 				"data_note":   targetDataNote,
 			}
 			if len(dropped) > 0 {
@@ -818,21 +846,10 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 	}
 }
 
-func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + fmt.Sprintf("\n... [truncated, %d bytes total] ...", len(s))
-}
-
 // pageText returns up to limit characters of s from the character offset, cut
 // between characters with the bytes kept as they are, the character offset it
 // ends at, and the length of s in characters. An invalid UTF-8 byte counts as
-// one character, as it does in clip.
+// one character.
 func pageText(s string, offset, limit int) (seg string, end, total int) {
 	start, stop := len(s), len(s)
 	for i := range s {
