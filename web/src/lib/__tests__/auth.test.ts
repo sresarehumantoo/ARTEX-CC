@@ -1,5 +1,25 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { logout } from '../auth'
+import { logout, returnPath } from '../auth'
+
+describe('returnPath', () => {
+  it.each([
+    ['/findings?id=3#top', '/findings?id=3#top'],
+    ['/%2f/evil.example', '/%2f/evil.example'],
+    [null, '/'],
+    ['', '/'],
+    ['graph', '/'],
+    ['//evil.example', '/'],
+    ['///evil.example', '/'],
+    ['/\\evil.example', '/'],
+    ['/\t/evil.example', '/'],
+    ['/.//evil.example', '/'],
+    ['//', '/'],
+    ['https://evil.example/', '/'],
+    ['javascript:alert(1)', '/'],
+  ])('reads %j as %j', (next, want) => {
+    expect(returnPath(next)).toBe(want)
+  })
+})
 
 describe('logout', () => {
   let assign: ReturnType<typeof vi.fn>

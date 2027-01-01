@@ -6,13 +6,13 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 const checkAuthStatus = vi.hoisted(() => vi.fn())
 const login = vi.hoisted(() => vi.fn())
 const initAuth = vi.hoisted(() => vi.fn())
-vi.mock('../../lib/auth', () => ({ checkAuthStatus, login, initAuth }))
+vi.mock('../../lib/auth', async original => ({ ...(await original<typeof import('../../lib/auth')>()), checkAuthStatus, login, initAuth }))
 
 const { default: Login } = await import('../Login')
 const { default: Setup } = await import('../Setup')
 
 function renderAt(path: string) {
-  render(
+  return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/login" element={<Login />} />
@@ -88,6 +88,8 @@ describe('Login with SSO', () => {
   it.each([
     ['refused', 'not allowed to sign in here'],
     ['unavailable', 'or use the password'],
+    ['canceled', 'canceled at the provider'],
+    ['limited', 'Try again in 15 minutes'],
     ['failed', 'The server log has the reason'],
   ])('explains %s and leaves the password usable', async (reason, text) => {
     checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
@@ -101,6 +103,27 @@ describe('Login with SSO', () => {
     renderAt(`/login?sso=${reason}`)
     await screen.findByLabelText('Password')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps the page named in the address, and only one of this server', async () => {
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
+    const { unmount } = renderAt('/login?next=%2Fgraph&sso=failed')
+    await screen.findByLabelText('Password')
+    expect(ssoLink()).toHaveAttribute('href', '/oidc/login?next=%2Fgraph')
+    unmount()
+    renderAt('/login?next=%2F%2Fevil.example')
+    await screen.findByLabelText('Password')
+    expect(ssoLink()).toHaveAttribute('href', '/oidc/login?next=%2F')
+  })
+
+  it('replaces its message by that of a wrong password', async () => {
+    const user = userEvent.setup()
+    checkAuthStatus.mockResolvedValue({ initialized: true, auth_required: true, oidc: true })
+    login.mockRejectedValue(new Error('invalid password'))
+    renderAt('/login?sso=failed')
+    await user.type(await screen.findByLabelText('Password'), 'nope{Enter}')
+    await screen.findByText('Incorrect password. Try again.')
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
   })
 
   it('comes back to the page that asked for the login', async () => {
