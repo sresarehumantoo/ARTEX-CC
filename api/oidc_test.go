@@ -59,6 +59,8 @@ type fakeOIDC struct {
 	userInfo claimSet
 	metadata func(claimSet)
 	token    http.HandlerFunc
+	// slow, when set, holds each token request until it is closed.
+	slow chan struct{}
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -125,6 +127,9 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		p.exchanges.Add(1)
+		if p.slow != nil {
+			<-p.slow
+		}
 		if p.token != nil {
 			p.token(w, r)
 			return
@@ -605,6 +610,7 @@ func TestOIDCBindsTheSignInToTheBrowser(t *testing.T) {
 	if loc := b.callback(u); loc != "/login?sso=failed" {
 		t.Errorf("the same callback again: %q", loc)
 	}
+	s.forget()
 	thief := s.browser()
 	thief.setCookie(flow.Name, flow.Value)
 	if loc := thief.callback(u); loc != "/login?sso=failed" || thief.signedIn() {
@@ -688,6 +694,182 @@ func TestOIDCSeveralTabs(t *testing.T) {
 	}
 	if size > 6<<10 {
 		t.Errorf("the cookies take %d bytes", size)
+	}
+}
+
+// forget ends the time in which a repeated callback gets the same outcome.
+func (s *oidcServer) forget() {
+	c := s.api.oidc
+	c.outcomesMu.Lock()
+	defer c.outcomesMu.Unlock()
+	clear(c.outcomes)
+}
+
+// send opens the callback u with the cookies of b as they are now.
+func (b *browser) send(ctx context.Context, u string, flows []*http.Cookie) *http.Response {
+	r := httptest.NewRequestWithContext(ctx, "GET", strings.TrimPrefix(u, b.s.URL), nil)
+	for _, c := range flows {
+		r.AddCookie(c)
+	}
+	w := httptest.NewRecorder()
+	b.s.api.OIDCHandler().ServeHTTP(w, r)
+	return w.Result()
+}
+
+func sessionToken(res *http.Response) string {
+	for _, c := range res.Cookies() {
+		if c.Name == sessionCookie {
+			return c.Value
+		}
+	}
+	return ""
+}
+
+func (s *oidcServer) wantOneSignIn(p *fakeOIDC, name string) {
+	s.t.Helper()
+	if n, m := p.exchanges.Load(), len(s.sessions()); n != 1 || m != 1 {
+		s.t.Errorf("%s: %d token requests and %d sessions, want one each: %s", name, n, m, s.logs)
+	}
+	if strings.Contains(s.logs.String(), "failed") {
+		s.t.Errorf("%s: %s", name, s.logs)
+	}
+}
+
+// Firefox sends the callback twice from Authelia's portal and drops the first.
+func TestOIDCRepeatedCallback(t *testing.T) {
+	for _, canceled := range []bool{true, false} {
+		p := newFakeOIDC(t)
+		p.slow = make(chan struct{})
+		s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+		b := s.browser()
+		u, flows := b.toCallback("/findings"), b.flows()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var answers [2]*http.Response
+		var wg sync.WaitGroup
+		wg.Go(func() { answers[0] = b.send(ctx, u, flows) })
+		for p.exchanges.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if canceled {
+			cancel()
+		}
+		wg.Go(func() { answers[1] = b.send(t.Context(), u, flows) })
+		time.Sleep(50 * time.Millisecond)
+		close(p.slow)
+		wg.Wait()
+		token := sessionToken(answers[1])
+		if loc := answers[1].Header.Get("Location"); loc != "/findings" || token == "" || token != sessionToken(answers[0]) {
+			t.Errorf("canceled %v: the repeat goes to %q with session %q, the first had %q", canceled, loc, token, sessionToken(answers[0]))
+		}
+		s.wantOneSignIn(p, "twice at once")
+	}
+}
+
+func TestOIDCRepeatAfterTheOutcome(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	b := s.browser()
+	u, flows := b.toCallback("/"), b.flows()
+	first, again := b.send(t.Context(), u, flows), b.send(t.Context(), u, flows)
+	if again.Header.Get("Location") != "/" || sessionToken(again) == "" || sessionToken(again) != sessionToken(first) {
+		t.Errorf("a repeat just after: to %q", again.Header.Get("Location"))
+	}
+	s.wantOneSignIn(p, "just after")
+
+	// Only the very same callback shares the outcome.
+	other := s.otherFlow(t)
+	parsed, _ := url.Parse(u)
+	q := parsed.Query()
+	sameState, err := s.api.oidc.writeFlow(q.Get("state"), oidcFlow{Nonce: "n", Verifier: "v", Next: "/", Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Set("code", "c0de-other")
+	otherCode := "/oidc/callback?" + q.Encode()
+	for name, res := range map[string]*http.Response{
+		"no cookie":                b.send(t.Context(), u, nil),
+		"another browser's cookie": b.send(t.Context(), u, []*http.Cookie{other}),
+		"its value, this name":     b.send(t.Context(), u, []*http.Cookie{{Name: flows[0].Name, Value: other.Value}}),
+		"another signed cookie":    b.send(t.Context(), u, []*http.Cookie{sameState}),
+		"another code":             b.send(t.Context(), otherCode, flows),
+	} {
+		if loc := res.Header.Get("Location"); loc != "/login?sso=failed" || sessionToken(res) != "" {
+			t.Errorf("%s: to %q with session %q", name, loc, sessionToken(res))
+		}
+	}
+	if n := p.exchanges.Load(); n != 3 {
+		t.Errorf("%d token requests, want the first, the other cookie and the other code", n)
+	}
+
+	if err := s.api.endSession(hashSessionToken(sessionToken(first))); err != nil {
+		t.Fatal(err)
+	}
+	if res := b.send(t.Context(), u, flows); res.Header.Get("Location") != "/login" || sessionToken(res) != "" {
+		t.Errorf("a repeat after the logout: to %q with session %q", res.Header.Get("Location"), sessionToken(res))
+	}
+}
+
+func TestOIDCRepeatAfterTheWindow(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	s.api.oidc.shareFor = time.Millisecond
+	b := s.browser()
+	u, flows := b.toCallback("/"), b.flows()
+	b.send(t.Context(), u, flows)
+	remembered := func() int {
+		s.api.oidc.outcomesMu.Lock()
+		defer s.api.oidc.outcomesMu.Unlock()
+		return len(s.api.oidc.outcomes)
+	}
+	for i := 0; remembered() != 0; i++ {
+		if i > 2000 {
+			t.Fatal("the outcome stays in memory")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if res := b.send(t.Context(), u, flows); res.Header.Get("Location") != "/login?sso=failed" || sessionToken(res) != "" {
+		t.Errorf("to %q with session %q", res.Header.Get("Location"), sessionToken(res))
+	}
+	if n := p.exchanges.Load(); n != 2 {
+		t.Errorf("%d token requests", n)
+	}
+	if d := oidcShareFor; d > 30*time.Second {
+		t.Errorf("outcomes are kept for %s", d)
+	}
+}
+
+func TestOIDCFailureIsSharedAsItIs(t *testing.T) {
+	for allow, reason := range map[string]string{"sub:someone-else": "refused", "group:x": "failed"} {
+		p := newFakeOIDC(t)
+		p.userInfo = nil
+		s := startOIDCServer(t, p.srv.URL, allow)
+		b := s.browser()
+		u, flows := b.toCallback("/"), b.flows()
+		for range 5 {
+			if res := b.send(t.Context(), u, flows); res.Header.Get("Location") != "/login?sso="+reason || sessionToken(res) != "" {
+				t.Errorf("%s: to %q", allow, res.Header.Get("Location"))
+			}
+		}
+		if n, lines := p.exchanges.Load(), strings.Count(s.logs.String(), "single sign-on "+reason); n != 1 || lines != 1 {
+			t.Errorf("%s: %d token requests and %d log lines", allow, n, lines)
+		}
+		if n := s.api.oidc.attempts.windows[globalAttemptKey].attempts; n != 1 {
+			t.Errorf("%s: counted %d times", allow, n)
+		}
+	}
+}
+
+func TestOIDCOutcomesAreBounded(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	for range maxOIDCOutcomes + 5 {
+		if loc := s.browser().signIn(); loc != "/" {
+			t.Fatalf("to %q", loc)
+		}
+	}
+	if n := len(s.api.oidc.outcomes); n != maxOIDCOutcomes {
+		t.Errorf("%d outcomes in memory, want %d", n, maxOIDCOutcomes)
 	}
 }
 

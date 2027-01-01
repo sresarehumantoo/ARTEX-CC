@@ -56,6 +56,9 @@ const (
 	// everyone's past that. Two full windows can follow each other at once.
 	oidcAttemptsPerClient = 10
 	oidcAttemptsGlobal    = 15
+	// How long and for how many callbacks a repeat gets the same outcome.
+	oidcShareFor    = 10 * time.Second
+	maxOIDCOutcomes = 32
 
 	allowSubject = "sub:"
 	allowGroup   = "group:"
@@ -194,6 +197,8 @@ func WithOIDC(cfg *OIDCConfig) Option {
 			},
 			attempts: attemptLimiter{perKey: oidcAttemptsPerClient, global: oidcAttemptsGlobal},
 			warnings: attemptLimiter{perKey: oidcAttemptsPerClient, global: oidcAttemptsGlobal},
+			outcomes: map[[sha256.Size]byte]*oidcOutcome{},
+			shareFor: oidcShareFor,
 		}
 	}
 }
@@ -255,6 +260,10 @@ type oidcClient struct {
 	http *http.Client
 
 	attempts, warnings attemptLimiter
+
+	outcomesMu sync.Mutex
+	outcomes   map[[sha256.Size]byte]*oidcOutcome
+	shareFor   time.Duration
 
 	mu       sync.Mutex
 	provider *oidcProvider
@@ -461,21 +470,94 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		toLoginPage(w, r, "canceled", flow.Next)
 		return
 	}
-	client := clientAttemptKey(r)
-	if a.oidc.attempts.take(client) > 0 {
+	out, first := a.oidc.outcome(r, state)
+	switch {
+	case out == nil:
 		toLoginPage(w, r, "limited", flow.Next)
 		return
+	case first:
+		// Not canceled with the request: the code works only once, so a
+		// repeat could not do better.
+		a.finishOIDC(context.WithoutCancel(r.Context()), clientAttemptKey(r), q, flow, out)
+	default:
+		select {
+		case <-out.done:
+		case <-r.Context().Done():
+			return
+		}
 	}
-	login, err := a.oidc.finish(r.Context(), q, flow)
-	var outside notAllowedError
-	switch {
-	case errors.As(err, &outside):
-		outside.log()
-		toLoginPage(w, r, "refused", flow.Next)
+	if out.failure != "" {
+		toLoginPage(w, r, out.failure, flow.Next)
 		return
-	case err != nil:
+	}
+	cfg, _ := a.loadAuth()
+	if _, ok := a.tokenSession(out.token, cfg, time.Now()); !ok {
+		toLoginPage(w, r, "", flow.Next)
+		return
+	}
+	a.setSessionCookie(w, r, out.token, out.expires)
+	http.Redirect(w, r, flow.Next, http.StatusFound)
+}
+
+// oidcOutcome is what came of one callback. A browser can send the same one
+// again while the first is under way, as Firefox does from Authelia's portal,
+// and drops the answer to the first. The code works only once, so both get
+// the same outcome.
+type oidcOutcome struct {
+	key     [sha256.Size]byte
+	done    chan struct{} // closed once the rest is set
+	failure string        // a reason for the login page, empty when signed in
+	token   string
+	expires time.Time
+}
+
+// outcome returns the outcome of this very callback, with the same query and
+// cookie, and whether the caller has to bring it about with finishOIDC. It is
+// nil when too many sign-ins failed. Past maxOIDCOutcomes it is not shared.
+func (c *oidcClient) outcome(r *http.Request, state string) (out *oidcOutcome, first bool) {
+	cookie, err := r.Cookie(oidcFlowCookie + state)
+	if err != nil {
+		return nil, false
+	}
+	key := sha256.Sum256([]byte(r.URL.RawQuery + "\n" + cookie.Value))
+	c.outcomesMu.Lock()
+	defer c.outcomesMu.Unlock()
+	if out, ok := c.outcomes[key]; ok {
+		return out, false
+	}
+	if c.attempts.take(clientAttemptKey(r)) > 0 {
+		return nil, false
+	}
+	out = &oidcOutcome{key: key, done: make(chan struct{}), failure: "failed"}
+	if len(c.outcomes) < maxOIDCOutcomes {
+		c.outcomes[key] = out
+	}
+	return out, true
+}
+
+// settle hands out to those who wait, and to repeats for a few seconds more.
+func (c *oidcClient) settle(out *oidcOutcome) {
+	close(out.done)
+	time.AfterFunc(c.shareFor, func() {
+		c.outcomesMu.Lock()
+		defer c.outcomesMu.Unlock()
+		if c.outcomes[out.key] == out {
+			delete(c.outcomes, out.key)
+		}
+	})
+}
+
+// finishOIDC exchanges the code and starts the session.
+func (a *API) finishOIDC(ctx context.Context, client string, q url.Values, flow oidcFlow, out *oidcOutcome) {
+	defer a.oidc.settle(out)
+	login, err := a.oidc.finish(ctx, q, flow)
+	if outside := (notAllowedError{}); errors.As(err, &outside) {
+		outside.log()
+		out.failure = "refused"
+		return
+	}
+	if err != nil {
 		logOIDCFailure(a.oidc.cfg.Issuer, err)
-		toLoginPage(w, r, "failed", flow.Next)
 		return
 	}
 	defer a.lockAuth()()
@@ -485,16 +567,15 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	// Going on would replace the file, and the password in it, with a session.
 	if err == nil {
-		err = a.startSession(w, r, cfg, &login)
+		out.token, out.expires, err = a.addSession(cfg, &login)
 	}
 	if err != nil {
 		logOIDCFailure(a.oidc.cfg.Issuer, err)
-		toLoginPage(w, r, "failed", flow.Next)
 		return
 	}
+	out.failure = ""
 	a.oidc.attempts.refund(client)
 	slog.Info("signed in to the web UI through the provider", "subject", login.Subject, "entry", login.Entry)
-	http.Redirect(w, r, flow.Next, http.StatusFound)
 }
 
 // toLoginPage shows the login page, which has a text for each reason and leads

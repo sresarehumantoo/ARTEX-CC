@@ -143,7 +143,11 @@ func (a *API) requestSession(r *http.Request, cfg AuthConfig, now time.Time) (au
 	if err != nil || c.Value == "" {
 		return authSession{}, false
 	}
-	h := hashSessionToken(c.Value)
+	return a.tokenSession(c.Value, cfg, now)
+}
+
+func (a *API) tokenSession(token string, cfg AuthConfig, now time.Time) (authSession, bool) {
+	h := hashSessionToken(token)
 	for _, s := range cfg.Sessions {
 		if s.Hash == h && s.live(now) && s.OIDC == nil {
 			return s, true
@@ -180,13 +184,22 @@ func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token str
 }
 
 // startSession adds a new session to cfg, writes cfg and sets the session
-// cookie. login is nil for a login with the password. The caller holds
-// lockAuth.
-func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig, login *oidcLogin) error {
+// cookie. The caller holds lockAuth.
+func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig) error {
+	token, expires, err := a.addSession(cfg, nil)
+	if err == nil {
+		a.setSessionCookie(w, r, token, expires)
+	}
+	return err
+}
+
+// addSession adds a new session to cfg and writes cfg. login is nil for a
+// login with the password. The caller holds lockAuth.
+func (a *API) addSession(cfg AuthConfig, login *oidcLogin) (token string, expires time.Time, err error) {
 	now := time.Now()
 	token, s, err := newSession(now)
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
 	cfg.Sessions, cfg.OIDCSessions = pruneSessions(cfg.Sessions, now), pruneSessions(cfg.OIDCSessions, now)
 	list := &cfg.Sessions
@@ -199,11 +212,7 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfi
 		*list = (*list)[n:]
 	}
 	*list = append(*list, s)
-	if err := a.files.WriteJSON(authFile, cfg); err != nil {
-		return err
-	}
-	a.setSessionCookie(w, r, token, s.Expires)
-	return nil
+	return token, s.Expires, a.files.WriteJSON(authFile, cfg)
 }
 
 func (a *API) renewSession(w http.ResponseWriter, r *http.Request) {
@@ -439,7 +448,7 @@ func CheckLoginFile(dataDir string) error {
 func (a *API) storeAuth(w http.ResponseWriter, r *http.Request, password string) bool {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err == nil {
-		err = a.startSession(w, r, AuthConfig{PasswordHash: string(hash)}, nil)
+		err = a.startSession(w, r, AuthConfig{PasswordHash: string(hash)})
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -480,7 +489,7 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.authAttempts.refund(client)
-	if err := a.startSession(w, r, latest, nil); err != nil {
+	if err := a.startSession(w, r, latest); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
