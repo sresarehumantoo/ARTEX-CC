@@ -145,7 +145,7 @@ func (a *API) requestSession(r *http.Request, cfg AuthConfig, now time.Time) (au
 	}
 	h := hashSessionToken(c.Value)
 	for _, s := range cfg.Sessions {
-		if s.Hash == h && s.live(now) {
+		if s.Hash == h && s.live(now) && s.OIDC == nil {
 			return s, true
 		}
 	}

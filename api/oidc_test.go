@@ -858,9 +858,20 @@ func TestOIDCSessionsInOlderVersions(t *testing.T) {
 		t.Error("the session of single sign-on survives an older version, or the other one does not")
 	}
 
+	// Builds of this feature before its release kept them with the others.
+	sso.signIn()
+	mixed, _ := s.api.loadAuth()
+	mixed.Sessions, mixed.OIDCSessions = append(mixed.Sessions, mixed.OIDCSessions...), nil
+	if err := s.api.files.WriteJSON(authFile, mixed); err != nil {
+		t.Fatal(err)
+	}
+	if sso.signedIn() || !local.signedIn() {
+		t.Error("a session of single sign-on counts as one of the password")
+	}
+
 	// An entry without who signed in proves nothing.
 	cfg, _ := s.api.loadAuth()
-	cfg.OIDCSessions, cfg.Sessions = cfg.Sessions, nil
+	cfg.OIDCSessions, cfg.Sessions = cfg.Sessions[:1], nil
 	if err := s.api.files.WriteJSON(authFile, cfg); err != nil {
 		t.Fatal(err)
 	}
