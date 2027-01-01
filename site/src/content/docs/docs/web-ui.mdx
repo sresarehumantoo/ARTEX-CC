@@ -80,6 +80,80 @@ Then run `docker compose up -d`. With `-f` options, as for the [SELinux overlay]
 - While the variable is set, the password cannot be changed through the REST API or with `artex-cc web-password` in the same environment. Both name the file instead. In a shell without the variable, `web-password` works, but the next start of `serve` applies the file again; it warns about that.
 - Without the variable, the last password stays, and `artex-cc web-password` can change it.
 
+### Single sign-on
+
+The login page can offer **Sign in with SSO** beside the password, through one OpenID Connect provider such as Authelia, Authentik or Keycloak. ARTEX uses the authorization code flow with PKCE as a confidential client. Everyone you let in has the same full access as someone with the password: there are no users or roles, and the UI can run commands.
+
+The password stays, for when the provider is down, so set one first, best with a [password file](#password-file). Until there is one, single sign-on leads to the first setup.
+
+| Variable | Value |
+|----------|-------|
+| `ARTEX_OIDC_ISSUER` | The provider's issuer URL, exactly as its discovery document states it, such as `https://auth.example.com` |
+| `ARTEX_OIDC_CLIENT_ID` | The client id registered there |
+| `ARTEX_OIDC_CLIENT_SECRET_FILE` | A file with the client secret. The [rules for the password file](#password-file) apply: `chmod 600`, and no directory on the way that others can write to |
+| `ARTEX_OIDC_ALLOW` | Who may sign in: `sub:SUBJECT` and `group:NAME` entries, separated by commas. One match is enough. Case matters, and there are no wildcards |
+| `ARTEX_PUBLIC_URL` | The address of the web UI in the browser, without a path. The redirect URL to register with the provider is this plus `/oidc/callback` |
+
+`serve` refuses to start when only some of them are set, when the allow list is empty or has any other kind of entry, when the issuer or the public URL is not `https` (`http` works for `localhost` and loopback addresses), or when the host of `ARTEX_PUBLIC_URL` is not an [allowed host](#behind-a-reverse-proxy). These settings also turn login on for a loopback listener.
+
+`sub:` is the safest entry, since a provider never gives a subject to someone else. To find yours, sign in once: the server log of the refused attempt has the entry to add. `group:` needs a provider that has a `groups` scope and returns a `groups` claim with a list of names, in the ID token or from UserInfo; whoever manages that group there decides who gets in here.
+
+With Docker Compose, add this to `docker-compose.override.yml`:
+
+```yaml
+services:
+  artex:
+    environment:
+      ARTEX_PUBLIC_URL: https://artex.example.com
+      ARTEX_ALLOWED_HOSTS: artex.example.com
+      ARTEX_WEB_PASSWORD_FILE: /run/secrets/artex_web_password
+      ARTEX_OIDC_ISSUER: https://auth.example.com
+      ARTEX_OIDC_CLIENT_ID: artex-cc
+      ARTEX_OIDC_CLIENT_SECRET_FILE: /run/secrets/artex_oidc_secret
+      ARTEX_OIDC_ALLOW: group:artex-admins
+    secrets:
+      - artex_web_password
+      - artex_oidc_secret
+    # Only when a CA of your own signed the provider's certificate:
+    # volumes:
+    #   - ./my-ca.pem:/etc/ssl/certs/my-ca.pem:ro
+
+secrets:
+  artex_web_password:
+    file: ~/.config/artex-cc/web-password
+  artex_oidc_secret:
+    file: ~/.config/artex-cc/oidc-secret
+```
+
+The container itself must reach the provider at the issuer URL. The matching client in Authelia, where `authelia crypto hash generate pbkdf2 --variant sha512` makes the digest of the secret:
+
+```yaml
+identity_providers:
+  oidc:
+    # hmac_secret and jwks as in Authelia's documentation
+    clients:
+      - client_id: artex-cc
+        client_name: ARTEX-CC
+        client_secret: '$pbkdf2-sha512$310000$...'
+        authorization_policy: two_factor
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris:
+          - https://artex.example.com/oidc/callback
+        scopes: [openid, groups]
+        response_types: [code]
+        grant_types: [authorization_code]
+        token_endpoint_auth_method: client_secret_basic
+```
+
+Authelia's access control rules do not apply to this client; `authorization_policy` does.
+
+- A session lasts 12 hours, however much it is used. Logging out ends it here, not at the provider, so the next sign-in may be a single click.
+- `serve` reads the settings at its start. Taking an entry off the allow list, or changing the issuer or the client, ends the sessions it let in at the next start, and they do not come back when you undo the change. A changed password ends every session, those of single sign-on included.
+- **Removing or blocking someone at the provider only stops new sign-ins.** ARTEX does not hear of it, so a session they have goes on for up to 12 hours. To end it at once, take their entry off the allow list and restart `serve`. With a `group:` entry that others need, set a new password instead, which ends everyone's session.
+- While the provider is down, `serve` starts and the password works. Nobody can sign in through the provider, and existing sessions go on.
+- `/mcp` and the recording proxy keep their own credentials and accept neither these sessions nor the provider's tokens. ARTEX does not read `Remote-User` or similar headers, so a proxy that signs people in can stand in front but does not replace the login.
+
 ## Request limits
 
 `serve` closes a connection whose request does not arrive or whose response is not read: headers must be complete within 10 seconds and at most 64 KiB, a body may pause for 30 seconds in all and earns that time back at 1 KiB per second, and a connection with no request closes after two minutes. A workspace upload can take as long as it needs at more than 1 KiB per second. A response has no time limit while the client reads it or there is nothing to send, so live updates and long `/mcp` tool calls stay open, but the connection closes when the client takes none of a waiting response for four minutes. In practice a client has to read at least about 1 KiB per second, or about 10 KiB per second after it read much faster before.
