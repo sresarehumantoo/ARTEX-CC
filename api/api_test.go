@@ -1176,6 +1176,9 @@ func TestTruncate(t *testing.T) {
 	if got := truncate("hello", 10); got != "hello" {
 		t.Errorf("short string: want hello, got %q", got)
 	}
+	if got := truncate("héllo wörld", 2); got != "h..." {
+		t.Errorf("got %q, want the cut before the character", got)
+	}
 	if got := truncate("hello world", 5); got != "hello..." {
 		t.Errorf("long string: want hello..., got %q", got)
 	}
