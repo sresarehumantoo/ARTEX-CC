@@ -132,6 +132,8 @@ func resolvePG(val string) string {
 	return ""
 }
 
+// envEnabled reads a value it does not know as off, so it is only for settings
+// where off is the safer side.
 func envEnabled(name string) bool {
 	v, err := strconv.ParseBool(os.Getenv(name))
 	return err == nil && v
@@ -174,6 +176,18 @@ func boolEnv(name, value string, def bool) (bool, error) {
 		return false, fmt.Errorf("%s=%q is not a boolean (use 1/true or 0/false)", name, value)
 	}
 	return b, nil
+}
+
+// authEnv resolves ARTEX_AUTH. Besides booleans it takes yes, on, no and off,
+// which it once read as off without a word.
+func authEnv(env string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "yes", "on":
+		return true, nil
+	case "no", "off":
+		return false, nil
+	}
+	return boolEnv("ARTEX_AUTH", env, false)
 }
 
 // cookieSecure resolves ARTEX_COOKIE_SECURE. Unset returns nil, leaving the
@@ -578,7 +592,12 @@ func cmdServe(args []string) {
 			os.Exit(1)
 		}
 	}
-	webAuth := webAuthReason(*authFlag || passwordFile != "" || envEnabled("ARTEX_AUTH"), *listen, hosts, execCfg.Drop || shellCfg.Enabled)
+	authOn, err := authEnv(os.Getenv("ARTEX_AUTH"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+	webAuth := webAuthReason(*authFlag || authOn || passwordFile != "", *listen, hosts, execCfg.Drop || shellCfg.Enabled)
 
 	var listenToken string
 	if !*stdio && !*webUI {
