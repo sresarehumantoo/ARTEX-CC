@@ -1075,7 +1075,10 @@ func cmdServe(args []string) {
 				slog.Info("that password is new, so every web UI session has ended")
 			}
 		} else if setupToken, err = restAPI.IssueSetupToken(); err != nil {
-			slog.Error("generating setup token failed", "err", err)
+			slog.Error("setting up the web UI login failed", "err", err)
+			if errors.Is(err, api.ErrLoginFile) {
+				slog.Error("to start with a new password, set one: " + resetPasswordCommand(*dataDir, containerRuntime(), false))
+			}
 			os.Exit(1)
 		}
 	}

@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
@@ -49,15 +52,39 @@ func WithAuthRequired(required bool) Option {
 	return func(a *API) { a.authRequired = required }
 }
 
-func (a *API) loadAuth() (AuthConfig, bool) {
+// ErrLoginFile means that nothing can tell whether a web UI password is set.
+var ErrLoginFile = errors.New("the web UI login file " + authFile + " cannot be used")
+
+// readAuth returns the stored login, empty when no password was set yet. Only
+// a missing file means that, and anything else is an ErrLoginFile, so that a
+// damaged file never opens the first setup again.
+func (a *API) readAuth() (AuthConfig, error) {
 	var cfg AuthConfig
 	if a.files == nil {
-		return cfg, false
+		return cfg, nil
 	}
-	if err := a.files.ReadJSON(authFile, &cfg); err != nil {
-		return cfg, false
+	err := a.files.ReadJSON(authFile, &cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, nil
 	}
-	return cfg, cfg.PasswordHash != ""
+	if err == nil {
+		if _, costErr := bcrypt.Cost([]byte(cfg.PasswordHash)); costErr != nil {
+			err = errors.New("it holds no password hash")
+		}
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("%w: %w", ErrLoginFile, err)
+	}
+	return cfg, nil
+}
+
+func (a *API) loadAuth() (AuthConfig, bool) {
+	cfg, err := a.readAuth()
+	return cfg, err == nil && cfg.PasswordHash != ""
+}
+
+func writeLoginFileError(w http.ResponseWriter) {
+	writeError(w, http.StatusServiceUnavailable, "the server cannot read its login file: set a new password with artex-cc web-password")
 }
 
 // lockAuth guards a read and rewrite of auth.json, against web-password in
@@ -262,9 +289,9 @@ func (a *API) registerAuthRoutes(mux *http.ServeMux) {
 }
 
 func (a *API) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	_, initialized := a.loadAuth()
+	cfg, err := a.readAuth()
 	writeJSON(w, http.StatusOK, map[string]bool{
-		"initialized":   initialized,
+		"initialized":   err != nil || cfg.PasswordHash != "",
 		"auth_required": a.authRequired,
 	})
 }
@@ -295,7 +322,10 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.lockAuth()()
-	if _, ok := a.loadAuth(); ok {
+	if cfg, err := a.readAuth(); err != nil {
+		writeLoginFileError(w)
+		return
+	} else if cfg.PasswordHash != "" {
 		writeError(w, http.StatusConflict, "already initialized")
 		return
 	}
@@ -318,12 +348,16 @@ type setupTokenState struct {
 // IssueSetupToken returns the one-time token that POST /api/auth/init
 // requires, or "" when auth is off or a password is already set. The token is
 // kept owner-only in the data directory until a password is set, so a restart
-// prints the same one and web-info can show it again.
+// prints the same one and web-info can show it again. With auth on, a login
+// file that cannot be read is an ErrLoginFile.
 func (a *API) IssueSetupToken() (string, error) {
 	if a.files == nil {
 		return "", nil
 	}
 	defer a.lockAuth()()
+	if _, err := a.readAuth(); err != nil && a.authRequired {
+		return "", err
+	}
 	if cfg, ok := a.loadAuth(); ok || !a.authRequired {
 		if ok && cfg.PasswordFile != "" {
 			cfg.PasswordFile = ""
@@ -364,10 +398,17 @@ func readSetupToken(files *FileStore) string {
 // is set and which setup token a running server accepts while none is.
 func LoginState(dataDir string) (passwordSet bool, setupToken string) {
 	a := &API{files: NewFileStore(dataDir)}
-	if _, ok := a.loadAuth(); ok {
-		return true, ""
+	if cfg, err := a.readAuth(); err != nil || cfg.PasswordHash != "" {
+		return err == nil, ""
 	}
 	return false, readSetupToken(a.files)
+}
+
+// CheckLoginFile returns an ErrLoginFile when dataDir has a login file that
+// cannot be read.
+func CheckLoginFile(dataDir string) error {
+	_, err := (&API{files: NewFileStore(dataDir)}).readAuth()
+	return err
 }
 
 // storeAuth sets a new password with one session, the caller's, so every
@@ -391,8 +432,12 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	cfg, ok := a.loadAuth()
-	if !ok {
+	cfg, err := a.readAuth()
+	if err != nil {
+		writeLoginFileError(w)
+		return
+	}
+	if cfg.PasswordHash == "" {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}

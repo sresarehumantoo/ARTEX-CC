@@ -262,3 +262,64 @@ done
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestResetPasswordCommand(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		container string
+		running   bool
+		want      string
+	}{
+		{"", false, "artex-cc web-password --data " + dir},
+		{"", true, "artex-cc web-password --data " + dir},
+		{"docker", true, "docker compose exec artex artex-cc web-password --data " + dir},
+		{"podman", false, "podman compose run --rm --no-deps --entrypoint artex-cc artex web-password --data " + dir},
+	} {
+		if got := resetPasswordCommand(dir, c.container, c.running); got != c.want {
+			t.Errorf("= %q, want %q", got, c.want)
+		}
+	}
+}
+
+func TestServeRefusesADamagedLoginFile(t *testing.T) {
+	if args := strings.Fields(os.Getenv("ARTEX_TEST_SERVE_ARGS")); len(args) > 0 {
+		switch args[0] {
+		case "init":
+			cmdInit(args[1:])
+		case "web-info":
+			cmdWebInfo(args[1:])
+		default:
+			cmdServe(args)
+		}
+		os.Exit(0)
+	}
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	data := t.TempDir()
+	run := func(args string) (string, error) {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeRefusesADamagedLoginFile$")
+		cmd.Env = append(os.Environ(), "ARTEX_PG="+dsn, "ARTEX_TEST_SERVE_ARGS="+args+" --data "+data,
+			"ARTEX_WEB_PASSWORD_FILE=", "ARTEX_CONTAINER=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("init --goal damaged-login"); err != nil {
+		t.Fatalf("init: %v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(data, "auth.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{"--web --auth --no-plugins --listen 127.0.0.1:0", "web-info"} {
+		out, err := run(args)
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+			t.Errorf("%s: %v, want status 1", args, err)
+		}
+		if !strings.Contains(out, "auth.json") || !strings.Contains(out, "artex-cc web-password --data "+data) || strings.Contains(out, "etup token") {
+			t.Errorf("%s: %s", args, out)
+		}
+	}
+}

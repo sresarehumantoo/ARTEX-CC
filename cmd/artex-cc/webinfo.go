@@ -176,6 +176,10 @@ func cmdWebInfo(args []string) {
 		fmt.Fprintf(os.Stderr, "error: %s holds no engagement; pass --data with the directory serve uses\n", *dataDir)
 		os.Exit(1)
 	}
+	if err := api.CheckLoginFile(*dataDir); err != nil && os.Getenv(webPasswordFileEnv) == "" {
+		fmt.Fprintf(os.Stderr, "error: %v\nSet a new password: %s\n", err, resetPasswordCommand(*dataDir, containerRuntime(), true))
+		os.Exit(1)
+	}
 	passwordSet, token := api.LoginState(*dataDir)
 	egress := webInfoEgress(inImage(), os.Getenv)
 	printWebInfo(os.Stdout, webInfo{
