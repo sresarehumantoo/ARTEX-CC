@@ -129,7 +129,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_ALLOWED_HOSTS` | `--allowed-host` | Comma-separated hosts a same-host reverse proxy may send as `Host` or `Origin`. Ignored when `--allowed-host` is given | none |
 | `ARTEX_COOKIE_SECURE` | | Override the `Secure` flag on the web UI session cookie (`1`/`true` or `0`/`false`). Unset, the cookie is `Secure` when allowed hosts are set. `false` sends the session cookie in cleartext over any plain-HTTP hop between the browser and ARTEX. Any value that is not a boolean is a startup error. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | unset |
 | `ARTEX_WEB_PASSWORD_FILE` | | File with the web UI password, or its bcrypt hash, read at every start of `serve`. It replaces the setup token and any password set before, and turns password login on. `serve` refuses to start when the file is missing, empty, invalid or accessible to other users. See [Password file](/docs/web-ui/#password-file) | none |
-| `ARTEX_OIDC_ISSUER` | | Issuer URL of an OpenID Connect provider for [single sign-on](/docs/web-ui/#single-sign-on) beside the password. Must be `https` except on loopback. All four `ARTEX_OIDC_*` variables and `ARTEX_PUBLIC_URL` are needed; only some of them, or an invalid one, is a startup error | off |
+| `ARTEX_OIDC_ISSUER` | | Issuer URL of an OpenID Connect provider for [single sign-on](/docs/web-ui/#single-sign-on) beside the password. Must be `https`. All four `ARTEX_OIDC_*` variables and `ARTEX_PUBLIC_URL` are needed; only some of them, or an invalid one, is a startup error | off |
 | `ARTEX_OIDC_CLIENT_ID` | | Client id registered with the provider | none |
 | `ARTEX_OIDC_CLIENT_SECRET_FILE` | | File with the client secret, under the same rules as the password file | none |
 | `ARTEX_OIDC_ALLOW` | | Who may sign in: comma-separated `sub:SUBJECT` and `group:NAME` entries | none |
@@ -177,7 +177,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_TRAFFIC_RETENTION_ANTHROPIC` | | Retention for the Anthropic store, overriding `ARTEX_TRAFFIC_RETENTION` | `ARTEX_TRAFFIC_RETENTION` |
 | `ARTEX_CLAUDE_BIN` | `--claude-bin` | Path to the `claude` CLI used by the web UI chat | `claude` |
 | `ARTEX_PLUGIN_DIR` | `--plugin-dir` | Plugin directory | `~/.artex/plugins` |
-| `ARTEX_PUBLIC_URL` | | Web UI URL the `serve --web` startup banner and `web-info` show, for a server reached through a published port or another name. [Single sign-on](/docs/web-ui/#single-sign-on) builds its redirect URL from it | the listen address |
+| `ARTEX_PUBLIC_URL` | | Web UI URL the `serve --web` startup banner and `web-info` show, for a server reached through a published port or another name. [Single sign-on](/docs/web-ui/#single-sign-on) builds its redirect URL from it and needs it to be `https` | the listen address |
 | `ARTEX_PUBLIC_PROXY` | | Proxy address the startup banner shows when `serve` runs with `--proxy`, and that `web-info` shows | the `--proxy` address for `serve`; no proxy line for `web-info` |
 
 An invalid `ARTEX_WRAPUP_*` value is a startup error. These set the defaults of the matching fields under **Settings > LLM > Wrap-up** in the web UI; a field saved there takes precedence, and fields never saved there keep following these variables.

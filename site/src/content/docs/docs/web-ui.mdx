@@ -94,9 +94,17 @@ The password stays, for when the provider is down, so set one first, best with a
 | `ARTEX_OIDC_ALLOW` | Who may sign in: `sub:SUBJECT` and `group:NAME` entries, separated by commas. One match is enough. Case matters, and there are no wildcards |
 | `ARTEX_PUBLIC_URL` | The address of the web UI in the browser, without a path. The redirect URL to register with the provider is this plus `/oidc/callback` |
 
-`serve` refuses to start when only some of them are set, when the allow list is empty or has any other kind of entry, when the issuer or the public URL is not `https` (`http` works for `localhost` and loopback addresses), or when the host of `ARTEX_PUBLIC_URL` is not an [allowed host](#behind-a-reverse-proxy). These settings also turn login on for a loopback listener.
+`serve` refuses to start when only some of them are set, when the allow list is empty or has any other kind of entry, when the issuer or the public URL is not `https`, or when the host of `ARTEX_PUBLIC_URL` is not an [allowed host](#behind-a-reverse-proxy). `http` is refused for `localhost` too, since agents' commands on the same host could listen there and pose as the provider. Docker Compose sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` unless you give your own, so `serve` names that variable when you forget it.
 
-`sub:` is the safest entry, since a provider never gives a subject to someone else. To find yours, sign in once: the server log of the refused attempt has the entry to add. `group:` needs a provider that has a `groups` scope and returns a `groups` claim with a list of names, in the ID token or from UserInfo; whoever manages that group there decides who gets in here.
+`sub:` is the safest entry, since a provider never gives a subject to someone else. To find yours, start with a placeholder such as `ARTEX_OIDC_ALLOW=sub:nobody`, since the list cannot be empty, and sign in once. The attempt is refused, and the server log has the entry to put there instead. `group:` needs a provider that has a `groups` scope and returns a `groups` claim with a list of names, in the ID token or from UserInfo; whoever manages that group there decides who gets in here.
+
+Make the client secret, and its file next to the password file:
+
+```sh
+mkdir -p ~/.config/artex-cc
+chmod 700 ~/.config/artex-cc
+(umask 077 && openssl rand -hex 32 > ~/.config/artex-cc/oidc-secret)
+```
 
 With Docker Compose, add this to `docker-compose.override.yml`:
 
@@ -125,7 +133,7 @@ secrets:
     file: ~/.config/artex-cc/oidc-secret
 ```
 
-The container itself must reach the provider at the issuer URL. The matching client in Authelia, where `authelia crypto hash generate pbkdf2 --variant sha512` makes the digest of the secret:
+The container itself must reach the provider at the issuer URL. The matching client in Authelia, where `client_secret` is a digest of the secret. `docker run --rm -it authelia/authelia:latest authelia crypto hash generate pbkdf2 --variant sha512` asks for the secret, the content of the file, and prints it:
 
 ```yaml
 identity_providers:
@@ -148,11 +156,30 @@ identity_providers:
 
 Authelia's access control rules do not apply to this client; `authorization_policy` does.
 
-- A session lasts 12 hours, however much it is used. Logging out ends it here, not at the provider, so the next sign-in may be a single click.
+- A session lasts 12 hours, however much it is used. Ending it in ARTEX does not sign you out at the provider, so the next sign-in may be a single click.
 - `serve` reads the settings at its start. Taking an entry off the allow list, or changing the issuer or the client, ends the sessions it let in at the next start, and they do not come back when you undo the change. A changed password ends every session, those of single sign-on included.
 - **Removing or blocking someone at the provider only stops new sign-ins.** ARTEX does not hear of it, so a session they have goes on for up to 12 hours. To end it at once, take their entry off the allow list and restart `serve`. With a `group:` entry that others need, set a new password instead, which ends everyone's session.
 - While the provider is down, `serve` starts and the password works. Nobody can sign in through the provider, and existing sessions go on.
+- After 10 sign-ins that failed from one address, or 15 from all addresses, single sign-on waits until their 15 minutes are over, so that nobody can use up the provider's limit on ARTEX's requests. Behind a [reverse proxy](#behind-a-reverse-proxy) every client has the proxy's address and shares its 10. The password and existing sessions are not affected, and an address that signed in before is not held by the limit of 15.
+- A browser can have four sign-ins under way at once, for example in several tabs, each for 10 minutes.
 - `/mcp` and the recording proxy keep their own credentials and accept neither these sessions nor the provider's tokens. ARTEX does not read `Remote-User` or similar headers, so a proxy that signs people in can stand in front but does not replace the login.
+
+#### Behind forward auth
+
+A proxy that asks Authelia or a similar service about every request can stay in front of ARTEX as a second layer. With both, you sign in at the provider once and then click **Sign in with SSO**. When the proxy's session ends while the login page is open, that click leads to the provider first and back to the login page: click once more, since ARTEX never starts a sign-in that another site asked for.
+
+MCP clients cannot pass forward auth, as they have no browser to sign in with. If they connect through the proxy, exempt the path `/mcp` and nothing else; it still needs its [bearer token](#running-it). With nginx, inside the `server` block that has the `auth_request`:
+
+```nginx
+location = /mcp {
+    auth_request off;
+    proxy_pass http://127.0.0.1:9400;
+    proxy_set_header Host $http_host;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+}
+```
 
 ## Request limits
 

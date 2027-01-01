@@ -302,9 +302,11 @@ If `serve` starts but ignores the file, and the banner does not name it, the var
 - **`the provider cannot be used`:** the message has the cause. The container must reach the issuer URL and trust its certificate. `did not match the issuer URL` means that `ARTEX_OIDC_ISSUER` differs from what the provider calls itself, often by a slash at the end.
 - **The provider complains about the redirect URL:** register `ARTEX_PUBLIC_URL` plus `/oidc/callback`, exactly.
 - **`the token request failed: 401 ... "invalid_client"`:** the client id or the content of the secret file is wrong. The file holds the secret itself, not the digest Authelia stores. Register the client for `client_secret_basic`.
-- **`the user is not on the allow list`:** add the `entry` from the log line, or one of the `groups`, to `ARTEX_OIDC_ALLOW` and restart.
+- **`the user is not on the allow list`:** add one of the `entries` from the log line to `ARTEX_OIDC_ALLOW` and restart. A subject or group with a comma cannot be listed and is not among them.
 - **`the groups claim is not a list of names`:** the provider sends groups in another form. Use `sub:` entries.
 - **`this browser did not start the sign-in, or started it too long ago`:** a sign-in has to finish within 10 minutes, in the browser it began in, on the host in `ARTEX_PUBLIC_URL`.
+- **Too many single sign-on attempts failed:** wait 15 minutes, or restart `serve`. The log has the reason for the first ones; later ones are not logged. Everyone behind one reverse proxy shares this limit.
+- **`ARTEX_PUBLIC_URL must be an https URL`:** set it to the address in the browser. Docker Compose uses `http://localhost:9400` when you do not.
 - **`token is expired`:** compare the clocks of the two machines.
 
 ## Rotating the MCP bearer token
