@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +46,16 @@ const (
 	oidcRetryAfter    = 5 * time.Second
 	maxOIDCSecret     = 4 << 10
 	maxOIDCSubject    = 255
-	maxOIDCReturnPath = 1 << 10
+	maxOIDCReturnPath = 512
+	maxOIDCAnswer     = 1 << 20
+	// maxOIDCFlows is how many sign-ins one browser can have under way, each
+	// with a cookie of up to 1 KiB: many proxies allow 8 KiB of them.
+	maxOIDCFlows = 4
+	// Failed sign-ins in authAttemptWindow. Providers limit the token requests
+	// of a client too, Authelia to 30 a minute and 100 an hour, and refuse
+	// everyone's past that. Two full windows can follow each other at once.
+	oidcAttemptsPerClient = 10
+	oidcAttemptsGlobal    = 15
 
 	allowSubject = "sub:"
 	allowGroup   = "group:"
@@ -77,18 +89,18 @@ func ReadOIDCConfig(getenv func(string) string, allowedHosts []string, ec tools.
 		}
 	}
 	cfg := &OIDCConfig{Issuer: getenv(OIDCIssuerEnv), ClientID: getenv(oidcClientIDEnv), SecretFile: getenv(oidcSecretFileEnv)}
-	if _, err := checkOIDCURL(cfg.Issuer); err != nil {
+	if _, err := parseOIDCURL(cfg.Issuer); err != nil {
 		return nil, fmt.Errorf("%s %w", OIDCIssuerEnv, err)
 	}
-	public, err := checkOIDCURL(strings.TrimRight(getenv(publicURLEnv), "/"))
+	public, err := parseOIDCURL(strings.TrimRight(getenv(publicURLEnv), "/"))
 	if err != nil {
 		return nil, fmt.Errorf("%s %w", publicURLEnv, err)
 	}
 	if public.Path != "" {
 		return nil, fmt.Errorf("%s must have no path for single sign-on, since the web UI works only at the root of its host", publicURLEnv)
 	}
-	// Allowed hosts also make the session cookie Secure.
-	if !isLoopbackURL(public) && !HostAllowed(public.Host, allowedHosts) {
+	// Allowed hosts also turn login on and make the session cookie Secure.
+	if !HostAllowed(public.Host, allowedHosts) {
 		return nil, fmt.Errorf("the host of %s, %s, is not an allowed host: add it to ARTEX_ALLOWED_HOSTS or --allowed-host", publicURLEnv, public.Host)
 	}
 	cfg.RedirectURL = public.String() + oidcCallbackPath
@@ -105,20 +117,19 @@ func ReadOIDCConfig(getenv func(string) string, allowedHosts []string, ec tools.
 	return cfg, nil
 }
 
-// checkOIDCURL accepts an https URL, and http on loopback for local use. Its
-// errors do not quote the URL, which could hold a password.
-func checkOIDCURL(raw string) (*url.URL, error) {
+// parseOIDCURL accepts only https, on loopback too: agents' commands can listen
+// there, and could pose as the provider or take the redirect back. Its errors
+// do not quote the URL, which could hold a password.
+func parseOIDCURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
 		return nil, errors.New("must be a URL such as https://auth.example.com, without a login, a query or a fragment")
 	}
-	if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackURL(u)) {
-		return nil, errors.New("must be an https URL; http works only for localhost and loopback addresses")
+	if u.Scheme != "https" {
+		return nil, errors.New("must be an https URL, also for localhost")
 	}
 	return u, nil
 }
-
-func isLoopbackURL(u *url.URL) bool { return LoopbackHost(&http.Request{Host: u.Host}) }
 
 func parseOIDCAllow(s string) ([]string, error) {
 	entries := strings.Split(s, ",")
@@ -127,6 +138,9 @@ func parseOIDCAllow(s string) ([]string, error) {
 		value, ok := strings.CutPrefix(e, allowSubject)
 		if !ok {
 			value, ok = strings.CutPrefix(e, allowGroup)
+		}
+		if strings.Contains(value, "*") {
+			return nil, fmt.Errorf("entry %d, %q: there are no wildcards, so list each subject or group by its name", i+1, e)
 		}
 		if !ok || value == "" || strings.TrimSpace(value) != value || !printable(value) {
 			return nil, fmt.Errorf("entry %d, %q, is not %sSUBJECT or %sNAME; separate entries with one comma", i+1, e, allowSubject, allowGroup)
@@ -164,14 +178,52 @@ type oidcLogin struct {
 // WithOIDC turns on sign-in through the provider cfg describes, unless nil.
 func WithOIDC(cfg *OIDCConfig) Option {
 	return func(a *API) {
-		if cfg != nil {
-			a.oidc = &oidcClient{cfg: cfg, http: &http.Client{
-				Timeout: oidcRequestTimeout,
+		if cfg == nil {
+			return
+		}
+		key := make([]byte, 32)
+		_, _ = rand.Read(key)
+		a.oidc = &oidcClient{
+			cfg: cfg,
+			key: key,
+			http: &http.Client{
+				Transport: shortAnswers{http.DefaultTransport},
+				Timeout:   oidcRequestTimeout,
 				// A redirect could take the client secret or a code elsewhere.
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			}}
+			},
+			attempts: attemptLimiter{perKey: oidcAttemptsPerClient, global: oidcAttemptsGlobal},
+			warnings: attemptLimiter{perKey: oidcAttemptsPerClient, global: oidcAttemptsGlobal},
 		}
 	}
+}
+
+// shortAnswers cuts answers after maxOIDCAnswer, which the library would read
+// in full.
+type shortAnswers struct{ http.RoundTripper }
+
+func (t shortAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := t.RoundTripper.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(res.Body, maxOIDCAnswer), res.Body}
+	return res, nil
+}
+
+// warn logs a failure that anyone can cause without a login, up to a limit.
+func (c *oidcClient) warn(r *http.Request, err error) {
+	if c.warnings.take(clientAttemptKey(r)) == 0 {
+		logOIDCFailure(c.cfg.Issuer, err)
+	}
+}
+
+// logOIDCFailure cuts err, since it can quote a whole page of the provider's.
+func logOIDCFailure(issuer string, err error) {
+	slog.Warn("single sign-on failed", "issuer", issuer, "err", fmt.Sprintf("%.300s", err))
 }
 
 // admits reports whether the current settings would still let l in.
@@ -188,18 +240,21 @@ func (a *API) EndStaleOIDCSessions() error {
 	if !ok {
 		return nil
 	}
-	n := len(cfg.Sessions)
-	cfg.Sessions = slices.DeleteFunc(cfg.Sessions, func(s authSession) bool { return s.OIDC != nil && !a.oidc.admits(*s.OIDC) })
-	if len(cfg.Sessions) == n {
+	n := len(cfg.OIDCSessions)
+	cfg.OIDCSessions = slices.DeleteFunc(cfg.OIDCSessions, func(s authSession) bool { return s.OIDC == nil || !a.oidc.admits(*s.OIDC) })
+	if len(cfg.OIDCSessions) == n {
 		return nil
 	}
-	slog.Info("ended web UI sessions that the single sign-on settings no longer allow", "count", n-len(cfg.Sessions))
+	slog.Info("ended web UI sessions that the single sign-on settings no longer allow", "count", n-len(cfg.OIDCSessions))
 	return a.files.WriteJSON(authFile, cfg)
 }
 
 type oidcClient struct {
 	cfg  *OIDCConfig
+	key  []byte // signs the cookies of sign-ins under way
 	http *http.Client
+
+	attempts, warnings attemptLimiter
 
 	mu       sync.Mutex
 	provider *oidcProvider
@@ -230,7 +285,7 @@ func (c *oidcClient) connect(ctx context.Context) (*oidcProvider, error) {
 	p, err := c.discover(oidc.ClientContext(context.WithoutCancel(ctx), c.http))
 	if err != nil {
 		c.failed = time.Now()
-		return nil, fmt.Errorf("%.300s", err) // it can quote a whole error page
+		return nil, err
 	}
 	c.provider = p
 	return p, nil
@@ -255,7 +310,7 @@ func (c *oidcClient) discover(ctx context.Context) (*oidcProvider, error) {
 		scopes = append(scopes, "groups")
 	}
 	for name, endpoint := range endpoints {
-		if u, err := url.Parse(endpoint); err != nil || u.Host == "" || u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackURL(u)) {
+		if u, err := url.Parse(endpoint); err != nil || u.Host == "" || u.Scheme != "https" {
 			return nil, fmt.Errorf("the provider's %s endpoint is missing or not https", name)
 		}
 	}
@@ -273,30 +328,62 @@ func (c *oidcClient) discover(ctx context.Context) (*oidcProvider, error) {
 	}, nil
 }
 
-// oidcFlow is a sign-in under way. It is kept in a cookie, which ties it to
-// the browser that started it and leaves nothing on the server to fill up.
+// oidcFlow is a sign-in under way. It is kept in a cookie named after its
+// state, which ties it to the browser that started it, lets several tabs sign
+// in, and leaves nothing on the server to fill up.
 type oidcFlow struct {
-	State    string `json:"state"`
-	Nonce    string `json:"nonce"`
-	Verifier string `json:"verifier"`
-	Next     string `json:"next"`
+	Nonce    string    `json:"nonce"`
+	Verifier string    `json:"verifier"`
+	Next     string    `json:"next"`
+	Started  time.Time `json:"started"`
 }
 
-// flowCookie is the cookie for value. Over https the __Host- prefix keeps
-// other hosts of the domain from setting it.
-func (c *oidcClient) flowCookie(value string, maxAge int) *http.Cookie {
-	cookie := &http.Cookie{ //nolint:gosec // Secure is off only for a loopback http address
-		Name:     "artex-oidc",
+// The prefix makes browsers refuse the cookie from any other host.
+const oidcFlowCookie = "__Host-artex-oidc-"
+
+func flowCookie(state, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     oidcFlowCookie + state,
 		Value:    value,
 		Path:     "/",
 		MaxAge:   maxAge,
+		Secure:   true,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode, // Strict would not be sent when the provider redirects back
 	}
-	if strings.HasPrefix(c.cfg.RedirectURL, "https:") {
-		cookie.Name, cookie.Secure = "__Host-"+cookie.Name, true
+}
+
+func (c *oidcClient) signFlow(state, data string) string {
+	mac := hmac.New(sha256.New, c.key)
+	mac.Write([]byte(state + "." + data))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (c *oidcClient) writeFlow(state string, flow oidcFlow) (*http.Cookie, error) {
+	data, err := json.Marshal(flow)
+	if err != nil {
+		return nil, err
 	}
-	return cookie
+	value := base64.RawURLEncoding.EncodeToString(data)
+	return flowCookie(state, value+"."+c.signFlow(state, value), int(oidcLoginWindow.Seconds())), nil
+}
+
+// readFlow returns the sign-in with state that this browser started here in
+// the last oidcLoginWindow.
+func (c *oidcClient) readFlow(r *http.Request, state string) (flow oidcFlow, ok bool) {
+	cookie, err := r.Cookie(oidcFlowCookie + state)
+	if err != nil {
+		return flow, false
+	}
+	value, sig, _ := strings.Cut(cookie.Value, ".")
+	if !hmac.Equal([]byte(sig), []byte(c.signFlow(state, value))) {
+		return flow, false
+	}
+	data, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || json.Unmarshal(data, &flow) != nil {
+		return flow, false
+	}
+	return flow, time.Since(flow.Started) < oidcLoginWindow
 }
 
 // OIDCHandler serves the sign-in through the provider, outside /api/: the
@@ -305,60 +392,90 @@ func (c *oidcClient) flowCookie(value string, maxAge int) *http.Cookie {
 func (a *API) OIDCHandler() http.Handler {
 	mux := http.NewServeMux()
 	if a.oidc != nil {
-		mux.Handle("GET /oidc/login", sameOriginOnly(a.allowedHosts, http.HandlerFunc(a.handleOIDCLogin)))
+		mux.HandleFunc("GET /oidc/login", a.handleOIDCLogin)
 		mux.HandleFunc("GET "+oidcCallbackPath, a.handleOIDCCallback)
 	}
 	return mux
 }
 
 func (a *API) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+	next := returnPath(r.URL.Query().Get("next"))
+	// Another site must not start a sign-in. A proxy's own login page is one
+	// too when it sends the browser back here, so this asks for another click.
+	if crossSite(r) {
+		toLoginPage(w, r, "", next)
+		return
+	}
 	// Without a password there is nothing to fall back on when the provider is
 	// down; the login page leads to the first setup.
 	if cfg, err := a.readAuth(); err != nil {
-		slog.Error("single sign-on failed", "err", err)
-		oidcFailed(w, r, "failed")
+		a.oidc.warn(r, err)
+		toLoginPage(w, r, "failed", next)
 		return
 	} else if cfg.PasswordHash == "" {
-		http.Redirect(w, r, "/login", http.StatusFound)
+		toLoginPage(w, r, "", next)
 		return
 	}
 	p, err := a.oidc.connect(r.Context())
 	if err != nil {
-		slog.Warn("single sign-on: the provider cannot be used", "issuer", a.oidc.cfg.Issuer, "err", err)
-		oidcFailed(w, r, "unavailable")
+		a.oidc.warn(r, fmt.Errorf("the provider cannot be used: %w", err))
+		toLoginPage(w, r, "unavailable", next)
 		return
 	}
-	flow := oidcFlow{State: rand.Text(), Nonce: rand.Text(), Verifier: oauth2.GenerateVerifier(), Next: returnPath(r.URL.Query().Get("next"))}
-	data, err := json.Marshal(flow)
+	// Browsers send the oldest first.
+	var earlier []string
+	for _, c := range r.Cookies() {
+		if state, ok := strings.CutPrefix(c.Name, oidcFlowCookie); ok {
+			earlier = append(earlier, state)
+		}
+	}
+	for i := range len(earlier) - maxOIDCFlows + 1 {
+		http.SetCookie(w, flowCookie(earlier[i], "", -1))
+	}
+	state := rand.Text()
+	flow := oidcFlow{Nonce: rand.Text(), Verifier: oauth2.GenerateVerifier(), Next: next, Started: time.Now()}
+	cookie, err := a.oidc.writeFlow(state, flow)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	http.SetCookie(w, a.oidc.flowCookie(base64.RawURLEncoding.EncodeToString(data), int(oidcLoginWindow.Seconds())))
-	http.Redirect(w, r, p.oauth.AuthCodeURL(flow.State, oidc.Nonce(flow.Nonce), oauth2.S256ChallengeOption(flow.Verifier)), http.StatusFound)
+	http.SetCookie(w, cookie)
+	http.Redirect(w, r, p.oauth.AuthCodeURL(state, oidc.Nonce(flow.Nonce), oauth2.S256ChallengeOption(flow.Verifier)), http.StatusFound)
 }
 
 func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	flow, ok := a.oidc.readFlow(r)
-	http.SetCookie(w, a.oidc.flowCookie("", -1))
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	q := r.URL.Query()
-	if !ok || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(flow.State)) != 1 {
-		slog.Warn("single sign-on refused: this browser did not start the sign-in, or started it too long ago")
-		oidcFailed(w, r, "failed")
+	state := q.Get("state")
+	flow, ok := a.oidc.readFlow(r, state)
+	if !ok {
+		a.oidc.warn(r, errors.New("this browser did not start the sign-in, or started it too long ago"))
+		toLoginPage(w, r, "failed", "/")
+		return
+	}
+	http.SetCookie(w, flowCookie(state, "", -1))
+	if q.Get("error") == "access_denied" {
+		toLoginPage(w, r, "canceled", flow.Next)
+		return
+	}
+	client := clientAttemptKey(r)
+	if a.oidc.attempts.take(client) > 0 {
+		toLoginPage(w, r, "limited", flow.Next)
 		return
 	}
 	login, err := a.oidc.finish(r.Context(), q, flow)
 	var outside notAllowedError
 	switch {
 	case errors.As(err, &outside):
-		slog.Warn("single sign-on refused: the user is not on the allow list; to let them in, add the entry to "+oidcAllowEnv+" and restart", "entry", allowSubject+outside.subject, "groups", outside.groups)
-		oidcFailed(w, r, "refused")
+		outside.log()
+		toLoginPage(w, r, "refused", flow.Next)
 		return
 	case err != nil:
-		slog.Warn("single sign-on failed", "issuer", a.oidc.cfg.Issuer, "err", err)
-		oidcFailed(w, r, "failed")
+		logOIDCFailure(a.oidc.cfg.Issuer, err)
+		toLoginPage(w, r, "failed", flow.Next)
 		return
 	}
 	defer a.lockAuth()()
@@ -367,35 +484,31 @@ func (a *API) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		err = errors.New("the web UI has no password yet")
 	}
 	// Going on would replace the file, and the password in it, with a session.
+	if err == nil {
+		err = a.startSession(w, r, cfg, &login)
+	}
 	if err != nil {
-		slog.Error("single sign-on failed", "err", err)
-		oidcFailed(w, r, "failed")
+		logOIDCFailure(a.oidc.cfg.Issuer, err)
+		toLoginPage(w, r, "failed", flow.Next)
 		return
 	}
-	if err := a.startSession(w, r, cfg, &login); err != nil {
-		slog.Error("single sign-on: starting the session failed", "err", err)
-		oidcFailed(w, r, "failed")
-		return
-	}
+	a.oidc.attempts.refund(client)
 	slog.Info("signed in to the web UI through the provider", "subject", login.Subject, "entry", login.Entry)
-	http.Redirect(w, r, returnPath(flow.Next), http.StatusFound)
+	http.Redirect(w, r, flow.Next, http.StatusFound)
 }
 
-// oidcFailed returns to the login page, which has a text for each reason.
-func oidcFailed(w http.ResponseWriter, r *http.Request, reason string) {
-	http.Redirect(w, r, "/login?sso="+reason, http.StatusFound)
-}
-
-func (c *oidcClient) readFlow(r *http.Request) (flow oidcFlow, ok bool) {
-	cookie, err := r.Cookie(c.flowCookie("", 0).Name)
-	if err != nil {
-		return flow, false
+// toLoginPage shows the login page, which has a text for each reason and leads
+// to next, from returnPath, after the login.
+func toLoginPage(w http.ResponseWriter, r *http.Request, reason, next string) {
+	q := url.Values{}
+	if reason != "" {
+		q.Set("sso", reason)
 	}
-	data, err := base64.RawURLEncoding.DecodeString(cookie.Value)
-	if err != nil || json.Unmarshal(data, &flow) != nil {
-		return flow, false
+	if next != "/" {
+		q.Set("next", next)
 	}
-	return flow, flow.State != "" && flow.Nonce != "" && flow.Verifier != ""
+	u := url.URL{Path: "/login", RawQuery: q.Encode()}
+	http.Redirect(w, r, u.String(), http.StatusFound)
 }
 
 // returnPath is next when it is a path of this server, else the start page.
@@ -415,6 +528,23 @@ type notAllowedError struct {
 }
 
 func (notAllowedError) Error() string { return "not on the allow list" }
+
+// log names the entries that would let the user in. A name that is not one
+// whole entry, such as one with a comma, is left out: pasted into the list it
+// could add another.
+func (e notAllowedError) log() {
+	var entries []string
+	candidates := []string{allowSubject + e.subject}
+	for _, g := range e.groups {
+		candidates = append(candidates, allowGroup+g)
+	}
+	for _, c := range candidates {
+		if parsed, err := parseOIDCAllow(c); err == nil && len(parsed) == 1 && parsed[0] == c {
+			entries = append(entries, strconv.Quote(c))
+		}
+	}
+	slog.Warn("single sign-on refused: the user is not on the allow list; to let them in, add one of the entries to "+oidcAllowEnv+" and restart", "subject", strconv.Quote(e.subject), "entries", fmt.Sprintf("%.2000s", strings.Join(entries, " ")))
+}
 
 // finish turns the provider's answer into the login it proves. Its errors hold
 // no code, token or secret.

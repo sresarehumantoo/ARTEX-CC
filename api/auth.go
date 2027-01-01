@@ -38,6 +38,9 @@ type AuthConfig struct {
 	// PasswordFile is where serve took the password from at its last start.
 	PasswordFile string        `json:"password_file,omitempty"`
 	Sessions     []authSession `json:"sessions,omitempty"`
+	// OIDCSessions are apart, since 0.16.0 and earlier would take them for
+	// password sessions and renew them. They drop this key instead.
+	OIDCSessions []authSession `json:"oidc_sessions,omitempty"`
 }
 
 // authSession is a web UI login. Only the SHA-256 of the cookie's token is
@@ -46,7 +49,7 @@ type authSession struct {
 	Hash    string    `json:"hash"`
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires"`
-	// OIDC is nil for a login with the password.
+	// OIDC is set for OIDCSessions only.
 	OIDC *oidcLogin `json:"oidc,omitempty"`
 }
 
@@ -138,7 +141,12 @@ func (a *API) requestSession(r *http.Request, cfg AuthConfig, now time.Time) (au
 	}
 	h := hashSessionToken(c.Value)
 	for _, s := range cfg.Sessions {
-		if s.Hash == h && s.live(now) && (s.OIDC == nil || a.oidc.admits(*s.OIDC)) {
+		if s.Hash == h && s.live(now) {
+			return s, true
+		}
+	}
+	for _, s := range cfg.OIDCSessions {
+		if s.Hash == h && s.live(now) && s.OIDC != nil && a.oidc.admits(*s.OIDC) {
 			return s, true
 		}
 	}
@@ -176,15 +184,17 @@ func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfi
 	if err != nil {
 		return err
 	}
+	cfg.Sessions, cfg.OIDCSessions = pruneSessions(cfg.Sessions, now), pruneSessions(cfg.OIDCSessions, now)
+	list := &cfg.Sessions
 	if login != nil {
 		s.OIDC, s.Expires = login, now.Add(oidcSessionLifetime)
+		list = &cfg.OIDCSessions
 	}
-	cfg.Sessions = pruneSessions(cfg.Sessions, now)
-	slices.SortFunc(cfg.Sessions, func(x, y authSession) int { return x.Created.Compare(y.Created) })
-	if n := len(cfg.Sessions) - (maxSessions - 1); n > 0 {
-		cfg.Sessions = cfg.Sessions[n:]
+	slices.SortFunc(*list, func(x, y authSession) int { return x.Created.Compare(y.Created) })
+	if n := len(*list) - (maxSessions - 1); n > 0 {
+		*list = (*list)[n:]
 	}
-	cfg.Sessions = append(cfg.Sessions, s)
+	*list = append(*list, s)
 	if err := a.files.WriteJSON(authFile, cfg); err != nil {
 		return err
 	}
@@ -223,9 +233,10 @@ func (a *API) endSession(hash string) error {
 	if !ok {
 		return nil
 	}
-	n := len(cfg.Sessions)
-	cfg.Sessions = slices.DeleteFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == hash })
-	if len(cfg.Sessions) == n {
+	n := len(cfg.Sessions) + len(cfg.OIDCSessions)
+	ended := func(s authSession) bool { return s.Hash == hash }
+	cfg.Sessions, cfg.OIDCSessions = slices.DeleteFunc(cfg.Sessions, ended), slices.DeleteFunc(cfg.OIDCSessions, ended)
+	if len(cfg.Sessions)+len(cfg.OIDCSessions) == n {
 		return nil
 	}
 	return a.files.WriteJSON(authFile, cfg)
@@ -283,7 +294,8 @@ func (a *API) sessionLive(r *http.Request) bool {
 		return false
 	}
 	now := time.Now()
-	return slices.ContainsFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == hash && s.live(now) })
+	live := func(s authSession) bool { return s.Hash == hash && s.live(now) }
+	return slices.ContainsFunc(cfg.Sessions, live) || slices.ContainsFunc(cfg.OIDCSessions, live)
 }
 
 func (a *API) registerAuthRoutes(mux *http.ServeMux) {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -30,6 +31,8 @@ type attemptLimiter struct {
 	now     func() time.Time
 	windows map[string]attemptWindow
 	trusted map[string]time.Time
+	// perKey and global are the caps, those for passwords when zero.
+	perKey, global int
 }
 
 type attemptWindow struct {
@@ -37,11 +40,11 @@ type attemptWindow struct {
 	attempts int
 }
 
-func attemptLimit(key string) int {
+func (l *attemptLimiter) limit(key string) int {
 	if key == globalAttemptKey {
-		return authAttemptsGlobal
+		return cmp.Or(l.global, authAttemptsGlobal)
 	}
-	return authAttemptsPerKey
+	return cmp.Or(l.perKey, authAttemptsPerKey)
 }
 
 // tick returns the time and drops expired windows and trust. The caller holds mu.
@@ -73,7 +76,7 @@ func (l *attemptLimiter) take(client string, others ...string) time.Duration {
 		if k == globalAttemptKey && trusted {
 			continue
 		}
-		if w, ok := l.windows[k]; ok && w.attempts >= attemptLimit(k) {
+		if w, ok := l.windows[k]; ok && w.attempts >= l.limit(k) {
 			wait = max(wait, w.start.Add(authAttemptWindow).Sub(now))
 		}
 	}

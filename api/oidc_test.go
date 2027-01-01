@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +35,8 @@ const (
 	testOIDCSecret = "cl1ent-s3cret-of-the-test"
 	testOIDCSub    = "3f1c9a52-user"
 )
+
+var testAllowedHosts = []string{"127.0.0.1"}
 
 type claimSet = map[string]any
 
@@ -161,7 +165,7 @@ func newFakeOIDC(t *testing.T) *fakeOIDC {
 		}
 		reply(w, p.userInfo)
 	})
-	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	p.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.hits.Add(1)
 		if p.down.Load() {
 			http.Error(w, "down", http.StatusBadGateway)
@@ -200,7 +204,7 @@ func startOIDCServer(t *testing.T, issuer, allow string) *oidcServer {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(lockedWriter{&logMu, s.logs}, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*s.handler.Load()).ServeHTTP(w, r) }))
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*s.handler.Load()).ServeHTTP(w, r) }))
 	t.Cleanup(s.Close)
 	s.env = map[string]string{"ARTEX_OIDC_ISSUER": issuer, "ARTEX_OIDC_CLIENT_ID": testOIDCClient,
 		"ARTEX_OIDC_CLIENT_SECRET_FILE": secretFile(t, testOIDCSecret+"\n"), "ARTEX_OIDC_ALLOW": allow, "ARTEX_PUBLIC_URL": s.URL + "/"}
@@ -225,11 +229,15 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 // restart is what serve does at a start with the current environment.
 func (s *oidcServer) restart() {
 	s.t.Helper()
-	cfg, err := ReadOIDCConfig(func(n string) string { return s.env[n] }, nil, tools.ExecConfig{})
+	cfg, err := ReadOIDCConfig(func(n string) string { return s.env[n] }, testAllowedHosts, tools.ExecConfig{})
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.api = New(nil, nil, 1, 1, WithDataDir(s.dir), WithAuthRequired(true), WithOIDC(cfg))
+	s.api = New(nil, nil, 1, 1, WithDataDir(s.dir), WithAuthRequired(true), WithAllowedHosts(testAllowedHosts), WithOIDC(cfg))
+	if s.api.oidc != nil {
+		// Both servers have the certificate of httptest.
+		s.api.oidc.http.Transport = shortAnswers{s.Client().Transport}
+	}
 	if err := s.api.EndStaleOIDCSessions(); err != nil {
 		s.t.Fatal(err)
 	}
@@ -243,7 +251,7 @@ func (s *oidcServer) restart() {
 
 func (s *oidcServer) sessions() []authSession {
 	cfg, _ := s.api.loadAuth()
-	return cfg.Sessions
+	return slices.Concat(cfg.Sessions, cfg.OIDCSessions)
 }
 
 // browser keeps cookies and follows redirects one at a time.
@@ -255,7 +263,7 @@ type browser struct {
 
 func (s *oidcServer) browser() *browser {
 	jar, _ := cookiejar.New(nil)
-	return &browser{t: s.t, s: s, client: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &browser{t: s.t, s: s, client: &http.Client{Transport: s.Client().Transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (b *browser) get(u string, header ...string) (int, string) {
@@ -316,6 +324,17 @@ func (b *browser) cookie(name string) string {
 	return ""
 }
 
+// flows are the cookies of sign-ins under way.
+func (b *browser) flows() []*http.Cookie {
+	u, _ := url.Parse(b.s.URL)
+	return slices.DeleteFunc(b.client.Jar.Cookies(u), func(c *http.Cookie) bool { return !strings.HasPrefix(c.Name, oidcFlowCookie) })
+}
+
+func (b *browser) setCookie(name, value string) {
+	u, _ := url.Parse(b.s.URL)
+	b.client.Jar.SetCookies(u, []*http.Cookie{{Name: name, Path: "/", Secure: true, Value: value}})
+}
+
 func (b *browser) signedIn() bool {
 	b.t.Helper()
 	code, _ := b.get("/api/mcp/servers")
@@ -374,13 +393,50 @@ func TestOIDCSignIn(t *testing.T) {
 		if len(got) != 1 || got[0].OIDC == nil || *got[0].OIDC != (oidcLogin{p.srv.URL, testOIDCClient, testOIDCSub, entry}) {
 			t.Fatalf("%s: sessions %+v", allow, got)
 		}
-		if b.cookie("artex-oidc") != "" {
+		if len(b.flows()) != 0 {
 			t.Error("the sign-in cookie is still there")
 		}
 		s.wantNoSecrets(allow)
 		if s.browser().signedIn() {
 			t.Error("another browser is signed in")
 		}
+	}
+}
+
+func TestOIDCFailuresKeepThePage(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:someone-else")
+	const page = "/findings?id=3"
+	want := func(reason string) string { return "/login?next=%2Ffindings%3Fid%3D3&sso=" + reason }
+	b := s.browser()
+	if loc := b.callback(b.toCallback(page)); loc != want("refused") {
+		t.Errorf("refused: %q", loc)
+	}
+	logged := s.logs.Len()
+	for range oidcAttemptsGlobal + 1 {
+		u, _ := url.Parse(b.toCallback(page))
+		q := u.Query()
+		q.Del("code")
+		q.Set("error", "access_denied")
+		u.RawQuery = q.Encode()
+		if loc := b.callback(u.String()); loc != want("canceled") {
+			t.Fatalf("canceled at the provider: %q", loc)
+		}
+	}
+	if s.logs.Len() != logged {
+		t.Errorf("canceling is logged: %s", s.logs)
+	}
+	u := b.toCallback(page)
+	p.down.Store(true)
+	if loc := b.callback(u); loc != want("failed") {
+		t.Errorf("failed: %q", loc)
+	}
+	s.restart()
+	if _, loc := b.get("/oidc/login?next=" + url.QueryEscape(page)); loc != want("unavailable") {
+		t.Errorf("unavailable: %q", loc)
+	}
+	if _, loc := b.get("/oidc/login?next=//evil.example"); loc != "/login?sso=unavailable" {
+		t.Errorf("another server as the page: %q", loc)
 	}
 }
 
@@ -464,7 +520,7 @@ func TestOIDCRefusesTheWrongToken(t *testing.T) {
 		b := s.browser()
 		s.wantRefused(b, name, b.signIn(), c.reason)
 		s.wantNoSecrets(name)
-		if c.reason == "refused" && !strings.Contains(s.logs.String(), "entry=sub:") {
+		if c.reason == "refused" && !strings.Contains(s.logs.String(), "sub:") {
 			t.Errorf("%s: the log does not name the subject: %s", name, s.logs)
 		}
 		if b.password("correct horse") != http.StatusOK || !b.signedIn() {
@@ -529,7 +585,7 @@ func TestOIDCBindsTheSignInToTheBrowser(t *testing.T) {
 		"another issuer": func(q url.Values) { q.Set("iss", "https://evil.example") },
 		"no code":        func(q url.Values) { q.Del("code") },
 		"made-up code":   func(q url.Values) { q.Set("code", "c0de-x") },
-		"provider error": func(q url.Values) { q.Set("error", "access_denied") },
+		"provider error": func(q url.Values) { q.Set("error", "server_error") },
 		"the attacker's code in our sign-in": func(q url.Values) {
 			u, _ := url.Parse(s.browser().toCallback("/"))
 			q.Set("code", u.Query().Get("code"))
@@ -542,7 +598,7 @@ func TestOIDCBindsTheSignInToTheBrowser(t *testing.T) {
 
 	b := s.browser()
 	u := b.toCallback("/")
-	flow := b.cookie("artex-oidc")
+	flow := b.flows()[0]
 	if loc := b.callback(u); loc != "/" {
 		t.Fatalf("sign-in: %q", loc)
 	}
@@ -550,17 +606,266 @@ func TestOIDCBindsTheSignInToTheBrowser(t *testing.T) {
 		t.Errorf("the same callback again: %q", loc)
 	}
 	thief := s.browser()
-	base, _ := url.Parse(s.URL)
-	thief.client.Jar.SetCookies(base, []*http.Cookie{{Name: "artex-oidc", Value: flow}})
+	thief.setCookie(flow.Name, flow.Value)
 	if loc := thief.callback(u); loc != "/login?sso=failed" || thief.signedIn() {
 		t.Errorf("a code used twice, with the cookie: %q", loc)
 	}
-	for _, v := range []string{"x", b64([]byte("{}")), b64([]byte(`{"state":"","nonce":"","verifier":""}`))} {
+}
+
+func TestOIDCTrustsOnlyItsOwnCookies(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	b := s.browser()
+	u := b.toCallback("/")
+	flow := b.flows()[0]
+	value, sig, _ := strings.Cut(flow.Value, ".")
+	data, _ := base64.RawURLEncoding.DecodeString(value)
+	evil := b64(bytes.Replace(data, []byte(`"next":"/"`), []byte(`"next":"//evil.example"`), 1))
+	for name, v := range map[string]string{
+		"empty": "", "no signature": value, "another path": evil + "." + sig, "another signature": value + "." + b64([]byte("x")), "of another sign-in": s.otherFlow(t).Value,
+	} {
 		b := s.browser()
-		b.client.Jar.SetCookies(base, []*http.Cookie{{Name: "artex-oidc", Value: v}})
-		if loc := b.callback(s.URL + "/oidc/callback?code=x&state="); loc != "/login?sso=failed" || b.signedIn() {
-			t.Errorf("cookie %q: %q", v, loc)
+		b.setCookie(flow.Name, v)
+		s.wantRefused(b, name, b.callback(u), "failed")
+	}
+	if n := p.exchanges.Load(); n != 0 {
+		t.Errorf("made-up cookies caused %d token requests", n)
+	}
+
+	old, err := s.api.oidc.writeFlow("OLD", oidcFlow{Nonce: "n", Verifier: "v", Next: "/", Started: time.Now().Add(-oidcLoginWindow)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = s.browser()
+	b.setCookie(old.Name, old.Value)
+	s.wantRefused(b, "a sign-in from 10 minutes ago", b.callback(s.URL+"/oidc/callback?code=x&state=OLD"), "failed")
+	if n := p.exchanges.Load(); n != 0 {
+		t.Errorf("an old sign-in caused %d token requests", n)
+	}
+}
+
+func (s *oidcServer) otherFlow(t *testing.T) *http.Cookie {
+	t.Helper()
+	b := s.browser()
+	b.toCallback("/")
+	return b.flows()[0]
+}
+
+func TestOIDCSeveralTabs(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	b := s.browser()
+	first, second := b.toCallback("/findings"), b.toCallback("/graph")
+	if loc := b.callback(s.URL + "/oidc/callback?state=other&code=x"); loc != "/login?sso=failed" {
+		t.Errorf("foreign callback: %q", loc)
+	}
+	if loc := b.callback(second); loc != "/graph" {
+		t.Errorf("second tab: %q", loc)
+	}
+	if loc := b.callback(first); loc != "/findings" {
+		t.Errorf("first tab: %q", loc)
+	}
+
+	var tabs []string
+	for range maxOIDCFlows + 2 {
+		tabs = append(tabs, b.toCallback("/"))
+	}
+	if n := len(b.flows()); n != maxOIDCFlows {
+		t.Errorf("%d sign-ins under way, want %d", n, maxOIDCFlows)
+	}
+	if loc := b.callback(tabs[1]); loc != "/login?sso=failed" {
+		t.Errorf("a tab past the cap: %q", loc)
+	}
+	if loc := b.callback(tabs[2]); loc != "/" {
+		t.Errorf("the oldest tab within the cap: %q", loc)
+	}
+	size := 0
+	for range maxOIDCFlows {
+		b.toCallback("/" + strings.Repeat("x", maxOIDCReturnPath-1))
+	}
+	for _, c := range b.flows() {
+		size += len(c.Name) + len(c.Value) + 3
+	}
+	if size > 6<<10 {
+		t.Errorf("the cookies take %d bytes", size)
+	}
+}
+
+func TestOIDCAttemptLimit(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	in := s.browser()
+	in.signIn()
+	attempt := func(addr string) string {
+		state := rand.Text()
+		c, err := s.api.oidc.writeFlow(state, oidcFlow{Nonce: "n", Verifier: "v", Next: "/", Started: time.Now()})
+		if err != nil {
+			t.Fatal(err)
 		}
+		r := httptest.NewRequest("GET", "/oidc/callback?code=x&state="+state, nil)
+		r.RemoteAddr = addr
+		r.AddCookie(c)
+		w := httptest.NewRecorder()
+		s.api.OIDCHandler().ServeHTTP(w, r)
+		return w.Header().Get("Location")
+	}
+	start := p.exchanges.Load()
+	for range 3 * oidcAttemptsPerClient {
+		attempt("192.0.2.1:1")
+	}
+	if n := p.exchanges.Load() - start; n != oidcAttemptsPerClient {
+		t.Errorf("one client caused %d token requests, want %d", n, oidcAttemptsPerClient)
+	}
+	if loc := attempt("192.0.2.1:2"); loc != "/login?sso=limited" {
+		t.Errorf("past the limit: %q", loc)
+	}
+	for i := range 40 {
+		attempt("198.51.100." + strconv.Itoa(i) + ":1")
+	}
+	if n := p.exchanges.Load() - start; n != oidcAttemptsGlobal {
+		t.Errorf("many clients caused %d token requests, want %d", n, oidcAttemptsGlobal)
+	}
+	if n := strings.Count(s.logs.String(), "single sign-on failed"); n != oidcAttemptsGlobal {
+		t.Errorf("%d log lines for the failures, want %d", n, oidcAttemptsGlobal)
+	}
+	// The address of in, which signed in before, is not held by the cap of all.
+	if b := s.browser(); b.signIn() != "/" {
+		t.Error("a flood from elsewhere keeps a known address out")
+	}
+	for range oidcAttemptsPerClient {
+		attempt("127.0.0.1:1")
+	}
+	out := s.browser()
+	if loc := out.signIn(); loc != "/login?sso=limited" {
+		t.Errorf("the address is past its limit: %q", loc)
+	}
+	if out.password("correct horse") != http.StatusOK || !out.signedIn() {
+		t.Error("the limit holds the password login")
+	}
+	if loc := in.signIn(); loc != "/login?sso=limited" || !in.signedIn() {
+		t.Errorf("the limit ended a session: %q", loc)
+	}
+}
+
+func TestOIDCLogLimit(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	b := s.browser()
+	for range 50 {
+		b.callback(s.URL + "/oidc/callback?state=x&code=x")
+	}
+	if n := strings.Count(s.logs.String(), "single sign-on failed"); n != oidcAttemptsPerClient {
+		t.Errorf("50 callbacks without a sign-in logged %d lines, want %d", n, oidcAttemptsPerClient)
+	}
+	if loc := b.signIn(); loc != "/" {
+		t.Errorf("callbacks without a sign-in hold up a real one: %q", loc)
+	}
+}
+
+func TestOIDCLongAnswers(t *testing.T) {
+	page := bytes.Repeat([]byte("x"), 5<<20)
+	var read atomic.Int64
+	answers := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusInternalServerError)
+		n, _ := w.Write(page)
+		read.Store(int64(n))
+	}
+	big := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { answers(w) }))
+	defer big.Close()
+	for name, set := range map[string]func(*fakeOIDC){
+		"keys":     func(p *fakeOIDC) { p.metadata = func(m claimSet) { m["jwks_uri"] = big.URL } },
+		"UserInfo": func(p *fakeOIDC) { p.metadata = func(m claimSet) { m["userinfo_endpoint"] = big.URL } },
+		"token":    func(p *fakeOIDC) { p.token = func(w http.ResponseWriter, _ *http.Request) { answers(w) } },
+	} {
+		p := newFakeOIDC(t)
+		set(p)
+		s := startOIDCServer(t, p.srv.URL, "group:admins")
+		b := s.browser()
+		s.wantRefused(b, name, b.signIn(), "failed")
+		if n := s.logs.Len(); n > 2000 {
+			t.Errorf("%s: a 5 MiB error page logs %d bytes", name, n)
+		}
+	}
+	s := startOIDCServer(t, big.URL, "group:admins")
+	if _, loc := s.browser().get("/oidc/login"); loc != "/login?sso=unavailable" || s.logs.Len() > 2000 {
+		t.Errorf("discovery: %q and %d bytes of log", loc, s.logs.Len())
+	}
+
+	res, err := (&http.Client{Transport: shortAnswers{big.Client().Transport}}).Get(big.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if n, _ := io.Copy(io.Discard, res.Body); n != maxOIDCAnswer {
+		t.Errorf("read %d bytes of an answer", n)
+	}
+}
+
+func TestOIDCLogsOnlyWholeEntries(t *testing.T) {
+	p := newFakeOIDC(t)
+	p.idClaims = func(c claimSet) {
+		c["sub"], c["groups"] = "x,group:admins", []string{"dev", "y,sub:owner", "two words"}
+	}
+	s := startOIDCServer(t, p.srv.URL, "group:none")
+	b := s.browser()
+	s.wantRefused(b, "subject with a comma", b.signIn(), "refused")
+	_, entries, _ := strings.Cut(s.logs.String(), "entries=")
+	if !strings.Contains(entries, "group:dev") || !strings.Contains(entries, "group:two words") || strings.Contains(entries, "admins") || strings.Contains(entries, "owner") {
+		t.Errorf("entries to paste: %s", entries)
+	}
+}
+
+func TestOIDCClientThatLeaves(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.api.OIDCHandler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/oidc/login", nil).WithContext(ctx))
+	if loc := s.browser().signIn(); loc != "/" {
+		t.Errorf("a client that left made the provider unavailable: %q", loc)
+	}
+	if d := s.api.oidc.http.Timeout; d <= 0 || d > 30*time.Second {
+		t.Errorf("requests to the provider wait %s", d)
+	}
+}
+
+func TestOIDCSessionsInOlderVersions(t *testing.T) {
+	p := newFakeOIDC(t)
+	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
+	sso, local := s.browser(), s.browser()
+	sso.signIn()
+	local.password("correct horse")
+	// What 0.16.0 knows of auth.json.
+	var old struct {
+		PasswordHash string `json:"password_hash"`
+		Sessions     []struct {
+			Hash    string    `json:"hash"`
+			Created time.Time `json:"created"`
+			Expires time.Time `json:"expires"`
+		} `json:"sessions,omitempty"`
+	}
+	if err := s.api.files.ReadJSON(authFile, &old); err != nil {
+		t.Fatal(err)
+	}
+	if len(old.Sessions) != 1 || old.Sessions[0].Hash != hashSessionToken(local.cookie(sessionCookie)) {
+		t.Errorf("0.16.0 reads %+v", old.Sessions)
+	}
+	if err := s.api.files.WriteJSON(authFile, old); err != nil {
+		t.Fatal(err)
+	}
+	s.restart()
+	if sso.signedIn() || !local.signedIn() {
+		t.Error("the session of single sign-on survives an older version, or the other one does not")
+	}
+
+	// An entry without who signed in proves nothing.
+	cfg, _ := s.api.loadAuth()
+	cfg.OIDCSessions, cfg.Sessions = cfg.Sessions, nil
+	if err := s.api.files.WriteJSON(authFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if local.signedIn() {
+		t.Error("a session of single sign-on without a login works")
 	}
 }
 
@@ -568,21 +873,21 @@ func TestOIDCReturnPath(t *testing.T) {
 	p := newFakeOIDC(t)
 	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
 	for next, want := range map[string]string{
-		"/graph?node=1&x=%2F":              "/graph?node=1&x=%2F",
-		"":                                 "/",
-		"graph":                            "/",
-		"//evil.example":                   "/",
-		"///evil.example":                  "/",
-		`/\evil.example`:                   "/",
-		`\\evil.example`:                   "/",
-		"/\t/evil.example":                 "/",
-		"/\n/evil.example":                 "/",
-		"https://evil.example/":            "/",
-		"https:evil.example":               "/",
-		"javascript:alert(1)":              "/",
-		"/%2f/evil.example":                "/%2f/evil.example",
-		"/a/..//evil.example":              "/evil.example",
-		"/" + strings.Repeat("x", 1<<10):   "/",
+		"/graph?node=1&x=%2F":   "/graph?node=1&x=%2F",
+		"":                      "/",
+		"graph":                 "/",
+		"//evil.example":        "/",
+		"///evil.example":       "/",
+		`/\evil.example`:        "/",
+		`\\evil.example`:        "/",
+		"/\t/evil.example":      "/",
+		"/\n/evil.example":      "/",
+		"https://evil.example/": "/",
+		"https:evil.example":    "/",
+		"javascript:alert(1)":   "/",
+		"/%2f/evil.example":     "/%2f/evil.example",
+		"/a/..//evil.example":   "/evil.example",
+		"/" + strings.Repeat("x", maxOIDCReturnPath): "/",
 		"@evil.example":                    "/",
 		"/login?next=https://evil.example": "/login?next=https://evil.example",
 	} {
@@ -595,15 +900,6 @@ func TestOIDCReturnPath(t *testing.T) {
 		if u, err := base.Parse(loc); err != nil || u.Host != base.Host {
 			t.Errorf("next=%q leaves the server: %q", next, loc)
 		}
-	}
-	// The cookie is the client's, so its path is checked as well.
-	b := s.browser()
-	u := b.toCallback("/")
-	data, _ := base64.RawURLEncoding.DecodeString(b.cookie("artex-oidc"))
-	base, _ := url.Parse(s.URL)
-	b.client.Jar.SetCookies(base, []*http.Cookie{{Name: "artex-oidc", Path: "/", Value: b64(bytes.Replace(data, []byte(`"next":"/"`), []byte(`"next":"//evil.example"`), 1))}})
-	if loc := b.callback(u); loc != "/" || !b.signedIn() {
-		t.Errorf("a path changed in the cookie: %q", loc)
 	}
 }
 
@@ -634,8 +930,13 @@ func TestOIDCSameSiteChecks(t *testing.T) {
 	p := newFakeOIDC(t)
 	s := startOIDCServer(t, p.srv.URL, "sub:"+testOIDCSub)
 	for _, site := range []string{"cross-site", "same-site"} {
-		if code, _ := s.browser().get("/oidc/login", "Sec-Fetch-Site", site); code != http.StatusForbidden {
-			t.Errorf("a sign-in started from a %s page: %d", site, code)
+		for next, want := range map[string]string{
+			"/findings?id=3": "/login?next=%2Ffindings%3Fid%3D3", "//evil.example": "/login", `/\evil.example`: "/login", "": "/login",
+		} {
+			b := s.browser()
+			if _, loc := b.get("/oidc/login?next="+url.QueryEscape(next), "Sec-Fetch-Site", site); loc != want || len(b.flows()) != 0 {
+				t.Errorf("a sign-in to %q started from a %s page: to %q with %d cookies", next, site, loc, len(b.flows()))
+			}
 		}
 		b := s.browser()
 		if code, loc := b.get(b.toCallback("/"), "Sec-Fetch-Site", site); code != http.StatusFound || loc != "/" {
@@ -645,13 +946,20 @@ func TestOIDCSameSiteChecks(t *testing.T) {
 			t.Errorf("%s API read with an SSO session: %d", site, code)
 		}
 	}
-	res, err := http.Post(s.URL+"/oidc/callback?code=x&state=y", "text/plain", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("POST callback: %d", res.StatusCode)
+	for _, method := range []string{"HEAD", "POST"} {
+		b := s.browser()
+		req, err := http.NewRequest(method, b.toCallback("/"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := b.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusMethodNotAllowed || b.signedIn() {
+			t.Errorf("%s callback: %d, signed in %v", method, res.StatusCode, b.signedIn())
+		}
 	}
 }
 
@@ -705,6 +1013,7 @@ func TestOIDCRefusesBadMetadata(t *testing.T) {
 		"no token endpoint":   func(m claimSet) { delete(m, "token_endpoint") },
 		"http token endpoint": func(m claimSet) { m["token_endpoint"] = "http://auth.example.com/token" },
 		"http keys":           func(m claimSet) { m["jwks_uri"] = "http://auth.example.com/keys" },
+		"http on loopback":    func(m claimSet) { m["token_endpoint"] = "http://127.0.0.1:9091/token" },
 		"http UserInfo":       func(m claimSet) { m["userinfo_endpoint"] = "http://auth.example.com/userinfo" },
 		"script as authorize": func(m claimSet) { m["authorization_endpoint"] = "javascript:alert(1)" },
 	} {
@@ -739,14 +1048,19 @@ func TestOIDCSessionLifetime(t *testing.T) {
 	if left := time.Until(s.sessions()[0].Expires); left > 12*time.Hour || left < 12*time.Hour-time.Minute {
 		t.Errorf("a new session lasts %s", left)
 	}
+	stream := httptest.NewRequest("GET", "/", nil)
+	stream = stream.WithContext(context.WithValue(stream.Context(), sessionHashKey{}, s.sessions()[0].Hash))
+	if !s.api.sessionLive(stream) {
+		t.Error("a stream ends while the session lives")
+	}
 	age := func(d time.Duration) authSession {
 		cfg, _ := s.api.loadAuth()
-		cfg.Sessions[0].Created = cfg.Sessions[0].Created.Add(-d)
-		cfg.Sessions[0].Expires = cfg.Sessions[0].Expires.Add(-d)
+		cfg.OIDCSessions[0].Created = cfg.OIDCSessions[0].Created.Add(-d)
+		cfg.OIDCSessions[0].Expires = cfg.OIDCSessions[0].Expires.Add(-d)
 		if err := s.api.files.WriteJSON(authFile, cfg); err != nil {
 			t.Fatal(err)
 		}
-		return cfg.Sessions[0]
+		return cfg.OIDCSessions[0]
 	}
 	before := age(11 * time.Hour)
 	if !b.signedIn() {
@@ -756,7 +1070,7 @@ func TestOIDCSessionLifetime(t *testing.T) {
 		t.Errorf("use renewed the session from %s to %s", before.Expires, got.Expires)
 	}
 	age(time.Hour)
-	if b.signedIn() {
+	if b.signedIn() || s.api.sessionLive(stream) {
 		t.Error("still signed in after 12 hours")
 	}
 }
@@ -904,14 +1218,15 @@ func TestOIDCCookieOverHTTPS(t *testing.T) {
 	if err := a.files.WriteJSON(authFile, AuthConfig{PasswordHash: testHash(t, "correct horse")}); err != nil {
 		t.Fatal(err)
 	}
+	a.oidc.http.Transport = p.srv.Client().Transport
 	w := httptest.NewRecorder()
 	a.OIDCHandler().ServeHTTP(w, httptest.NewRequest("GET", "/oidc/login", nil))
 	start := w.Result()
 	c := start.Cookies()
-	if len(c) != 1 || c[0].Name != "__Host-artex-oidc" || !c[0].Secure || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode || c[0].Path != "/" || c[0].Domain != "" || c[0].MaxAge != 600 {
+	if len(c) != 1 || !strings.HasPrefix(c[0].Name, "__Host-artex-oidc-") || !c[0].Secure || !c[0].HttpOnly || c[0].SameSite != http.SameSiteLaxMode || c[0].Path != "/" || c[0].Domain != "" || c[0].MaxAge != 600 {
 		t.Fatalf("sign-in cookie: %+v", c)
 	}
-	authorize, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Get(start.Header.Get("Location"))
+	authorize, err := (&http.Client{Transport: p.srv.Client().Transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Get(start.Header.Get("Location"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,19 +1272,11 @@ func TestReadOIDCConfig(t *testing.T) {
 	if cfg.RedirectURL != "https://artex.example.com/oidc/callback" || cfg.secret != testOIDCSecret || !slices.Equal(cfg.allow, []string{"sub:x", "group:Artex Admins"}) {
 		t.Errorf("%+v", cfg)
 	}
-	for _, u := range []string{"http://localhost:9400", "http://127.0.0.1:9400", "http://[::1]:9400"} {
-		env := oidcEnv(t)
-		env["ARTEX_PUBLIC_URL"], env["ARTEX_OIDC_ISSUER"] = u, u
-		if _, err := read(env, tools.ExecConfig{}); err != nil {
-			t.Errorf("%s: %v", u, err)
-		}
-	}
-
 	for name, bad := range map[string][]string{
-		"ARTEX_OIDC_ISSUER":             {"", "auth.example.com", "http://auth.example.com", "http://127.0.0.1.example.com", "ftp://localhost", "https://", "https://u:s3cret@auth.example.com", "https://auth.example.com?x", "https://auth.example.com/#x", "https://a b"},
-		"ARTEX_PUBLIC_URL":              {"", "http://artex.example.com", "https://other.example.com", "https://artex.example.com/ui", "https://artex.example.com?x", "//artex.example.com"},
+		"ARTEX_OIDC_ISSUER":             {"", "auth.example.com", "http://auth.example.com", "http://localhost:9091", "http://127.0.0.1:9091", "http://[::1]:9091", "ftp://localhost", "https://", "https://u:s3cret@auth.example.com", "https://auth.example.com?x", "https://auth.example.com/#x", "https://a b"},
+		"ARTEX_PUBLIC_URL":              {"", "http://artex.example.com", "http://localhost:9400", "https://localhost", "https://other.example.com", "https://artex.example.com/ui", "https://artex.example.com?x", "//artex.example.com"},
 		"ARTEX_OIDC_CLIENT_ID":          {"", " ", " artex-cc", "artex-cc\n"},
-		"ARTEX_OIDC_ALLOW":              {"", " ", ",", "*", "sub:", "group:", "group: admins", "sub:*,", "sub:a,,sub:b", "admins", "email:owner@example.com", "Sub:a", "SUB:a", "sub:a\nb", "sub:a,admins"},
+		"ARTEX_OIDC_ALLOW":              {"", " ", ",", "*", "sub:", "group:", "group: admins", "sub:*", "group:*", "group:admins-*", "sub:a,,sub:b", "admins", "email:owner@example.com", "Sub:a", "SUB:a", "sub:a\nb", "sub:a,admins"},
 		"ARTEX_OIDC_CLIENT_SECRET_FILE": {"", "/nonexistent/secret", t.TempDir(), secretFile(t, ""), secretFile(t, "\n"), secretFile(t, " s3cret"), secretFile(t, "s3cret\nmore"), secretFile(t, "s3cret\x00"), secretFile(t, strings.Repeat("s3cret", 1000))},
 	} {
 		for _, v := range bad {
@@ -981,6 +1288,11 @@ func TestReadOIDCConfig(t *testing.T) {
 		}
 	}
 	env := oidcEnv(t)
+	env["ARTEX_OIDC_ALLOW"] = "group:*"
+	if _, err := read(env, tools.ExecConfig{}); err == nil || !strings.Contains(err.Error(), "no wildcards") {
+		t.Errorf("group:*: %v", err)
+	}
+	env = oidcEnv(t)
 	if err := os.Chmod(env["ARTEX_OIDC_CLIENT_SECRET_FILE"], 0o644); err != nil {
 		t.Fatal(err)
 	}
