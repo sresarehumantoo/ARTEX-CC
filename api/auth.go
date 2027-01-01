@@ -88,7 +88,11 @@ func (a *API) loadAuth() (AuthConfig, bool) {
 	return cfg, err == nil && cfg.PasswordHash != ""
 }
 
-func writeLoginFileError(w http.ResponseWriter) {
+// writeLoginFileError logs err too, but not for each of a flood of requests.
+func (a *API) writeLoginFileError(w http.ResponseWriter, err error) {
+	if a.loginFileLogs.take("login file") == 0 {
+		slog.Error("web UI login refused", "err", err)
+	}
 	writeError(w, http.StatusServiceUnavailable, "the server cannot read its login file: set a new password with artex-cc web-password")
 }
 
@@ -342,7 +346,7 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.lockAuth()()
 	if cfg, err := a.readAuth(); err != nil {
-		writeLoginFileError(w)
+		a.writeLoginFileError(w, err)
 		return
 	} else if cfg.PasswordHash != "" {
 		writeError(w, http.StatusConflict, "already initialized")
@@ -453,7 +457,7 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := a.readAuth()
 	if err != nil {
-		writeLoginFileError(w)
+		a.writeLoginFileError(w, err)
 		return
 	}
 	if cfg.PasswordHash == "" {

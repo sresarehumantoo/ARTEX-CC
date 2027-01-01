@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -160,5 +162,23 @@ func TestSetWebPasswordReplacesAnUnusableLockFile(t *testing.T) {
 	}
 	if _, err := SetWebPassword(dir, parsePassword(t, "battery staple")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestDamagedLoginFileIsLogged(t *testing.T) {
+	dir := t.TempDir()
+	damagedLoginFiles(t)["empty"](dir)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	h := New(nil, nil, 1, 1, WithDataDir(dir), WithAuthRequired(true)).Handler()
+	for range 50 {
+		if w := authDo(h, "POST", "/api/auth/login", `{"password":"s3cret horse"}`); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("login: %d", w.Code)
+		}
+	}
+	if n := strings.Count(logs.String(), "web UI login refused"); n != authAttemptsPerKey || !strings.Contains(logs.String(), authFile) || strings.Contains(logs.String(), "s3cret") {
+		t.Errorf("%d log lines: %.500s", n, &logs)
 	}
 }
