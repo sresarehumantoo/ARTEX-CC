@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -16,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	"github.com/sirupsen/logrus"
 )
 
@@ -82,8 +80,8 @@ func TestProxyLogJSON(t *testing.T) {
 	}
 }
 
-// go-mitmproxy logs the URL of a request whose upstream fails in an unusual
-// way.
+// go-mitmproxy logs the URL of a request to an Anthropic host whose upstream
+// fails in an unusual way. ARTEX logs the others (failed_answer.go).
 func TestProxyLogOfFailedRequest(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -107,7 +105,11 @@ func TestProxyLogOfFailedRequest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			buf := captureProxyLog(t, start)
-			res, err := proxyClient(t, startProxy(t)).Get("http://" + ln.Addr().String() + "/reset?token=s3cret")
+			tr := startProxy(t)
+			if err := tr.SetAnthropic(AnthropicConfig{Hosts: []string{"127.0.0.1"}}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := proxyClient(t, tr).Get("http://" + ln.Addr().String() + "/reset?token=s3cret")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,19 +200,6 @@ func TestRedactURLs(t *testing.T) {
 	}
 	if got := redactURLs(strings.Repeat(`\"a://b?k=s3cret `, 1<<16)); strings.Contains(got, "s3cret") {
 		t.Error("quotes that never close left a secret")
-	}
-}
-
-// ARTEX logs the error that made it stop intercepting a host, which holds
-// the request's URL.
-func TestMITMFailureLogIsRedacted(t *testing.T) {
-	buf := captureLogs(t)
-	tr := openTestTraffic(t)
-	u, _ := url.Parse("https://h.test/reset?token=s3cret")
-	f := &mproxy.Flow{Request: &mproxy.Request{Method: http.MethodGet, URL: u}}
-	tr.maybePassthrough(f, &url.Error{Op: "Get", URL: u.String(), Err: errors.New("malformed HTTP response")})
-	if out := buf.String(); !strings.Contains(out, "MITM failed") || strings.Contains(out, "s3cret") {
-		t.Errorf("log = %s", out)
 	}
 }
 
