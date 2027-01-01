@@ -45,6 +45,7 @@ type Server struct {
 	serveTaskID   int64
 	traffic       *traffic.Traffic
 	oob           tools.OOBSource
+	cve           tools.CVESource
 	audit         tools.AuditEmitter
 	evidence      *evidence.Store
 	execCfg       tools.ExecConfig
@@ -84,6 +85,11 @@ func WithTraffic(t *traffic.Traffic) Option {
 // for re-registration on engagement switch.
 func WithOOB(src tools.OOBSource) Option {
 	return func(s *Server) { s.oob = src }
+}
+
+// WithCVELookup returns an Option that provides cve_lookup's source.
+func WithCVELookup(src tools.CVESource) Option {
+	return func(s *Server) { s.cve = src }
 }
 
 // WithAudit returns an Option that provides the audit log for re-registration on engagement switch.
@@ -678,6 +684,9 @@ never invented.
   as "parameter not injectable"), state the method, the account or role and
   what was tried, because other agents read the summary as what is already
   ruled out, and it rules out only what you tested.
+- Where serve runs with --cve-lookup, cve_lookup says which CVEs a version you
+  detected has. Each is a lead to test, not a finding: distributions fix bugs
+  without changing the version. Do not list CVEs from memory instead.
 - report_finding is for a confirmed issue only: in scope, reproduced, with
   its impact shown. A scanner match, a version banner or a hypothesis is a
   fact, not a finding. Quote the request and the response lines that show
