@@ -187,7 +187,11 @@ func authEnv(env string) (bool, error) {
 	case "no", "off":
 		return false, nil
 	}
-	return boolEnv("ARTEX_AUTH", env, false)
+	on, err := boolEnv("ARTEX_AUTH", env, false)
+	if err != nil {
+		return false, fmt.Errorf("ARTEX_AUTH=%q is not a boolean (use 1/true/yes/on or 0/false/no/off)", env)
+	}
+	return on, nil
 }
 
 // cookieSecure resolves ARTEX_COOKIE_SECURE. Unset returns nil, leaving the

@@ -77,7 +77,7 @@ func TestServeRefusesAnUnknownAuthValue(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestServeRefusesAnUnknownAuthValue$")
 	cmd.Env = append(os.Environ(), "ARTEX_TEST_SERVE_ARGS=--web --pg postgres://127.0.0.1:1/none --data "+t.TempDir(), "ARTEX_AUTH=enabled")
 	out, err := cmd.CombinedOutput()
-	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), `ARTEX_AUTH="enabled" is not a boolean`) {
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), `ARTEX_AUTH="enabled" is not a boolean (use 1/true/yes/on or 0/false/no/off)`) {
 		t.Errorf("serve: %v, %s", err, out)
 	}
 }
