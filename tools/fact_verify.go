@@ -132,7 +132,7 @@ func makeBindFactTraffic(store Store, explorationID int64, exchangeText func(id 
 				return errResult(fmt.Sprintf("traffic %q: %s", trafficID, err.Error())), nil
 			}
 			if !strings.Contains(normalizeQuote(text), quote) {
-				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (bodies stored as blobs are not searched)", factID, trafficID)), nil
+				return errResult(fmt.Sprintf("fact %d not verified: its evidence does not appear in exchange %s (each body is searched up to its first 4 MiB)", factID, trafficID)), nil
 			}
 			merge, observed := verifiedFields(node, FactVerifiedTraffic, trafficID)
 			err = cite(trafficID, func() error {

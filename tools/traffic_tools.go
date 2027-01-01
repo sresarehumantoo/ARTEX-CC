@@ -39,14 +39,12 @@ func RegisterTrafficTools(reg *Registry, t *traffic.Traffic, store Store, taskID
 }
 
 // exchangeText is an exchange's request and response as bind_fact_traffic
-// searches them, with the response body decoded from its Content-Encoding.
+// searches them: the full recorded bodies, the response decoded from its
+// Content-Encoding, as far as body search reads them.
 func exchangeText(t *traffic.Traffic, id string) (string, error) {
-	req, resp, err := t.Get(id)
+	req, resp, err := t.SearchText(id)
 	if err != nil {
 		return "", err
-	}
-	if head, dec, ok := t.DecodedResponse(id); ok {
-		resp = head + "\n" + string(dec)
 	}
 	return req + "\n" + resp, nil
 }
@@ -196,8 +194,8 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 		Schema: obj(map[string]any{
 			"id":        str("exchange or TCP stream id from traffic_search"),
 			"direction": enm([]string{traffic.RawTCPClientToServer, traffic.RawTCPServerToClient}, "TCP stream only: read just what the client sent (c2s) or the server sent (s2c); default both"),
-			"offset":    intp("TCP stream only: byte offset to start reading each direction at (default 0)"),
-			"limit":     intp("TCP stream only: bytes to read of each direction, max 8192 (default 8192)"),
+			"offset":    intp("TCP stream: byte offset to start reading each direction at. Exchange: character offset in the response as shown (decoded when compressed) to continue a truncated one at; only the response comes back. Default 0"),
+			"limit":     intp("TCP stream: bytes to read of each direction, max 8192 (default 8192). Exchange: characters of the response to read, max 32768 (default 32768)"),
 		}, "id"),
 		Run: func(ctx context.Context, in json.RawMessage) (Result, error) {
 			var a struct {
@@ -219,8 +217,11 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if stream != nil {
 				return readTCPStream(t, stream, a.Direction, a.Offset, a.Limit)
 			}
-			if a.Direction != "" || a.Offset != 0 || a.Limit != 0 {
-				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction, offset and limit read only those; read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
+			if a.Direction != "" {
+				return errResult(fmt.Sprintf("%q is not a recorded TCP stream, and direction reads only those; page an exchange's response with offset and limit, read an oversized body with traffic_blob and stream messages with traffic_messages", a.ID)), nil
+			}
+			if a.Offset < 0 || a.Limit < 0 {
+				return errResult("offset and limit must not be negative"), nil
 			}
 
 			rewritten, ruleIDs, _ := t.RewriteInfo(a.ID)
@@ -238,8 +239,20 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 
 			const maxGet = 32 * 1024
-			req = clip(req, maxGet)
-			resp = clip(resp, maxGet)
+			paged := a.Offset != 0 || a.Limit != 0
+			if a.Limit == 0 || a.Limit > maxGet {
+				a.Limit = maxGet
+			}
+			if a.Offset > int64(len(resp)) {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response", a.Offset)), nil
+			}
+			seg, end, total := pageText(resp, int(a.Offset), int(a.Limit))
+			if paged && a.Offset >= int64(total) && total > 0 {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response, which is %d characters", a.Offset, total)), nil
+			}
+			if end < total {
+				seg += fmt.Sprintf("\n... [truncated at character %d of %d; read on with offset %d] ...", end, total, end)
+			}
 
 			var sb strings.Builder
 			if attr, err := t.ExchangeAttribution(a.ID); err == nil {
@@ -248,7 +261,12 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if rewritten {
 				fmt.Fprintf(&sb, "REWRITTEN by rule ids %v\n\n", ruleIDs)
 			}
-			sb.WriteString(frameTargetData("--- REQUEST ---\n" + req + "\n\n" + respTitle + "\n" + resp))
+			if paged {
+				respTitle = strings.TrimSuffix(respTitle, " ---") + fmt.Sprintf(", characters %d-%d of %d ---", a.Offset, end, total)
+				sb.WriteString(frameTargetData(respTitle + "\n" + seg))
+				return textResult(sb.String()), nil
+			}
+			sb.WriteString(frameTargetData("--- REQUEST ---\n" + clip(req, maxGet) + "\n\n" + respTitle + "\n" + seg))
 			return textResult(sb.String()), nil
 		},
 	}
@@ -809,6 +827,24 @@ func clip(s string, max int) string {
 		return s
 	}
 	return string(r[:max]) + fmt.Sprintf("\n... [truncated, %d bytes total] ...", len(s))
+}
+
+// pageText returns up to limit characters of s from the character offset, cut
+// between characters with the bytes kept as they are, the character offset it
+// ends at, and the length of s in characters. An invalid UTF-8 byte counts as
+// one character, as it does in clip.
+func pageText(s string, offset, limit int) (seg string, end, total int) {
+	start, stop := len(s), len(s)
+	for i := range s {
+		if total == offset {
+			start = i
+		}
+		if total == offset+limit {
+			stop = i
+		}
+		total++
+	}
+	return s[start:stop], min(offset+limit, total), total
 }
 
 // attributionLine says who the proxy saw send an exchange, empty for one

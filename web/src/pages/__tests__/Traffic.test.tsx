@@ -58,6 +58,14 @@ describe('Traffic', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Exchange details' })).not.toBeInTheDocument())
   })
 
+  it('says when the response body was decoded', async () => {
+    stubTraffic(() => new Response(JSON.stringify({ ...row, request: 'GET /login HTTP/1.1', response: 'HTTP 200\n\nhello', response_decoded: true }), { status: 200 }))
+    const user = userEvent.setup()
+    renderTraffic()
+    await user.click(await screen.findByRole('button', { name: '/login' }))
+    expect(await screen.findByText('Body decoded from its Content-Encoding.')).toBeInTheDocument()
+  })
+
   it('stops a search whose filter has changed', async () => {
     const signals: AbortSignal[] = []
     vi.stubGlobal('fetch', vi.fn((_: RequestInfo | URL, init?: RequestInit) => {

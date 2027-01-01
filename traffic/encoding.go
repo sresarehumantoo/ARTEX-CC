@@ -74,20 +74,63 @@ func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool)
 	if err := t.db.QueryRow(`SELECT resp_head FROM exchange_bodies WHERE id=?`, id).Scan(&respHead); err != nil {
 		return "", nil, false
 	}
-	_, _, headers := parseStoredResponseHead(respHead)
-	h := http.Header{}
-	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
-	ct := findHeaderValue(headers, "Content-Type")
-	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
+	if _, ok := decodableHead(respHead); !ok {
 		return "", nil, false
 	}
 	_, _, _, respBody, err := t.loadFullExchange(id, "")
 	if err != nil {
 		return "", nil, false
 	}
-	dec, ok := decodeBody(h, respBody, maxIndexBody)
-	if !ok || isBinaryBody(ct, dec) {
+	dec, ok := decodeStoredBody(respHead, respBody)
+	if !ok {
 		return "", nil, false
 	}
 	return respHead, dec, true
+}
+
+// decodableHead returns the headers to decode a body with when a stored
+// response head names a Content-Encoding and a Content-Type that may be text.
+func decodableHead(respHead string) (http.Header, bool) {
+	_, _, headers := parseStoredResponseHead(respHead)
+	h := http.Header{}
+	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
+	h.Set("Content-Type", findHeaderValue(headers, "Content-Type"))
+	if h.Get("Content-Encoding") == "" || isBinaryBody(h.Get("Content-Type"), nil) {
+		return nil, false
+	}
+	return h, true
+}
+
+// decodeStoredBody decodes a response body stored under respHead, with ok
+// false unless it is compressed text.
+func decodeStoredBody(respHead string, body []byte) ([]byte, bool) {
+	h, ok := decodableHead(respHead)
+	if !ok {
+		return nil, false
+	}
+	dec, ok := decodeBody(h, body, maxIndexBody)
+	if !ok || isBinaryBody(h.Get("Content-Type"), dec) {
+		return nil, false
+	}
+	return dec, true
+}
+
+// SearchText returns an exchange's request and response as body search sees
+// them: each head followed by its full recorded body, not the preview Get
+// shows of a body in the blob store, and a compressed text response decoded.
+// Each body is cut at maxIndexBody, as the index cuts it.
+func (t *Traffic) SearchText(id string) (req, resp string, err error) {
+	var legacy string
+	if err := t.db.QueryRow(`SELECT path FROM exchanges WHERE id=?`, id).Scan(&legacy); err != nil {
+		return "", "", err
+	}
+	reqHead, reqBody, respHead, respBody, err := t.loadFullExchange(id, legacy)
+	if err != nil {
+		return "", "", err
+	}
+	if dec, ok := decodeStoredBody(respHead, respBody); ok {
+		respBody = dec
+	}
+	return reqHead + "\n" + string(clipBytes(reqBody, maxIndexBody)),
+		respHead + "\n" + string(clipBytes(respBody, maxIndexBody)), nil
 }
