@@ -599,7 +599,7 @@ func TestRenewalWaitsForAPasswordReset(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDenySettingsCoverThePasswordFile(t *testing.T) {
+func TestWorkspaceDenySettingsCoverSecretFiles(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(target, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -613,12 +613,13 @@ func TestWorkspaceDenySettingsCoverThePasswordFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewRunner("claude", "", t.TempDir(), 0)
-	r.SetPasswordFile(link)
-	got, err := workspaceDenySettings(r.dataDir, "ab-cd", r.passwordFile)
+	second := filepath.Join(t.TempDir(), "client-secret")
+	r.SetSecretFiles("", link, second)
+	got, err := workspaceDenySettings(r.dataDir, "ab-cd", r.secretFiles...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []string{"Read(/" + filepath.ToSlash(link) + ")", "Edit(/" + filepath.ToSlash(link) + ")", "Read(/" + filepath.ToSlash(target) + ")"} {
+	for _, rule := range []string{"Read(/" + filepath.ToSlash(link) + ")", "Edit(/" + filepath.ToSlash(link) + ")", "Read(/" + filepath.ToSlash(target) + ")", "Read(/" + filepath.ToSlash(second) + ")", "Edit(/" + filepath.ToSlash(second) + ")"} {
 		if !slices.Contains(strings.Split(got, `"`), rule) {
 			t.Errorf("no %s", rule)
 		}

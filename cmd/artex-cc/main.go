@@ -1012,7 +1012,7 @@ func cmdServe(args []string) {
 			return taskID
 		})
 		runner.SetUserConfig(envEnabled("ARTEX_CHAT_USER_CONFIG"))
-		runner.SetPasswordFile(passwordFile)
+		runner.SetSecretFiles(passwordFile)
 		chatTools, err := api.ParseChatAllowedTools(os.Getenv("ARTEX_CHAT_ALLOWED_TOOLS"))
 		if err != nil {
 			slog.Error("invalid chat allowed tools", "err", err)
