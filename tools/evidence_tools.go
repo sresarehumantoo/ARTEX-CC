@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/evidence"
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
+	"github.com/SREsAreHumanToo/ARTEX-CC/redact"
 )
 
 // ExecConfig controls how capture_command_output runs the child process.
@@ -61,6 +63,10 @@ type RiskScorer func(cmd string) (score int, level string, reasons []string)
 // runs the command as the server user. risk, when non-nil, scores each
 // captured command and includes the result in the response.
 func RegisterEvidenceTools(reg *Registry, evidenceStore *evidence.Store, store Store, taskID, explorationID int64, exec ExecConfig, risk RiskScorer) {
+	reg.evidenceSaved = func(ctx context.Context, id string) (bool, error) {
+		saved, err := evidenceStore.List(ctx, taskID, nil)
+		return slices.ContainsFunc(saved, func(ev evidence.Evidence) bool { return ev.ID == id }), err
+	}
 	reg.Register(makeSaveEvidence(evidenceStore, store, taskID))
 	reg.Register(makeListEvidence(evidenceStore, taskID))
 	reg.Register(makeGetEvidence(evidenceStore))
@@ -504,7 +510,12 @@ func makeCaptureCommandOutput(es *evidence.Store, store Store, taskID int64, ec 
 			}
 			captureErr := store.FinishCommandCapture(ctx, captureID, ev.ID, ev.SHA256, int64(len(header)))
 
-			preview := output[:min(len(output), 500)]
+			preview, err := maskPage(ctx, output[:min(len(output), 500)], 0, func(offset, length int64) ([]byte, error) {
+				return output[offset:min(offset+length, int64(len(output)))], nil
+			})
+			if err != nil {
+				preview = []byte(redact.SkippedMarker)
+			}
 
 			res := map[string]any{
 				"evidence_id":    ev.ID,

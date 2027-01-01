@@ -20,6 +20,7 @@ import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { useParamSync } from '../hooks/useParamSync'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
+import { copyText } from '../lib/clipboard'
 import { buildCurl } from '../lib/curl'
 import { exportTrafficCSV } from '../lib/export'
 import { indentedJson } from '../lib/json-text'
@@ -72,6 +73,8 @@ function Exchanges(detailHeight: DetailHeight) {
   const debouncedRespMin = useDebounced(respMin)
   const debouncedRespMax = useDebounced(respMax)
   const debouncedIdentity = useDebounced(identity)
+  const statusUnfinished = /^[1-5][\dx]?$/i.test(debouncedStatus.trim())
+  const bodyTooShort = bodySearch && debouncedQuery !== '' && [...debouncedQuery.trim()].length < 3
   const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(
     searchParams.get('selected'),
@@ -88,9 +91,9 @@ function Exchanges(detailHeight: DetailHeight) {
     () => ({
       host: debouncedHost,
       method,
-      status: debouncedStatus,
+      status: statusUnfinished ? '' : debouncedStatus,
       query: bodySearch ? '' : debouncedQuery,
-      body: bodySearch ? debouncedQuery : '',
+      body: bodySearch && !bodyTooShort ? debouncedQuery : '',
       respMin: debouncedRespMin,
       respMax: debouncedRespMax,
       identity: debouncedIdentity,
@@ -100,7 +103,7 @@ function Exchanges(detailHeight: DetailHeight) {
       page,
       size: PAGE_SIZE,
     }),
-    [debouncedHost, method, debouncedStatus, debouncedQuery, bodySearch, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
+    [debouncedHost, method, debouncedStatus, statusUnfinished, debouncedQuery, bodySearch, bodyTooShort, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
   )
 
   const { data, error, refetch } = useTraffic(filters)
@@ -261,6 +264,12 @@ function Exchanges(detailHeight: DetailHeight) {
             </div>
           </div>
         </div>
+        {statusUnfinished && (
+          <p role="status" className="text-xs text-muted-foreground">Type a whole status, such as 404 or 4xx.</p>
+        )}
+        {bodyTooShort && (
+          <p role="status" className="text-xs text-muted-foreground">Type at least 3 characters to search bodies.</p>
+        )}
       </div>
 
       {error && (
@@ -429,25 +438,23 @@ function HttpPanel({ label, content, url, className }: { label: string; content:
   const [copiedCurl, setCopiedCurl] = useState(false)
   const { shown, note } = useMemo(() => formatHttp(content), [content])
 
-  const copy = useCallback(() => {
-    navigator.clipboard.writeText(content).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-      toast.success('Copied to clipboard')
-    })
+  const copy = useCallback(async () => {
+    if (!(await copyText(content))) return
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+    toast.success('Copied to clipboard')
   }, [content])
 
-  const copyCurl = useCallback(() => {
+  const copyCurl = useCallback(async () => {
     const curl = buildCurl({ url: url ?? '', request: content })
     if ('error' in curl) {
       toast.error(`No curl command for this request: ${curl.error}`)
       return
     }
-    navigator.clipboard.writeText(curl.command).then(() => {
-      setCopiedCurl(true)
-      setTimeout(() => setCopiedCurl(false), 1500)
-      toast.success('Copied curl command for bash, zsh or sh')
-    })
+    if (!(await copyText(curl.command))) return
+    setCopiedCurl(true)
+    setTimeout(() => setCopiedCurl(false), 1500)
+    toast.success('Copied curl command for bash, zsh or sh')
   }, [content, url])
 
   return (
