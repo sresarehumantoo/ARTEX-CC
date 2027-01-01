@@ -140,7 +140,8 @@ INSERT INTO findings (id, task_id, vulnclass, asset_ids) VALUES (1, 3, 'xss', '[
 }
 
 // strip_login must take what NormalizeAssetURL would, or a login stays in the
-// URL of an engagement that did not record it.
+// URL of an engagement that did not record it. An IPv6 host followed by an @ is
+// the exception: the migration has shipped and still takes it for a login.
 func TestMigrationStripsURLLoginsLikeGo(t *testing.T) {
 	t.Parallel()
 	s := testDB(t)
