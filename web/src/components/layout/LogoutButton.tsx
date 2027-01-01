@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { LogOut } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '../ui/button'
+import { IconTooltip } from './IconTooltip'
 import { checkAuthStatus, logout } from '../../lib/auth'
 
 export function LogoutButton() {
@@ -10,16 +11,17 @@ export function LogoutButton() {
   if (!data?.auth_required) return null
 
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      onClick={() => leave.mutate()}
-      disabled={leave.isPending}
-      aria-label="Log out"
-      title="Log out"
-      className="max-md:size-10"
-    >
-      <LogOut className="size-4" />
-    </Button>
+    <IconTooltip label="Log out">
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => leave.mutate()}
+        disabled={leave.isPending}
+        aria-label="Log out"
+        className="max-md:size-10"
+      >
+        <LogOut className="size-4" />
+      </Button>
+    </IconTooltip>
   )
 }
