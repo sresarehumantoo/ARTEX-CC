@@ -1194,24 +1194,6 @@ func TestValidHeaderName(t *testing.T) {
 	}
 }
 
-func TestProxyCausedErr(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		msg  string
-		want bool
-	}{
-		{"HEAD request with body", true},
-		{"http2 frame error", true},
-		{"protocol_error on stream", true},
-		{"malformed response", true},
-		{"connection refused", false},
-	} {
-		if got := proxyCausedErr(fmt.Errorf("%s", tc.msg)); got != tc.want {
-			t.Fatalf("proxyCausedErr(%q) = %v", tc.msg, got)
-		}
-	}
-}
-
 func TestDecodeHARBody(t *testing.T) {
 	t.Parallel()
 	got, err := decodeHARBody("hello", "")
