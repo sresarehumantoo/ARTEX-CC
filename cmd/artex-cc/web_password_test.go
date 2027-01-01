@@ -77,10 +77,20 @@ func TestRunWebPassword(t *testing.T) {
 	}
 }
 
-// passwordFileDir is t.TempDir without the group's write access some umasks
-// leave.
+// passwordFileDir is a t.TempDir the password file may be in: without the
+// group's write access some umasks leave, and not below a TMPDIR others can
+// write to.
 func passwordFileDir(t *testing.T) string {
 	t.Helper()
+	for d := os.TempDir(); runtime.GOOS != "windows"; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil && fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0 {
+			t.Setenv("TMPDIR", "/tmp")
+			break
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
