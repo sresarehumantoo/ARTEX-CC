@@ -15,6 +15,7 @@ ARTEX reads its PostgreSQL connection string from `--pg` or the `ARTEX_PG` envir
 | `artex-cc tools` | List the MCP tool catalog, marking the proxy-only tools (`--json` for machine output) |
 | `artex-cc identity` | Issue, rotate or inspect `X-Artex-Identity` tokens for HTTP clients (see [MCP clients](/docs/mcp-clients/#separate-claim-holders)), and print tagged proxy URLs with `identity proxy-tag` (see [Attribution tags](#attribution-tags)) |
 | `artex-cc web-info` | Print the web UI URL, how to log in (the setup token while no password is set) and where the MCP bearer and proxy credentials are, read from `--data` |
+| `artex-cc web-password` | Set the web UI password from a prompt or stdin and end every web UI session, also while `serve` runs; `--hash` prints a bcrypt hash instead (see [Password file](/docs/web-ui/#password-file)) |
 | `artex-cc wrapup signal` | Set or clear one automatic [wrap-up](/docs/hands-free/#wrap-up) window from a usage figure, for a statusline or another feed (see [`wrapup signal` flags](#wrapup-signal-flags)) |
 | `artex-cc claude-account` | Add, list, check or remove the [Claude accounts](#claude-accounts) web UI chat conversations can run as, instead of the server's own login |
 | `artex-cc traffic purge` | Delete recorded traffic older than a date, except what is cited as evidence (see [`traffic purge` flags](#traffic-purge-flags)) |
@@ -51,6 +52,7 @@ artex-cc init --pg "postgres://localhost/ccartex" --goal "Bug bounty: corp.examp
 | `--proxy ADDR` | Start the recording MITM proxy on `ADDR`, such as `127.0.0.1:8788`. A bare `:8788` binds loopback only. A non-loopback address such as `0.0.0.0:8788` requires `ARTEX_PROXY_AUTH`, logs a warning, and answers clients other than loopback with 407 unless they send those credentials. See [Recording proxy](#recording-proxy) | off |
 | `--socks5 ADDR` | Start a [SOCKS5 listener](#socks5-listener) on `ADDR`, such as `127.0.0.1:1080`, that records the raw TCP streams it relays (or `ARTEX_SOCKS5`). Needs `--proxy`. A bare `:1080` binds loopback only; a non-loopback address requires `ARTEX_PROXY_AUTH`, like `--proxy` | off |
 | `--oob URL` | Register with the self-hosted interactsh server at `URL` for [out-of-band interactions](#out-of-band-interactions) and register the `oob_url`, `oob_interactions`, `oob_interaction` and `bind_finding_oob` tools (or `ARTEX_OOB_URL`) | off |
+| `--cve-lookup` | Register [`cve_lookup`](#cve-lookup), which sends product names and versions to the NVD to find their known vulnerabilities (or `ARTEX_CVE_LOOKUP=1`) | off |
 | `--data DIR` | Directory for traffic, evidence and the engagement config | `.` |
 | `--audit-dir DIR` | Directory for the [audit log](#audit-log) (or `ARTEX_AUDIT_DIR`). The audit log is always on | `<data>/audit` |
 | `--claude-bin PATH` | `claude` CLI used by the web UI chat (or `ARTEX_CLAUDE_BIN`) | `claude` |
@@ -127,6 +129,7 @@ Each variable is a fallback for the matching flag; a flag on the command line wi
 | `ARTEX_AUTH` | `--auth` | Require password login for the web UI on a loopback listener (`1`/`true`). Non-loopback listeners, any server with allowed hosts, and any server whose agents' commands run on the same host as executor users or through the chat shell, always require it. | off |
 | `ARTEX_ALLOWED_HOSTS` | `--allowed-host` | Comma-separated hosts a same-host reverse proxy may send as `Host` or `Origin`. Ignored when `--allowed-host` is given | none |
 | `ARTEX_COOKIE_SECURE` | | Override the `Secure` flag on the web UI session cookie (`1`/`true` or `0`/`false`). Unset, the cookie is `Secure` when allowed hosts are set. `false` sends the session cookie in cleartext over any plain-HTTP hop between the browser and ARTEX. Any value that is not a boolean is a startup error. See [Behind a reverse proxy](/docs/web-ui/#behind-a-reverse-proxy) | unset |
+| `ARTEX_WEB_PASSWORD_FILE` | | File with the web UI password, or its bcrypt hash, read at every start of `serve`. It replaces the setup token and any password set before, and turns password login on. `serve` refuses to start when the file is missing, empty, invalid or accessible to other users. See [Password file](/docs/web-ui/#password-file) | none |
 | `ARTEX_CREDENTIAL_KEY` | | Hex-encoded 32-byte AES-256-GCM key for encrypting stored credentials. See [Credential encryption](#credential-encryption) | none (plaintext) |
 | `ARTEX_CREDENTIAL_KEY_PREVIOUS` | | The key `ARTEX_CREDENTIAL_KEY` replaces, used only to decrypt while [rotating the key](#rotating-the-key). Setting it without `ARTEX_CREDENTIAL_KEY`, or to the same key, is a startup error | none |
 | `ARTEX_MCP_MASK_CREDENTIALS` | | Mask the stored passwords of the current engagement, and of one a call names in `task_id`, in MCP tool results and the `artex://engagement` resource (`1`/`true`). Any value that is not a boolean is a startup error. See [Credential masking](#credential-masking) | off |
@@ -185,11 +188,11 @@ The Docker image also reads these on startup:
 | `ARTEX_PROXY_AUTH` | Proxy credentials for clients outside the container, generated into `/app/data/proxy-auth` when unset | generated |
 | `ARTEX_CONTAINER` | Marks the process as running in the ARTEX image, so `web-info` shows the egress line and the compose hint. The image sets it | `1` |
 
-The image also sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` and `ARTEX_PUBLIC_PROXY` to `localhost:8788`. `docker-compose.yml` reads `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, the host ports it publishes on `127.0.0.1` (defaults `9400` and `8788`), and sets those two variables to match.
+The image also sets `ARTEX_PUBLIC_URL` to `http://localhost:9400` and `ARTEX_PUBLIC_PROXY` to `localhost:8788`. `docker-compose.yml` reads `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT`, the host ports it publishes on `127.0.0.1` (defaults `9400` and `8788`), and sets those two variables to match. An `ARTEX_PUBLIC_URL` of your own, such as the address of a reverse proxy, takes the place of that one.
 
 ### Docker overrides
 
-`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXFIL_DOMAINS`, `ARTEX_TRAFFIC_RETENTION`, `ARTEX_TRAFFIC_RETENTION_ANTHROPIC`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN` and `ARTEX_LOG_FORMAT`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
+`docker-compose.yml` passes these variables from your shell into the `artex` container, so `VAR=... docker compose up` works for them: `ARTEX_PG`, `ARTEX_GOAL`, `ARTEX_PUBLIC_URL`, `ARTEX_ALLOWED_HOSTS`, `ARTEX_COOKIE_SECURE`, `ARTEX_WEB_PASSWORD_FILE`, `ARTEX_MCP_TOKEN`, `ARTEX_PROXY_AUTH`, `ARTEX_PROXY`, `ARTEX_SOCKS5`, `ARTEX_CREDENTIAL_KEY`, `ARTEX_CREDENTIAL_KEY_PREVIOUS`, `ARTEX_AGENT_SCOPE_AUTO_APPROVE`, `ARTEX_CHAT_SHELL`, `ARTEX_APPROVAL_TIMEOUT`, `ARTEX_CHAT_USER_CONFIG`, `ARTEX_CHAT_ALLOWED_TOOLS`, `ARTEX_AGENT_PROXY`, `ARTEX_NOISE_PROFILE`, `ARTEX_CVE_LOOKUP`, `ARTEX_NVD_API_KEY`, `ARTEX_EGRESS_POLICY`, `ARTEX_EGRESS_ALLOW`, `ARTEX_EXFIL_DOMAINS`, `ARTEX_TRAFFIC_RETENTION`, `ARTEX_TRAFFIC_RETENTION_ANTHROPIC`, `ARTEX_EXEC_EGRESS`, `ARTEX_EXEC_EGRESS_PIN` and `ARTEX_LOG_FORMAT`, plus `ARTEX_WEB_PORT` and `ARTEX_PROXY_PORT` for the published ports. Left unset or empty, each keeps its default, which for `ARTEX_EXEC_EGRESS` is `scope` in Docker. For example:
 
 ```sh
 ARTEX_PROXY_AUTH=user:password ARTEX_CREDENTIAL_KEY=$(openssl rand -hex 32) docker compose up -d
@@ -271,7 +274,7 @@ The command connects to `--pg` or `ARTEX_PG`, and can run while `serve` does. Se
 
 ## Data directory
 
-The data directory holds `.artex.json`, the identity, claim label, audit digest and proxy tag keys (`identity.key`, `owner-label.key`, `audit-hmac.key`, `proxy-tag.key`), captured traffic and the proxy CA under `traffic/`, Claude Code's own API traffic under `traffic-anthropic/`, copies of the proxy CA for agents' tools (`runner-proxy-ca.pem` and `runner-proxy-ca-bundle.pem`), saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, approvals in `approvals.json` and, for older ones, `approvals-archive.jsonl`, settings, chat conversations' MCP and shell files under `chat-mcp/` with the executor ids they were given in `chat-mcp/exec-ids.json`, their hook tokens under `runner-hooks/` and workspaces under `chat-workspaces/`, the [workspace](/docs/web-ui/) under `workspace/`, and [Claude accounts](#claude-accounts) under `claude-accounts/`). In Docker it also holds `proxy-auth`, the generated proxy credentials.
+The data directory holds `.artex.json`, the identity, claim label, audit digest and proxy tag keys (`identity.key`, `owner-label.key`, `audit-hmac.key`, `proxy-tag.key`), captured traffic and the proxy CA under `traffic/`, Claude Code's own API traffic under `traffic-anthropic/`, copies of the proxy CA for agents' tools (`runner-proxy-ca.pem` and `runner-proxy-ca-bundle.pem`), saved evidence under `evidence/`, the [audit log](#audit-log) under `audit/` (unless `--audit-dir` moves it), and with `--web` the web UI's state (`auth.json` with its lock file `auth.lock`, `setup-token.json` until a password is set, `mcp-token`, `mcp-config.json`, conversations, approvals in `approvals.json` and, for older ones, `approvals-archive.jsonl`, settings, chat conversations' MCP and shell files under `chat-mcp/` with the executor ids they were given in `chat-mcp/exec-ids.json`, their hook tokens under `runner-hooks/` and workspaces under `chat-workspaces/`, the [workspace](/docs/web-ui/) under `workspace/`, and [Claude accounts](#claude-accounts) under `claude-accounts/`). In Docker it also holds `proxy-auth`, the generated proxy credentials.
 
 ARTEX writes these owner-only, files 0600 and directories 0700, except what executor users must reach: `traffic/_ca` (0755) with the CA certificate `mitmproxy-ca-cert.pem` in it (0644; the key beside it, `mitmproxy-ca.pem`, is 0600), the two CA copies for agents' tools (0644), and `chat-workspaces/` (0711, traverse only). When `init` or `serve` has to create the data directory it creates it 0711, so other users can reach the public CA certificate in `traffic/_ca` without listing anything else; an existing directory keeps its mode. On the first start after upgrading from a version that wrote them world-readable, and only in a directory that already holds a file only ARTEX writes (such as `.artex.json` or `owner-label.key`), ARTEX removes group and other access from the files and directories it owns there and leaves everything else alone. In a fresh or unrelated directory, such as a project folder with its own `workspace/`, it changes nothing.
 
@@ -349,7 +352,7 @@ artex-cc claude-account status [ID] --data ./pentest
 artex-cc claude-account remove ID --data ./pentest
 ```
 
-In Docker, run it in the [`claude-login` service](#the-claude-login-service), with a terminal attached: `docker compose exec -it claude-login artex-cc claude-account add "Work Max" --callback-relay --data /app/data` (`podman compose exec` under Podman). `--callback-relay` prints the full sign-in address once `claude` is listening and forwards the callback to it, as described below; open the address in a browser on the Docker host. Pasting the code into `claude` in a container fails after the exchange, so use the relay there.
+In Docker, run it in the `artex` container, with a terminal attached: `docker compose exec -it artex artex-cc claude-account add "Work Max" --data /app/data` (`podman compose exec` under Podman). Open the address `claude` prints in any browser, approve, and paste the code back into the terminal. To sign in without pasting a code, use the [`claude-login` service](#the-claude-login-service): `docker compose exec -it claude-login artex-cc claude-account add "Work Max" --callback-relay --data /app/data`. `--callback-relay` prints the full sign-in address once `claude` is listening and forwards the callback to it, as described below; open the address in a browser on the Docker host, or on a computer that [forwards the callback ports](#sign-in-from-another-computer) to it.
 
 `add` makes the account directory, then runs `claude auth login` (with `--console`, `--sso` and `--email` passed on) with `CLAUDE_CONFIG_DIR` set to it, attached to your terminal. It runs the binary `--claude-bin` or `ARTEX_CLAUDE_BIN` names, as `serve` does, without the credential variables listed below and without the proxy variables, so the login never goes through the recording proxy. When the login fails, is interrupted, or `claude auth status` reports no login afterwards, the directory is removed. The id comes from the label (`Work Max` becomes `work-max`, with a number added when taken). `status` runs `claude auth status --json` for one account or all and records what it reports: the method, email, organization and subscription. It does not check a key or token with Anthropic, so a revoked credential still reads as logged in until a conversation fails. `remove` runs `claude auth logout` for a login account, which also clears a macOS Keychain entry, then deletes the directory. It refuses an account that LLM settings name as the default, or that a conversation stored as running uses; `list --json` prints the metadata.
 
@@ -361,11 +364,33 @@ One sign-in runs at a time, for at most 5 minutes. Cancel, the time limit and a 
 
 The callback goes to `localhost`, so the browser must run on the machine where `claude` listens:
 
-- **Native `serve`**: `claude` runs in the server's process, so use a browser on the machine that runs ARTEX. From another machine, forward the port the tab shows first (`ssh -L 43117:127.0.0.1:43117 artex-host`), then reload the page that failed to load.
-- **Docker**: the sign-in runs in the `claude-login` service, below, and the callback ports are published on the Docker host's `127.0.0.1`, so use a browser on the Docker host, or forward the port the tab shows (one of 54545-54554) with `ssh -L` as above. Without the service the tab says how to turn it on.
+- **Native `serve`**: `claude` runs in the server's process, so use a browser on the machine that runs ARTEX.
+- **Docker**: the sign-in runs in the `claude-login` service, below, and the callback ports are published on the Docker host's `127.0.0.1`, so use a browser on the Docker host. Without the service the tab says how to turn it on.
 - **Windows**: not available; use the CLI.
 
 `claude` checks the callback's `state` against the one it generated, so a stray or forged request to the port makes it fail the sign-in but cannot complete it with another code.
+
+#### Sign in from another computer
+
+When the web UI is not opened on `localhost` or another loopback address, the tab shows the commands below that apply, before you start. If you reach the web UI through an SSH tunnel to it, the browser is on `localhost` and the tab does not show them, but they work the same. An API key account needs none of them.
+
+**Paste a code in a terminal.** This needs neither forwarding nor the `claude-login` service. Run `claude-account add` without `--callback-relay` on the machine that runs ARTEX, as the user `serve` runs as and with the full path of its data directory, as the tab shows it. In Docker, run it in the directory of `docker-compose.yml`:
+
+```sh
+docker compose exec -it artex artex-cc claude-account add "Work Max" --data /app/data
+```
+
+Open the address `claude` prints in any browser, approve, and paste the code back into the terminal. In the Docker image, this failed with Claude Code 2.1.333 and 2.1.337, with `Couldn't log in:` and no reason after it ([#618](https://github.com/SREsAreHumanToo/ARTEX-CC/issues/618)). It works with 2.1.354, so rebuild an image that has one of the older versions.
+
+**Forward the callback ports (Docker, with the `claude-login` service).** Run this on the computer with the browser, and keep the SSH session open until the sign-in is done:
+
+```sh
+ssh -L 54545:127.0.0.1:54545 -L 54546:127.0.0.1:54546 -L 54547:127.0.0.1:54547 -L 54548:127.0.0.1:54548 -L 54549:127.0.0.1:54549 -L 54550:127.0.0.1:54550 -L 54551:127.0.0.1:54551 -L 54552:127.0.0.1:54552 -L 54553:127.0.0.1:54553 -L 54554:127.0.0.1:54554 USER@DOCKER_HOST
+```
+
+Replace `USER@DOCKER_HOST` with your SSH login on the machine that runs Docker. That may not be the host in the web UI's address, for example behind a reverse proxy. Then press **Sign in**. The command covers all ten ports because `claude` can pick another one for each sign-in.
+
+**Forward the port (native `serve`).** `claude` picks a free port when the sign-in starts, so forward the one the tab shows then (`ssh -L 43117:127.0.0.1:43117 USER@ARTEX_HOST`) and reload the page that failed to load, within the 5 minutes.
 
 ### The claude-login service
 
@@ -714,6 +739,40 @@ The bare domain, `oob.example.com`, is not enough: it matches only that host, an
 ### Scope gate exception
 
 Once an engagement has scope rules, the [chat-shell scope gate](/docs/web-ui/) and `capture_command_output` refuse a command that names a host outside the approved scope. A command may still name a host carrying one of **this engagement's own** minted correlation subdomains, so an agent can plant its callback domain in a payload. The exception is narrow: it matches only the exact 33-character subdomains this engagement minted with `oob_url` (looked up in the `oob_tokens` table), not the bare interactsh domain or a wildcard under it. A minted subdomain embeds a correlation id unique to this server registration, so it cannot stand in for a real target.
+
+## CVE lookup
+
+`--cve-lookup` (or `ARTEX_CVE_LOOKUP=1`) registers `cve_lookup`, which looks up the known vulnerabilities of a software version in the [National Vulnerability Database](https://nvd.nist.gov/) (NVD). It takes a CPE name, such as the ones [nmap `-sV`](/docs/tools/) leaves in an asset's `software` field, a product and version, or a CVE id. CVEs on CISA's list of known exploited vulnerabilities come first, then the most severe.
+
+**What leaves your network.** Each lookup sends the CPE name, or the product and version, or the CVE id to `services.nvd.nist.gov`, a third party, which also sees your address. That tells it what software a target may run, so the tool is off by default. The requests carry the user agent `artex-cc`. ARTEX adds nothing about the host or the engagement, and the tool tells agents not to either. Requests go straight to the NVD, not through the recording proxy or any other proxy that `HTTPS_PROXY` names, so they do not appear in the recorded traffic. The [audit log](#audit-log) records that `cve_lookup` was called, but only a keyed digest of its arguments, so it does not show what was sent, or whether an answer kept from an earlier lookup was used. A URL, or something like `user:password@host`, is refused before anything is sent. That is a safety net for pasted addresses, not a filter: any other text in a product name is sent.
+
+**A match is a lead, never a finding.** Distributions fix bugs without changing the version, so a fully patched Ubuntu PHP still reports `7.4.3`. The lookup uses the version without the distribution's part, such as `8.2p1` for `8.2p1-4ubuntu0.5`, and `warnings` says so. It also leaves out words that a build adds, such as `-log`, `-fips` or `-commercial`: MySQL `5.7.33-log` is 5.7.33 with logging on. `warnings` says that too. When the NVD lists the version exactly as you gave it, such as `1.24.17+k3s1` for K3s, the lookup uses it whole. For a distribution's version, such as `2.20.1-0ubuntu2.10`, it checks that only with a `cpe:2.3:` name. A prerelease stays one: `8.3.0~rc1-1` is 8.3.0 rc1. The agent has to test a CVE against the target before it reports it. When TCP and UDP services share a port, one asset stands for both and can show the protocol of one with the software of the other, so check which one runs it first.
+
+**An empty result says why.** `status` tells the cases apart:
+
+| `status` | Meaning |
+|----------|---------|
+| `matched` | The NVD links CVEs to this version. `matched` names the product it used |
+| `no_match_for_version` | The NVD lists this version and has CVEs for this product, but links none to this version. This is the only status whose `total` can be 0 |
+| `version_not_listed` | The NVD has CVEs for this product but does not list this version, or this patch level of it, and links none to it, so it may be too new or written differently. There is no count, and `warnings` may name the version to look up instead |
+| `product_without_cves` | The NVD lists this product but has no CVE for any version of it, so it probably has them under another name. There is no count, and `candidates` lists other products that mention the name |
+| `product_not_found` | The NVD knows no product by this name. No CVEs were looked up, and there is no count. `candidates` lists CPE names of products that mention it |
+| `product_ambiguous` | Several products may be the one you mean, so there is no count, and `candidates` lists up to 10 of them |
+
+The NVD often has a product under another name than a scanner or an HTTP header gives, and a small unrelated product under that one: `Apache` is a Debian package there, and the web server is `apache:http_server`. The lookup therefore compares the version too. When the NVD does not have it for the product that was named, but has it for others with that name, the lookup uses the only such product, or lists them in `candidates`. `matched` always names the product that was used, and `warnings` says so when it is not the one the CPE name gave.
+
+`warnings` also says when the NVD does not list the version at all. Scanners can give a product the version of the web server in front of it, and that would match many CVEs that have nothing to do with the target. A part of a version, such as `2.4`, misses the CVEs of its releases. Some products have versions in the NVD that no scan reports, such as Exchange Server, which is `2019` with a cumulative update there: look those up by that name, not by build number.
+
+**Recent CVEs.** The NVD takes weeks or longer to link a new CVE to products and versions, and some it never does. A search by version cannot find those, so `not_analyzed` lists the ones whose author names the product, with the versions the author gives, whatever version you asked for. It finds them by the product's name in their description, so one described only by a component's name is missed. Those whose author names no product at all are only counted, in `warnings`. For a name that thousands of CVEs mention, such as PHP, it reads only the newest 4000, and `searched_since` says from which date.
+
+**Rate limit.** The NVD allows 5 requests in 30 seconds, and a lookup by version usually takes 3 to 8, so some take over 30 seconds. Without a key, lookups run one after another, and one that has waited two minutes for its turn fails. Set `ARTEX_NVD_API_KEY` to a [free key](https://nvd.nist.gov/developers/request-an-api-key) for 50. When the NVD refuses a request, which it also does when others behind the same address use up the limit, the lookup waits 33 seconds and tries that request once more. Answers are kept in memory for an hour. A lookup that fails returns an error, never an empty result. When only the search for recent CVEs fails, the rest is returned without `not_analyzed`, and `warnings` says so. The NVD's text search sometimes finds nothing by mistake, so an empty reply is asked for once more and then counts as failed.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `ARTEX_CVE_LOOKUP` | Register `cve_lookup`; same as `--cve-lookup` (`1`/`true`) | off |
+| `ARTEX_NVD_API_KEY` | NVD API key, sent only to the NVD, for its higher rate limit | none |
+
+This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Proxy CA trust
 

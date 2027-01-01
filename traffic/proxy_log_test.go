@@ -168,7 +168,10 @@ func TestProxyLogOfCanceledRequest(t *testing.T) {
 				cancel()
 				res.Body.Close()
 			}
-			waitFor(t, "the canceled request is logged", func() bool { return strings.Contains(buf.String(), "context canceled") })
+			// A stream whose connection closes first ends without a line.
+			waitFor(t, "the canceled request is logged or its stream has ended", func() bool {
+				return strings.Contains(buf.String(), "context canceled") || path == "/stream" && nothingOpen(tr)
+			})
 			for line := range strings.Lines(buf.String()) {
 				if strings.Contains(line, "goroutine ") || strings.Contains(line, "context canceled") && !strings.Contains(line, "level=debug") {
 					t.Errorf("%s%s: %s", name, path, line)

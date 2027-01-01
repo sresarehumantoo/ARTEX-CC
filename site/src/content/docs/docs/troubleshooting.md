@@ -111,7 +111,7 @@ Under Podman, use `podman compose exec` instead. Or search the logs with `docker
 
 ## The banner says "Log in" instead of showing a setup token
 
-The setup token only exists until a web UI password is set. If the `data` volume (or `--data` directory) already has one, for example from an earlier install or run, every start prints `Log in: with the password chosen at first login` instead. Log in on `/login` with that password. If you do not have it, reset it as in [Forgot the web UI password](#forgot-the-web-ui-password) to get a new setup token. A fresh volume always starts with a setup token.
+The setup token only exists until a web UI password is set. If the `data` volume (or `--data` directory) already has one, for example from an earlier install or run, every start prints `Log in: with the password chosen at first login` instead. Log in on `/login` with that password. If you do not have it, reset it as in [Forgot the web UI password](#forgot-the-web-ui-password). A fresh volume always starts with a setup token.
 
 If nobody you trust chose that password, someone else on the host may have set it while `serve --web` ran without login, which versions 0.7.0 to 0.15.1 allowed. Reset it the same way, which also ends every session, then review the global system prompt, Intercept rules, agents, skills, scope, and the Claude accounts with the default one, since the reset does not undo changes made while the UI was open.
 
@@ -128,6 +128,14 @@ docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
 Do not change it to `:Z`: that labels the directory private to one container, and Claude Code on the host then loses access to its own config. The named volumes need no relabeling.
+
+With `-f`, Compose no longer reads `docker-compose.override.yml` by itself. If you have one, for example for a [password file](/docs/web-ui/#password-file), list it last, in every `docker compose` command:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.selinux.yml -f docker-compose.override.yml up -d
+```
+
+The overlay does not relabel a password file. If `serve` cannot read it (`permission denied`), label it on the host with `chcon -t container_file_t ~/.config/artex-cc/web-password`; relabeling the home directory undoes that. We have not tested this step on an SELinux host.
 
 ## `serve` refuses to start: `ARTEX_EXEC_EGRESS=... installing the firewall failed`
 
@@ -244,12 +252,28 @@ The token is not the one this server accepts. Use the token from the latest bann
 
 ## Forgot the web UI password
 
-Delete `auth.json` in the data directory and restart the server. The next start prints a new setup token, and every existing session ends. With Docker:
+Set a new one with `artex-cc web-password --data DIR`, as the user `serve` runs as. It works at once, without a restart, and every existing session ends. With Docker:
 
 ```sh
-docker compose exec artex rm /app/data/auth.json
-docker compose restart artex
+docker compose exec artex artex-cc web-password --data /app/data
 ```
+
+It asks for the password twice, or reads it from stdin (`docker compose exec -T`). When the password comes from a [password file](/docs/web-ui/#password-file), change that file and restart instead.
+
+## `serve` refuses to start: `ARTEX_WEB_PASSWORD_FILE`
+
+The [password file](/docs/web-ui/#password-file) cannot be used, and `serve` does not start without the password you declared. The message says why:
+
+- **`no such file or directory` or `is not a regular file`:** the path must exist inside the container. When the host file of a bind mount is missing, Docker can create a directory in its place: remove it and create the file.
+- **`the directory ... has mode ...`:** others can write to a directory on the way to the file, or to a symbolic link's target. Run `chmod go-w` on it, or move the file.
+- **`is directly in ...`:** everyone can create files in that directory, such as `/tmp`. Move the file to a directory of its own.
+- **`has mode ...`:** run `chmod 600` on the file on the host. A Compose secret that comes from `environment:` instead of a file needs `mode: 0400`.
+- **`belongs to uid ...`:** the file, or a directory or link on the way to it, belongs to one of the ids agents' commands run as or, when `serve` is not root, to another user. Change the owner, or move the range with `ARTEX_EXEC_UID`.
+- **`agents' commands can read ...`:** the file system does not enforce the mode. Use a secret from `environment:` with `mode: 0400`, which Compose copies into the container.
+- **`looks like a bcrypt hash but is not a valid one`:** the file must hold the 60 characters of the hash and nothing else, without the `user:` that `htpasswd` prints before it.
+- **`looks like a password hash other than bcrypt`:** make one with `artex-cc web-password --hash` or `htpasswd -B`.
+
+If `serve` starts but ignores the file, and the banner does not name it, the variable did not reach the server. With `-f` options, Compose reads `docker-compose.override.yml` only when you list it as well.
 
 ## Rotating the MCP bearer token
 
@@ -307,7 +331,7 @@ A loopback listener requires password login when agents' commands run on the sam
 
 ## `serve --stdio` refuses to start: `--allowed-host (or ARTEX_ALLOWED_HOSTS) needs an HTTP transport`
 
-`ARTEX_ALLOWED_HOSTS` is set in the environment, often exported from a shell profile for an HTTP server, and stdio MCP clients inherit it. Unset it for stdio configs (for example `"env": {"ARTEX_ALLOWED_HOSTS": ""}` in the MCP server entry), or set it only in the environment of the HTTP `serve`.
+`ARTEX_ALLOWED_HOSTS` is set in the environment, often exported from a shell profile for an HTTP server, and stdio MCP clients inherit it. Unset it for stdio configs (for example `"env": {"ARTEX_ALLOWED_HOSTS": ""}` in the MCP server entry), or set it only in the environment of the HTTP `serve`. In the [stdio config for Docker](/docs/getting-started/#docker), where the command inherits it from the container, add `"-e", "ARTEX_ALLOWED_HOSTS="` before `"artex"`.
 
 ## Login does not stick over plain HTTP
 
