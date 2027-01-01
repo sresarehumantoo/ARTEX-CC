@@ -313,7 +313,7 @@ func TestServeRefusesADamagedLoginFile(t *testing.T) {
 	run := func(args string) (string, error) {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeRefusesADamagedLoginFile$")
 		cmd.Env = append(os.Environ(), "ARTEX_PG="+dsn, "ARTEX_TEST_SERVE_ARGS="+args+" --data "+data,
-			"ARTEX_WEB_PASSWORD_FILE=", "ARTEX_CONTAINER=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off")
+			"ARTEX_AUTH=yes", "ARTEX_WEB_PASSWORD_FILE=", "ARTEX_CONTAINER=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -323,7 +323,7 @@ func TestServeRefusesADamagedLoginFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, "auth.json"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range []string{"--web --auth --no-plugins --listen 127.0.0.1:0", "web-info"} {
+	for _, args := range []string{"--web --no-plugins --listen 127.0.0.1:0", "web-info"} {
 		out, err := run(args)
 		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
 			t.Errorf("%s: %v, want status 1", args, err)
