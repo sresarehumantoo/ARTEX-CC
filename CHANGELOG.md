@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `list_facts` returns the newest facts first and reports the total number of facts instead of the number returned, so facts past the first page were unreachable. It also accepts an `offset` to read later pages, and goal checks keep their existing order.
 - `ingest_scanner_output` with nmap's greppable output and `ingest_masscan` with XML or JSON stored whatever stood in the address field, so a damaged or cut file imported an asset named `1` and a service at `http://1`. A host whose address is not an IPv4 or IPv6 address is now skipped, as nmap's XML already did, and counted in `invalid_hosts` in both results. That count is new and appears only when a host was skipped.
 - A wrap-up decision could skip a conversation that was being paused at that moment, which then stayed held until it was clicked (#859).
+- The dashboard's and chat's **Sign in** links scroll the Claude accounts tab only as far as the sign-in card needs. They always put the card at the top, which hid the tabs and the account list and, in a tall window, left the page scrolled to its end.
 
 ## [0.16.0] - 2026-12-30
 
