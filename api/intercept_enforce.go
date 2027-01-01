@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/tools"
 )
 
@@ -1115,14 +1116,16 @@ const captureWithheld = "Blocked: command execution is not available in this set
 // way.
 const captureTool = "mcp__" + builtinMCPName + "__capture_command_output"
 
-// toolCall is a pending tool call the pre-tool-use hook reports.
+// toolCall is a pending tool call the pre-tool-use hook reports, with what
+// the scope check found that it sends.
 type toolCall struct {
 	Conversation string          `json:"-"`
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	Cwd          string          `json:"cwd,omitempty"`
 
-	decoded *decodedInput
+	mentioned mentioned
+	decoded   *decodedInput
 }
 
 // decodedInput holds a call's decoded JSON strings and unquoted shell
@@ -1500,6 +1503,7 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny(a.adviseServed(ctx, msg)), nil
 		}
 		risk, held = &checked.risk, checked.held
+		call.mentioned = checked.mentioned
 	}
 	interceptMu.Lock()
 	rules, err := a.loadRules()
@@ -1509,6 +1513,9 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 	}
 	a.stateFiles.clear(call.Conversation, interceptRulesPath)
 	action, rule := evaluateRules(rules, call, risk)
+	if call.mentioned.ask && action != "deny" && action != "ask" {
+		action, rule = "ask", &mentionRule
+	}
 	switch action {
 	case "deny":
 		return deny("Denied by the operator through " + agentRule(rule) + ", so this call never runs. Do not repeat it; if the work needs it, tell the operator, who can change the rule on the web UI Intercept page."), nil
@@ -1517,10 +1524,66 @@ func (a *API) decideToolCall(ctx context.Context, runner *Runner, call toolCall)
 			return deny(fmt.Sprintf("Not run: this call needs the operator's approval, and its input takes %d KiB, more than the %d KiB an operator can be asked to read. Split the work into smaller calls, or put long content in a file that the call names.", (n+1023)>>10, maxHeldInput>>10)), nil
 		}
 		defer runner.busy(call.Conversation)()
-		return a.awaitApproval(ctx, runner, call, rule, risk, held)
+		d, err := a.awaitApproval(ctx, runner, call, rule, risk, held)
+		if err == nil && d.Decision == "allow" {
+			a.auditMention(call, "approved")
+		}
+		return d, err
 	}
+	a.auditMention(call, "allowed")
 	return hookDecision{Decision: "allow"}, nil
 }
+
+// mentionRule stands for the scope check where it asks about a call no
+// intercept rule holds.
+var mentionRule = InterceptRule{ID: "scope-mention", Scope: "scope", Action: "ask", Description: "Text sent to a target names a host outside the scope"}
+
+// heldBy names to the agent what holds a call for approval.
+func heldBy(rule *InterceptRule) string {
+	if rule.ID == mentionRule.ID {
+		return "the scope check"
+	}
+	return agentRule(rule)
+}
+
+// note tells the agent, of a call that did not run, what m is about.
+func (m mentioned) note() string {
+	if !m.ask {
+		return ""
+	}
+	hosts := strings.Join(m.hosts, ", ")
+	return fmt.Sprintf(" The call sends text that names %s, outside the scope, to %s. Do not add %s to the scope for that.", hosts, strings.Join(m.to, ", "), hosts)
+}
+
+// auditMention records that call may run, which sends text that names hosts
+// outside the scope to a host in it. A server without an audit log writes it
+// to its own.
+func (a *API) auditMention(call toolCall, decision string) {
+	m := call.mentioned
+	if len(m.hosts) == 0 {
+		return
+	}
+	err := errNoAudit
+	if a.audit != nil {
+		err = a.audit.Emit(audit.StreamAgent, audit.Event{
+			Severity: audit.SeverityInfo,
+			Name:     audit.EventScopeMention,
+			Body:     "a command sent text that names hosts outside the scope",
+			Attrs: map[string]any{
+				"artex.scope_mention.hosts":           m.hosts,
+				"artex.scope_mention.sent_to":         m.to,
+				"artex.scope_mention.conversation_id": call.Conversation,
+				"artex.scope_mention.decision":        decision,
+				"gen_ai.tool.name":                    call.ToolName,
+			},
+		})
+	}
+	if err != nil {
+		slog.Warn("a command sent text that names hosts outside the scope, and the audit log has no record of it", "hosts", m.hosts, "sent_to", m.to, "conversation", call.Conversation, "decision", decision, "err", err)
+	}
+}
+
+var errNoAudit = errors.New("no audit log")
 
 // withheld is why a conversation with shell may never use tool, or empty.
 func withheld(shell ShellConfig, tool string) string {
@@ -1560,8 +1623,9 @@ func (a *API) shellWorkspace(runner *Runner, call toolCall) (Workspace, bool, er
 
 // checkedCommand is what the gate found for a command it let through.
 type checkedCommand struct {
-	risk RiskReport
-	held heldFiles
+	risk      RiskReport
+	held      heldFiles
+	mentioned mentioned
 }
 
 const scopeAdvice = "ask the operator to approve them on the web UI Scope page, or add them with add_task_scope and wait for approval."
@@ -1574,25 +1638,25 @@ func (a *API) adviseServed(ctx context.Context, msg string) string {
 		return msg
 	}
 	active := a.activeEng()
-	refusal, ok := strings.CutSuffix(msg, scopeAdvice)
+	refusal, rest, ok := strings.Cut(msg, scopeAdvice)
 	if !ok || active == a.taskID {
 		return msg
 	}
 	return refusal + fmt.Sprintf("chat commands are checked against engagement %d, which serve started with, while add_task_scope adds to engagement %d, the active one, and does not help here. "+
-		"Ask the operator to add the targets to engagement %d on the web UI Scope page, or to %s.", a.taskID, active, a.taskID, restartServeOn(ctx, a.store, active))
+		"Ask the operator to add the targets to engagement %d on the web UI Scope page, or to %s.", a.taskID, active, a.taskID, restartServeOn(ctx, a.store, active)) + rest
 }
 
 // adviseCapture replaces the scopeAdvice in msg, the refusal of a command
 // checked against engagement taskID, when serve started with another one:
 // the operator cannot approve taskID's entries there.
 func adviseCapture(ctx context.Context, store tools.Store, msg string, taskID, served int64) string {
-	refusal, ok := strings.CutSuffix(msg, scopeAdvice)
+	refusal, rest, ok := strings.Cut(msg, scopeAdvice)
 	if !ok || served <= 0 || taskID == served {
 		return msg
 	}
 	return refusal + fmt.Sprintf("this command is checked against engagement %d, the active one, within the scope of engagement %d, which serve started with. "+
 		"The web UI Scope page shows only engagement %d, so what add_task_scope adds to engagement %d cannot be approved there. Ask the operator to %s.",
-		taskID, served, served, taskID, restartServeOn(ctx, store, taskID))
+		taskID, served, served, taskID, restartServeOn(ctx, store, taskID)) + rest
 }
 
 func restartServeOn(ctx context.Context, store tools.Store, taskID int64) string {
@@ -1605,7 +1669,8 @@ func restartServeOn(ctx context.Context, store tools.Store, taskID int64) string
 
 // checkCommand runs the chat shell's scope gate on cmd, a shell command run
 // in ws: it returns why the command may not run, empty when it may, and
-// what it found.
+// what it found. With mentioned.ask, it may only once the operator approves
+// it, which never happens in a workspace with RefuseMentions.
 func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd string, ws Workspace) (string, checkedCommand, error) {
 	gctx, cancel := context.WithTimeout(ctx, gateTimeout)
 	defer cancel()
@@ -1625,11 +1690,20 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 		}
 		return "", checkedCommand{}, err
 	}
-	leave, err := gateChecks.enter(gctx, stop, ws.Caller)
-	if err != nil {
+	leave := func() {}
+	defer func() { leave() }()
+	// enter takes the check's one slot, giving back the one it holds.
+	enter := func() error {
+		leave()
+		l, err := gateChecks.enter(gctx, stop, ws.Caller)
+		if err == nil {
+			leave = l
+		}
+		return err
+	}
+	if err := enter(); err != nil {
 		return failed(err)
 	}
-	defer func() { leave() }()
 	sc := newShellCommand(gctx, cmd, ws)
 	if sc.err != nil {
 		return failed(sc.err)
@@ -1642,59 +1716,172 @@ func checkCommand(ctx context.Context, store tools.Store, taskID int64, cmd stri
 	} else if msg != "" {
 		return msg, checkedCommand{}, nil
 	}
-	targets := sc.targets()
-	if len(targets) > maxScopeTargets {
+	if len(sc.targets()) > maxScopeTargets {
 		return fmt.Sprintf("Blocked by the ARTEX scope gate: this command and the scripts it runs name more than %d distinct targets, the most it checks for one command. Split the work into smaller commands.", maxScopeTargets), checkedCommand{}, nil
 	}
-	leave()
-	start := time.Now()
-	checks, err := store.CheckScope(gctx, taskID, targets)
-	lookup = time.Since(start)
+	// refused looks the targets of sc up, without the slot while it waits.
+	refused := func(sc shellCommand) ([]refusal, error) {
+		leave()
+		start := time.Now()
+		out, err := sc.outOfScope(store, taskID)
+		if lookup += time.Since(start); err != nil {
+			return nil, err
+		}
+		return out, enter()
+	}
+	out, err := refused(sc)
 	if err != nil {
 		return failed(err)
 	}
-	var denied, lists []string
-	for i, c := range checks {
-		if c.InScope {
-			continue
-		}
-		if l, ok := sc.folded[targets[i]]; ok {
-			lists = append(lists, fmt.Sprintf("%s holds %d addresses, from %s", l.file, l.count, strings.Replace(targets[i], "-", " to ", 1)))
-			continue
-		}
-		// A host carrying one of this engagement's own minted correlation
-		// subdomains is the agent's out-of-band listener, not a target: allow
-		// it so a payload can plant it, though it is not in the approved scope.
-		if minted, err := store.OOBHostMinted(gctx, taskID, targets[i]); err != nil {
-			return failed(err)
-		} else if minted {
-			continue
-		}
-		denied = append(denied, fmt.Sprintf("%s (%s)", shownName(targets[i]), c.Reason))
-	}
-	if len(lists) > 0 {
-		msg := fmt.Sprintf("Blocked by the ARTEX scope gate: %s. A list of more than %d addresses is checked as one range from the lowest to the highest, and that range does not lie wholly inside the approved scope. Split the list into files of at most %d targets, or by the ranges the scope covers.", strings.Join(lists, "; "), maxScopeTargets, maxScopeTargets)
-		if len(denied) > 0 {
-			msg += " Also not in scope: " + strings.Join(denied, "; ") + "."
-		}
+	if msg := listRefusal(out); msg != "" {
 		return msg, checkedCommand{}, nil
 	}
-	if len(denied) > 0 {
-		return "Blocked by the ARTEX scope gate: " + strings.Join(denied, "; ") +
-			". Only targets in the approved engagement scope may be named; " + scopeAdvice, checkedCommand{}, nil
-	}
-	if leave, err = gateChecks.enter(gctx, stop, ws.Caller); err != nil {
-		leave = func() {}
-		return failed(err)
+	var sent mentioned
+	if len(out) > 0 {
+		left, text := out, []refusal(nil)
+		if m, ok := sc.mentions(); ok && len(m.found) > 0 {
+			var err error
+			if left, sent, err = m.check(gctx, out, refused); err != nil {
+				return failed(err)
+			}
+			text = slices.DeleteFunc(slices.Clone(out), func(r refusal) bool { return slices.Contains(left, r) })
+		}
+		if len(left) > 0 && ws.RefuseMentions {
+			left, text = out, nil
+		}
+		if len(left) > 0 || ws.RefuseMentions {
+			return refusalMessage(left, text, ws.RefuseMentions), checkedCommand{}, nil
+		}
 	}
 	if err := gctx.Err(); err != nil {
 		return failed(err)
 	}
-	checked := checkedCommand{sc.risk(), sc.held()}
+	checked := checkedCommand{risk: sc.risk(), held: sc.held(), mentioned: sent}
 	if err := gctx.Err(); err != nil {
 		return failed(err)
 	}
 	return "", checked, nil
+}
+
+// refusal is a target outside the scope, with why it is outside and the list
+// it stands for, if any.
+type refusal struct {
+	target, reason string
+	list           foldedList
+}
+
+// outOfScope lists the targets of sc outside the scope of task taskID.
+func (sc shellCommand) outOfScope(store tools.Store, taskID int64) ([]refusal, error) {
+	targets := sc.targets()
+	checks, err := store.CheckScope(sc.ctx, taskID, targets)
+	if err != nil {
+		return nil, err
+	}
+	var out []refusal
+	for i, c := range checks {
+		if c.InScope {
+			continue
+		}
+		list := sc.folded[targets[i]]
+		if list.count == 0 {
+			// A host carrying one of this engagement's own minted correlation
+			// subdomains is the agent's out-of-band listener, not a target: allow
+			// it so a payload can plant it, though it is not in the approved scope.
+			if minted, err := store.OOBHostMinted(sc.ctx, taskID, targets[i]); err != nil {
+				return nil, err
+			} else if minted {
+				continue
+			}
+		}
+		out = append(out, refusal{targets[i], c.Reason, list})
+	}
+	return out, nil
+}
+
+// listRefusal is why a command may not run when out holds a list of targets
+// checked as one range, or empty.
+func listRefusal(out []refusal) string {
+	var lists, others []string
+	for _, r := range out {
+		if r.list.count > 0 {
+			lists = append(lists, fmt.Sprintf("%s holds %d addresses, from %s", r.list.file, r.list.count, strings.Replace(r.target, "-", " to ", 1)))
+		} else {
+			others = append(others, r.String())
+		}
+	}
+	if len(lists) == 0 {
+		return ""
+	}
+	msg := fmt.Sprintf("Blocked by the ARTEX scope gate: %s. A list of more than %d addresses is checked as one range from the lowest to the highest, and that range does not lie wholly inside the approved scope. Split the list into files of at most %d targets, or by the ranges the scope covers.", strings.Join(lists, "; "), maxScopeTargets, maxScopeTargets)
+	if len(others) > 0 {
+		msg += " Also not in scope: " + strings.Join(others, "; ") + "."
+	}
+	return msg
+}
+
+func (r refusal) String() string { return fmt.Sprintf("%s (%s)", shownName(r.target), r.reason) }
+
+// plainCurl is the form in which mentions tells what curl sends from where it
+// connects.
+const plainCurl = "Send a payload or a header with a plain curl command: the text in quotes, no -L, proxy, variable, loop or pipe into curl, -g when the URL holds {} or [], and -o for the output, as in curl -s -H 'Origin: https://a.example' http://target/ -o out.html. The operator is asked first where the text names another machine than the target."
+
+// refusalMessage is why a command that names targets outside the scope may not
+// run: left, those it may connect to, and text, those it only mentions or that
+// are a target's own loopback, which only capture refuses.
+func refusalMessage(left, text []refusal, capture bool) string {
+	var remote, local, free []string
+	for _, r := range left {
+		if loopbackTarget(r.target) {
+			local = append(local, r.String())
+		} else {
+			remote = append(remote, r.String())
+		}
+	}
+	for _, r := range text {
+		free = append(free, shownName(r.target))
+	}
+	msg := "Blocked by the ARTEX scope gate: "
+	if len(left) == 0 {
+		return msg + strings.Join(free, ", ") + ". The command only mentions that, or reaches a target's own loopback over ssh, and capture_command_output refuses both. Do not add it to the scope for this. In a chat, run the same command with the Bash tool. Otherwise leave it out, or tell the operator what stays open."
+	}
+	if len(remote) > 0 {
+		msg += strings.Join(remote, "; ") + ". If the command is meant to connect there, " + scopeAdvice + " If it is only text in the command, such as a payload, a header or a reference link, do not add it to the scope: the gate could not tell that here. "
+		if capture {
+			msg += "Leave it out where the work does not need it, and otherwise tell the operator which test stays open."
+		} else {
+			msg += plainCurl + " Leave out what the work does not need, such as a link."
+		}
+	}
+	if len(local) > 0 {
+		if len(remote) > 0 {
+			msg += " Also blocked: "
+		}
+		reach := "run the client there with a plain ssh command, as in ssh user@target 'curl -s http://127.0.0.1:8000/', without a tunnel, a jump host, an ssh config file or a variable."
+		text := plainCurl
+		if capture {
+			text = "If it is only text, leave it out."
+			reach = "use the target's own address if the service listens there too, which ssh user@target 'ss -ltn' shows."
+		}
+		msg += strings.Join(local, "; ") + ". The gate takes this for the ARTEX server itself. Do not add it with add_task_scope: the gate would then let every later command reach the services on this server. For a service on a target, " + reach + " If the command needs a service on this server, such as a tunnel, a listener or a proxy, only the operator can decide to approve loopback: say what it is for. " + text + " Tell the operator what stays open, and go on with other work."
+	}
+	if len(free) > 0 {
+		msg += " Not a reason for the refusal, and in no need of approval, since the command only mentions it or reaches it over ssh on a target: " + strings.Join(free, ", ") + "."
+	}
+	return msg
+}
+
+// loopbackTarget reports whether t, a target as targets lists it, is a
+// loopback name, address, block or range.
+func loopbackTarget(t string) bool {
+	if t == "localhost" || strings.HasSuffix(t, ".localhost") {
+		return true
+	}
+	if lo, hi, ok := strings.Cut(t, "-"); ok {
+		return loopbackTarget(lo) && loopbackTarget(hi)
+	}
+	t, _, _ = strings.Cut(t, "/")
+	a, ok := hostAddr(t)
+	return ok && a.Unmap().IsLoopback()
 }
 
 // gateTimeout bounds one command's check, which otherwise runs as long as
@@ -1772,9 +1959,10 @@ func (sc shellCommand) denial() string {
 
 // captureWorkspace is where a capture_command_output command runs per ec:
 // in the server's directory, which is also its HOME when it drops to ec's
-// ids, and else with the server's own HOME.
+// ids, and else with the server's own HOME. It refuses hosts a command only
+// mentions, since no operator may be there to ask and the tool refuses them.
 func captureWorkspace(ec tools.ExecConfig) Workspace {
-	ws := Workspace{Drop: ec.Drop, UID: ec.UID, GID: ec.GID, Proxies: ec.Proxies}
+	ws := Workspace{Drop: ec.Drop, UID: ec.UID, GID: ec.GID, Proxies: ec.Proxies, RefuseMentions: true}
 	if !ec.Drop {
 		ws.Home = os.Getenv("HOME")
 	}
@@ -1843,6 +2031,8 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		Notes:          held.notes,
 		Unread:         held.unread,
 		SameName:       held.sameName,
+		Mentions:       call.mentioned.hosts,
+		SentTo:         call.mentioned.to,
 		Status:         "pending",
 		CreatedAt:      now.UTC(),
 		ExpiresAt:      deadline.UTC(),
@@ -1872,7 +2062,7 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 		emitChatEvent(a.chat, a.hub, call.Conversation, ChatEvent{
 			Kind:     ChatKindApproval,
 			Text:     "Waiting for the operator to approve this " + call.ToolName + " call (rule " + ruleLabel(rule) + ").",
-			Approval: &ChatApproval{ID: ap.ID, ToolName: call.ToolName, Input: call.ToolInput, Rule: ruleLabel(rule), Risk: risk, Dir: held.ws.Cwd, Files: held.files, Notes: held.notes, Unread: held.unread, SameName: held.sameName},
+			Approval: &ChatApproval{ID: ap.ID, ToolName: call.ToolName, Input: call.ToolInput, Rule: ruleLabel(rule), Risk: risk, Dir: held.ws.Cwd, Files: held.files, Notes: held.notes, Unread: held.unread, SameName: held.sameName, Mentions: call.mentioned.hosts, SentTo: call.mentioned.to},
 		})
 	}
 	t := time.NewTimer(time.Until(deadline))
@@ -1890,7 +2080,7 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 	}
 	decided := func(status string) (hookDecision, error) {
 		if status != "approved" {
-			return deny("The operator denied this " + call.ToolName + " call, which " + agentRule(rule) + " holds for approval. Do not repeat it unless the operator asks for it."), nil
+			return deny("The operator denied this " + call.ToolName + " call, which " + heldBy(rule) + " holds for approval." + call.mentioned.note() + " Do not repeat it unless the operator asks for it."), nil
 		}
 		rctx, cancel := context.WithTimeout(ctx, gateTimeout)
 		defer cancel()
@@ -1927,7 +2117,7 @@ func (a *API) awaitApproval(ctx context.Context, runner *Runner, call toolCall, 
 			return decided(status)
 		default:
 		}
-		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. It waited because of %s, and ARTEX_APPROVAL_TIMEOUT sets how long it waits. Do not repeat it on your own: go on with other work or tell the operator, and make the call again once the operator says they can approve it.", timeout, call.ToolName, agentRule(rule))), nil
+		return deny(fmt.Sprintf("No operator decision within %s, so this %s call was not run. It waited because of %s, and ARTEX_APPROVAL_TIMEOUT sets how long it waits.%s Do not repeat it on your own: go on with other work or tell the operator, and make the call again once the operator says they can approve it.", timeout, call.ToolName, heldBy(rule), call.mentioned.note())), nil
 	case <-done:
 		return stopped()
 	case <-ctx.Done():
