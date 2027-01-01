@@ -433,9 +433,9 @@ func TestGenerateReportListsCoverageGaps(t *testing.T) {
 	for _, want := range []string{
 		"## Coverage gaps\n",
 		"- Ledger entries: 3, open gaps: 3\n",
-		"- unrecorded_risk_class `ssrf`\n",
-		"- missing_evidence `/a` `sqli`\n",
-		"- needs_follow_up ``/b` ![x](http://evil.example/p) <b>`` `xss`\n",
+		"- unrecorded_risk_class ssrf\n",
+		"- missing_evidence /a sqli\n",
+		"- needs_follow_up /b\\` `![x](http://evil.example/p`) &lt;b> xss\n",
 	} {
 		if !strings.Contains(r.Content, want) {
 			t.Errorf("report lacks %q:\n%s", want, r.Content)

@@ -768,7 +768,7 @@ The tool produces a full Markdown penetration test report:
 ## Coverage gaps
 
 - Ledger entries: 3, open gaps: 1
-- unrecorded_risk_class `information-disclosure`
+- unrecorded_risk_class information-disclosure
 ```
 
 ### Close the engagement

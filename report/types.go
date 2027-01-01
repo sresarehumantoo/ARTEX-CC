@@ -75,9 +75,9 @@ type CoverageGap struct {
 
 func (g CoverageGap) String() string {
 	if g.Surface == "" {
-		return g.Kind + " " + inlineCode(g.RiskArea)
+		return g.Kind + " " + g.RiskArea
 	}
-	return g.Kind + " " + inlineCode(g.Surface) + " " + inlineCode(g.RiskArea)
+	return g.Kind + " " + g.Surface + " " + g.RiskArea
 }
 
 // CoverageCompleteness is the overall completeness assessment of test coverage.
@@ -102,21 +102,6 @@ type FindingQuality struct {
 
 func (q FindingQuality) ReportStale() bool {
 	return q.Report != "" && q.EvidenceVersion != q.ReportEvidenceVersion
-}
-
-// ExportFinding is a finding formatted for external export.
-type ExportFinding struct {
-	ID              int64
-	VulnClass       string
-	Name            string
-	Severity        string
-	Summary         string
-	Evidence        string
-	Status          string
-	ReportState     string
-	TaskDescription string
-	Report          string
-	CreatedAt       time.Time
 }
 
 const (
