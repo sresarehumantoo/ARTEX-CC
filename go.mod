@@ -16,9 +16,16 @@ require (
 	mvdan.cc/sh/v3 v3.15.0
 )
 
-require github.com/DATA-DOG/go-sqlmock v1.5.2
+require (
+	github.com/DATA-DOG/go-sqlmock v1.5.2
+	github.com/coreos/go-oidc/v3 v3.22.0
+	golang.org/x/oauth2 v0.38.0
+)
 
-require golang.org/x/time v0.14.0 // indirect
+require (
+	github.com/go-jose/go-jose/v4 v4.1.9 // indirect
+	golang.org/x/time v0.14.0 // indirect
+)
 
 require (
 	github.com/andybalholm/brotli v1.3.0

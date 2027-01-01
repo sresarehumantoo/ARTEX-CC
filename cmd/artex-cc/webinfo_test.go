@@ -67,6 +67,16 @@ func TestPrintWebInfo(t *testing.T) {
 	buf.Reset()
 	printWebInfo(&buf, webInfo{URL: "http://localhost:9400", AuthRequired: true, PasswordSet: true, PasswordFile: "/run/secrets/pw", DataDir: dir, Container: "docker"})
 	out = buf.String()
+	for set, want := range map[bool]string{true: "at https://auth.example.com\n", false: "at https://auth.example.com, once a password is set\n"} {
+		var b bytes.Buffer
+		printWebInfo(&b, webInfo{SSO: "https://auth.example.com", AuthRequired: true, PasswordSet: set, DataDir: dir})
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("password set %v: no %q in %s", set, want, &b)
+		}
+	}
+	if strings.Contains(out, "single sign-on") {
+		t.Errorf("single sign-on is off, but the output has it: %s", out)
+	}
 	if !strings.Contains(out, "with the password in /run/secrets/pw (ARTEX_WEB_PASSWORD_FILE)") || !strings.Contains(out, "file on the host") || strings.Contains(out, "web-password") || strings.Contains(out, "etup token") {
 		t.Errorf("password file:\n%s", out)
 	}

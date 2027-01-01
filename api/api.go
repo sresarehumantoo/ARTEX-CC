@@ -63,6 +63,9 @@ type API struct {
 	setupToken   string
 	passwordFile bool
 	authAttempts attemptLimiter
+	// loginFileLogs limits log lines about an auth.json that cannot be read.
+	loginFileLogs attemptLimiter
+	oidc          *oidcClient
 }
 
 type Option func(*API)

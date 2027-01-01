@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
@@ -35,6 +38,9 @@ type AuthConfig struct {
 	// PasswordFile is where serve took the password from at its last start.
 	PasswordFile string        `json:"password_file,omitempty"`
 	Sessions     []authSession `json:"sessions,omitempty"`
+	// OIDCSessions are apart, since 0.16.0 and earlier would take them for
+	// password sessions and renew them. They drop this key instead.
+	OIDCSessions []authSession `json:"oidc_sessions,omitempty"`
 }
 
 // authSession is a web UI login. Only the SHA-256 of the cookie's token is
@@ -43,21 +49,51 @@ type authSession struct {
 	Hash    string    `json:"hash"`
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires"`
+	// OIDC is set for OIDCSessions only.
+	OIDC *oidcLogin `json:"oidc,omitempty"`
 }
 
 func WithAuthRequired(required bool) Option {
 	return func(a *API) { a.authRequired = required }
 }
 
-func (a *API) loadAuth() (AuthConfig, bool) {
+// ErrLoginFile means that nothing can tell whether a web UI password is set.
+var ErrLoginFile = errors.New("the web UI login file " + authFile + " cannot be used")
+
+// readAuth returns the stored login, empty when no password was set yet. Only
+// a missing file means that, and anything else is an ErrLoginFile, so that a
+// damaged file never opens the first setup again.
+func (a *API) readAuth() (AuthConfig, error) {
 	var cfg AuthConfig
 	if a.files == nil {
-		return cfg, false
+		return cfg, nil
 	}
-	if err := a.files.ReadJSON(authFile, &cfg); err != nil {
-		return cfg, false
+	err := a.files.ReadJSON(authFile, &cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, nil
 	}
-	return cfg, cfg.PasswordHash != ""
+	if err == nil {
+		if _, costErr := bcrypt.Cost([]byte(cfg.PasswordHash)); costErr != nil {
+			err = errors.New("it holds no password hash")
+		}
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("%w: %w", ErrLoginFile, err)
+	}
+	return cfg, nil
+}
+
+func (a *API) loadAuth() (AuthConfig, bool) {
+	cfg, err := a.readAuth()
+	return cfg, err == nil && cfg.PasswordHash != ""
+}
+
+// writeLoginFileError logs err too, but not for each of a flood of requests.
+func (a *API) writeLoginFileError(w http.ResponseWriter, err error) {
+	if a.loginFileLogs.take("login file") == 0 {
+		slog.Error("web UI login refused", "err", err)
+	}
+	writeError(w, http.StatusServiceUnavailable, "the server cannot read its login file: set a new password with artex-cc web-password")
 }
 
 // lockAuth guards a read and rewrite of auth.json, against web-password in
@@ -102,14 +138,23 @@ func pruneSessions(sessions []authSession, now time.Time) []authSession {
 }
 
 // requestSession returns the live session the request's cookie names.
-func requestSession(r *http.Request, cfg AuthConfig, now time.Time) (authSession, bool) {
+func (a *API) requestSession(r *http.Request, cfg AuthConfig, now time.Time) (authSession, bool) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
 		return authSession{}, false
 	}
-	h := hashSessionToken(c.Value)
+	return a.tokenSession(c.Value, cfg, now)
+}
+
+func (a *API) tokenSession(token string, cfg AuthConfig, now time.Time) (authSession, bool) {
+	h := hashSessionToken(token)
 	for _, s := range cfg.Sessions {
-		if s.Hash == h && s.live(now) {
+		if s.Hash == h && s.live(now) && s.OIDC == nil {
+			return s, true
+		}
+	}
+	for _, s := range cfg.OIDCSessions {
+		if s.Hash == h && s.live(now) && s.OIDC != nil && a.oidc.admits(*s.OIDC) {
 			return s, true
 		}
 	}
@@ -141,22 +186,33 @@ func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token str
 // startSession adds a new session to cfg, writes cfg and sets the session
 // cookie. The caller holds lockAuth.
 func (a *API) startSession(w http.ResponseWriter, r *http.Request, cfg AuthConfig) error {
+	token, expires, err := a.addSession(cfg, nil)
+	if err == nil {
+		a.setSessionCookie(w, r, token, expires)
+	}
+	return err
+}
+
+// addSession adds a new session to cfg and writes cfg. login is nil for a
+// login with the password. The caller holds lockAuth.
+func (a *API) addSession(cfg AuthConfig, login *oidcLogin) (token string, expires time.Time, err error) {
 	now := time.Now()
 	token, s, err := newSession(now)
 	if err != nil {
-		return err
+		return "", time.Time{}, err
 	}
-	cfg.Sessions = pruneSessions(cfg.Sessions, now)
-	slices.SortFunc(cfg.Sessions, func(x, y authSession) int { return x.Created.Compare(y.Created) })
-	if n := len(cfg.Sessions) - (maxSessions - 1); n > 0 {
-		cfg.Sessions = cfg.Sessions[n:]
+	cfg.Sessions, cfg.OIDCSessions = pruneSessions(cfg.Sessions, now), pruneSessions(cfg.OIDCSessions, now)
+	list := &cfg.Sessions
+	if login != nil {
+		s.OIDC, s.Expires = login, now.Add(oidcSessionLifetime)
+		list = &cfg.OIDCSessions
 	}
-	cfg.Sessions = append(cfg.Sessions, s)
-	if err := a.files.WriteJSON(authFile, cfg); err != nil {
-		return err
+	slices.SortFunc(*list, func(x, y authSession) int { return x.Created.Compare(y.Created) })
+	if n := len(*list) - (maxSessions - 1); n > 0 {
+		*list = (*list)[n:]
 	}
-	a.setSessionCookie(w, r, token, s.Expires)
-	return nil
+	*list = append(*list, s)
+	return token, s.Expires, a.files.WriteJSON(authFile, cfg)
 }
 
 func (a *API) renewSession(w http.ResponseWriter, r *http.Request) {
@@ -190,9 +246,10 @@ func (a *API) endSession(hash string) error {
 	if !ok {
 		return nil
 	}
-	n := len(cfg.Sessions)
-	cfg.Sessions = slices.DeleteFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == hash })
-	if len(cfg.Sessions) == n {
+	n := len(cfg.Sessions) + len(cfg.OIDCSessions)
+	ended := func(s authSession) bool { return s.Hash == hash }
+	cfg.Sessions, cfg.OIDCSessions = slices.DeleteFunc(cfg.Sessions, ended), slices.DeleteFunc(cfg.OIDCSessions, ended)
+	if len(cfg.Sessions)+len(cfg.OIDCSessions) == n {
 		return nil
 	}
 	return a.files.WriteJSON(authFile, cfg)
@@ -224,13 +281,13 @@ func (a *API) authMiddleware(next http.Handler) http.Handler {
 		now := time.Now()
 		var s authSession
 		if ok {
-			s, ok = requestSession(r, cfg, now)
+			s, ok = a.requestSession(r, cfg, now)
 		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
-		if sessionExpiry(s.Created, now).Sub(s.Expires) >= sessionRenewEvery {
+		if s.OIDC == nil && sessionExpiry(s.Created, now).Sub(s.Expires) >= sessionRenewEvery {
 			a.renewSession(w, r)
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionHashKey{}, s.Hash)))
@@ -250,7 +307,8 @@ func (a *API) sessionLive(r *http.Request) bool {
 		return false
 	}
 	now := time.Now()
-	return slices.ContainsFunc(cfg.Sessions, func(s authSession) bool { return s.Hash == hash && s.live(now) })
+	live := func(s authSession) bool { return s.Hash == hash && s.live(now) }
+	return slices.ContainsFunc(cfg.Sessions, live) || slices.ContainsFunc(cfg.OIDCSessions, live)
 }
 
 func (a *API) registerAuthRoutes(mux *http.ServeMux) {
@@ -262,10 +320,11 @@ func (a *API) registerAuthRoutes(mux *http.ServeMux) {
 }
 
 func (a *API) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	_, initialized := a.loadAuth()
+	cfg, err := a.readAuth()
 	writeJSON(w, http.StatusOK, map[string]bool{
-		"initialized":   initialized,
+		"initialized":   err != nil || cfg.PasswordHash != "",
 		"auth_required": a.authRequired,
+		"oidc":          a.oidc != nil,
 	})
 }
 
@@ -295,7 +354,10 @@ func (a *API) handleAuthInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.lockAuth()()
-	if _, ok := a.loadAuth(); ok {
+	if cfg, err := a.readAuth(); err != nil {
+		a.writeLoginFileError(w, err)
+		return
+	} else if cfg.PasswordHash != "" {
 		writeError(w, http.StatusConflict, "already initialized")
 		return
 	}
@@ -318,12 +380,16 @@ type setupTokenState struct {
 // IssueSetupToken returns the one-time token that POST /api/auth/init
 // requires, or "" when auth is off or a password is already set. The token is
 // kept owner-only in the data directory until a password is set, so a restart
-// prints the same one and web-info can show it again.
+// prints the same one and web-info can show it again. With auth on, a login
+// file that cannot be read is an ErrLoginFile.
 func (a *API) IssueSetupToken() (string, error) {
 	if a.files == nil {
 		return "", nil
 	}
 	defer a.lockAuth()()
+	if _, err := a.readAuth(); err != nil && a.authRequired {
+		return "", err
+	}
 	if cfg, ok := a.loadAuth(); ok || !a.authRequired {
 		if ok && cfg.PasswordFile != "" {
 			cfg.PasswordFile = ""
@@ -364,10 +430,17 @@ func readSetupToken(files *FileStore) string {
 // is set and which setup token a running server accepts while none is.
 func LoginState(dataDir string) (passwordSet bool, setupToken string) {
 	a := &API{files: NewFileStore(dataDir)}
-	if _, ok := a.loadAuth(); ok {
-		return true, ""
+	if cfg, err := a.readAuth(); err != nil || cfg.PasswordHash != "" {
+		return err == nil, ""
 	}
 	return false, readSetupToken(a.files)
+}
+
+// CheckLoginFile returns an ErrLoginFile when dataDir has a login file that
+// cannot be read.
+func CheckLoginFile(dataDir string) error {
+	_, err := (&API{files: NewFileStore(dataDir)}).readAuth()
+	return err
 }
 
 // storeAuth sets a new password with one session, the caller's, so every
@@ -391,8 +464,12 @@ func (a *API) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	cfg, ok := a.loadAuth()
-	if !ok {
+	cfg, err := a.readAuth()
+	if err != nil {
+		a.writeLoginFileError(w, err)
+		return
+	}
+	if cfg.PasswordHash == "" {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
@@ -438,7 +515,7 @@ func (a *API) handleAuthChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not initialized")
 		return
 	}
-	s, live := requestSession(r, cfg, time.Now())
+	s, live := a.requestSession(r, cfg, time.Now())
 	if a.authRequired && !live {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 		return

@@ -260,6 +260,26 @@ docker compose exec artex artex-cc web-password --data /app/data
 
 It asks for the password twice, or reads it from stdin (`docker compose exec -T`). When the password comes from a [password file](/docs/web-ui/#password-file), change that file and restart instead.
 
+## `serve` refuses to start: `the web UI login file auth.json cannot be used`
+
+`auth.json` in the data directory holds the hash of the web UI password. It is there, but it is empty, damaged or not readable for the user `serve` runs as, so `serve` cannot tell which password applies and does not offer the first setup again. The log line after the error shows the command that sets a new password, which also replaces the file:
+
+```sh
+artex-cc web-password --data DIR
+```
+
+With Docker, the container restarts over and over, so use a new one. The `artex` service then starts by itself:
+
+```sh
+docker compose run --rm --no-deps --entrypoint artex-cc artex web-password --data /app/data
+```
+
+To keep the old password instead, restore `auth.json` from a backup or, if its owner is wrong, give it back to the user `serve` runs as. When this happens while `serve` runs, every session ends and the login page says that the server cannot read its login file; `docker compose exec artex artex-cc web-password --data /app/data` works then.
+
+## `serve` refuses to start: `ARTEX_AUTH=... is not a boolean`
+
+Use `1`, `true`, `yes` or `on` to require a password, and `0`, `false`, `no`, `off` or an empty value for the default. Older versions read `yes`, `on` and any value they did not know as off.
+
 ## `serve` refuses to start: `ARTEX_WEB_PASSWORD_FILE`
 
 The [password file](/docs/web-ui/#password-file) cannot be used, and `serve` does not start without the password you declared. The message says why:
@@ -274,6 +294,20 @@ The [password file](/docs/web-ui/#password-file) cannot be used, and `serve` doe
 - **`looks like a password hash other than bcrypt`:** make one with `artex-cc web-password --hash` or `htpasswd -B`.
 
 If `serve` starts but ignores the file, and the banner does not name it, the variable did not reach the server. With `-f` options, Compose reads `docker-compose.override.yml` only when you list it as well.
+
+## Single sign-on does not work
+
+`serve` checks the [settings](/docs/web-ui/#single-sign-on) at its start and names the one that is wrong. It contacts the provider only when someone signs in, so look in the server log after a failed attempt. The password works in the meantime.
+
+- **`the provider cannot be used`:** the message has the cause. The container must reach the issuer URL and trust its certificate. `did not match the issuer URL` means that `ARTEX_OIDC_ISSUER` differs from what the provider calls itself, often by a slash at the end.
+- **The provider complains about the redirect URL:** register `ARTEX_PUBLIC_URL` plus `/oidc/callback`, exactly.
+- **`the token request failed: 401 ... "invalid_client"`:** the client id or the content of the secret file is wrong. The file holds the secret itself, not the digest Authelia stores. Register the client for `client_secret_basic`.
+- **`the user is not on the allow list`:** add one of the `entries` from the log line to `ARTEX_OIDC_ALLOW` and restart. A subject or group with a comma cannot be listed and is not among them.
+- **`the groups claim is not a list of names`:** the provider sends groups in another form. Use `sub:` entries.
+- **`this browser did not start the sign-in, or started it too long ago`:** a sign-in has to finish within 10 minutes, in the browser it began in, on the host in `ARTEX_PUBLIC_URL`.
+- **Too many single sign-on attempts failed:** wait 15 minutes, or restart `serve`. The log has the reason for the first ones; later ones are not logged. Everyone behind one reverse proxy shares this limit.
+- **`ARTEX_PUBLIC_URL must be an https URL`:** set it to the address in the browser. Docker Compose uses `http://localhost:9400` when you do not.
+- **`token is expired`:** compare the clocks of the two machines.
 
 ## Rotating the MCP bearer token
 

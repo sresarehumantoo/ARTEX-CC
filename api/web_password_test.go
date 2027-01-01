@@ -100,9 +100,19 @@ func TestReadWebPassword(t *testing.T) {
 	}
 }
 
-// privateDir is t.TempDir without the group's write access some umasks leave.
+// privateDir is a t.TempDir the password file may be in: without the group's
+// write access some umasks leave, and not below a TMPDIR others can write to.
 func privateDir(t *testing.T) string {
 	t.Helper()
+	for d := os.TempDir(); runtime.GOOS != "windows"; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil && fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0 {
+			t.Setenv("TMPDIR", "/tmp")
+			break
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -267,7 +277,7 @@ func TestReadWebPasswordFileAsRoot(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		t.Skip("needs root on Linux")
 	}
-	path := filepath.Join(t.TempDir(), "password")
+	path := filepath.Join(privateDir(t), "password")
 	if err := os.WriteFile(path, []byte("correct horse\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +599,7 @@ func TestRenewalWaitsForAPasswordReset(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDenySettingsCoverThePasswordFile(t *testing.T) {
+func TestWorkspaceDenySettingsCoverSecretFiles(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(target, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -603,12 +613,13 @@ func TestWorkspaceDenySettingsCoverThePasswordFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewRunner("claude", "", t.TempDir(), 0)
-	r.SetPasswordFile(link)
-	got, err := workspaceDenySettings(r.dataDir, "ab-cd", r.passwordFile)
+	second := filepath.Join(t.TempDir(), "client-secret")
+	r.SetSecretFiles("", link, second)
+	got, err := workspaceDenySettings(r.dataDir, "ab-cd", r.secretFiles...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rule := range []string{"Read(/" + filepath.ToSlash(link) + ")", "Edit(/" + filepath.ToSlash(link) + ")", "Read(/" + filepath.ToSlash(target) + ")"} {
+	for _, rule := range []string{"Read(/" + filepath.ToSlash(link) + ")", "Edit(/" + filepath.ToSlash(link) + ")", "Read(/" + filepath.ToSlash(target) + ")", "Read(/" + filepath.ToSlash(second) + ")", "Edit(/" + filepath.ToSlash(second) + ")"} {
 		if !slices.Contains(strings.Split(got, `"`), rule) {
 			t.Errorf("no %s", rule)
 		}

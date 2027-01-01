@@ -83,8 +83,8 @@ type Runner struct {
 	hookKey    []byte
 	hookURL    string
 	now        func() time.Time
-	// passwordFile is denied to the file tools; see SetPasswordFile.
-	passwordFile string
+	// secretFiles are denied to the file tools; see SetSecretFiles.
+	secretFiles []string
 	// shuttingDown makes Start refuse once StopAll begins.
 	shuttingDown atomic.Bool
 }
@@ -189,9 +189,9 @@ func (r *Runner) workspace(id string) (string, error) {
 // operator's own allow rules. Bash is only checked against them on a
 // best-effort basis, so they are not a boundary against a shell.
 //
-// passwordFile, when set, is denied as well: claude runs as the server's user,
-// and an allow rule of the operator's could otherwise reach it.
-func workspaceDenySettings(dataDir, id, passwordFile string) (string, error) {
+// secretFiles are denied as well: claude runs as the server's user, and an
+// allow rule of the operator's could otherwise reach them.
+func workspaceDenySettings(dataDir, id string, secretFiles ...string) (string, error) {
 	owned := append(config.OwnedPaths(), "traffic")
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
@@ -222,9 +222,9 @@ func workspaceDenySettings(dataDir, id, passwordFile string) (string, error) {
 			deny = append(deny, "Read("+p+")", "Edit("+p+")")
 		}
 	}
-	if passwordFile != "" {
-		paths := []string{passwordFile}
-		if real, err := filepath.EvalSymlinks(passwordFile); err == nil && real != passwordFile {
+	for _, file := range secretFiles {
+		paths := []string{file}
+		if real, err := filepath.EvalSymlinks(file); err == nil && real != file {
 			paths = append(paths, real)
 		}
 		for _, p := range paths {
@@ -240,7 +240,7 @@ func workspaceDenySettings(dataDir, id, passwordFile string) (string, error) {
 // conversation MCP configs, since for a crowded data directory they can
 // outgrow the limit on a single command-line argument.
 func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
-	data, err := workspaceDenySettings(r.dataDir, id, r.passwordFile)
+	data, err := workspaceDenySettings(r.dataDir, id, r.secretFiles...)
 	if err != nil {
 		return "", err
 	}
@@ -268,13 +268,20 @@ func (r *Runner) writeWorkspaceSettings(id string) (string, error) {
 	return path, os.WriteFile(path, []byte(data), 0o600) //nolint:gosec // id is a UUID-validated conversation id
 }
 
-// SetPasswordFile names the file ARTEX_WEB_PASSWORD_FILE does, which
-// conversations' file tools must not read.
-func (r *Runner) SetPasswordFile(path string) {
-	if abs, err := filepath.Abs(path); err == nil && path != "" {
-		path = abs
+// SetSecretFiles names the files with the web UI password and the OIDC client
+// secret, which conversations' file tools must not read. Empty paths are
+// skipped.
+func (r *Runner) SetSecretFiles(paths ...string) {
+	r.secretFiles = nil
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		r.secretFiles = append(r.secretFiles, path)
 	}
-	r.passwordFile = path
 }
 
 const uuidChars = "0123456789abcdef"

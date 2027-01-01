@@ -77,10 +77,20 @@ func TestRunWebPassword(t *testing.T) {
 	}
 }
 
-// passwordFileDir is t.TempDir without the group's write access some umasks
-// leave.
+// passwordFileDir is a t.TempDir the password file may be in: without the
+// group's write access some umasks leave, and not below a TMPDIR others can
+// write to.
 func passwordFileDir(t *testing.T) string {
 	t.Helper()
+	for d := os.TempDir(); runtime.GOOS != "windows"; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil && fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0 {
+			t.Setenv("TMPDIR", "/tmp")
+			break
+		}
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -158,9 +168,10 @@ func TestServeUsesThePasswordFile(t *testing.T) {
 	defer cancel()
 	dir := passwordFileDir(t)
 	data, password, settings := filepath.Join(dir, "data"), filepath.Join(dir, "pw"), filepath.Join(dir, "settings")
-	claude := filepath.Join(dir, "claude")
+	claude, clientSecret := filepath.Join(dir, "claude"), filepath.Join(dir, "client-secret")
 	for path, content := range map[string]string{
-		password: "correct horse\n",
+		password:     "correct horse\n",
+		clientSecret: "s3cret",
 		claude: "#!" + sh + `
 while [ $# -gt 0 ]; do
 	if [ "$1" = --settings ]; then cat "$2" >"` + settings + `.tmp" && mv "` + settings + `.tmp" "` + settings + `"; fi
@@ -184,7 +195,10 @@ done
 	command := func(args string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeUsesThePasswordFile$")
 		cmd.Env = append(os.Environ(), "ARTEX_PG="+dsn, "ARTEX_TEST_SERVE_ARGS="+args+" --data "+data,
-			"ARTEX_WEB_PASSWORD_FILE="+password, "ARTEX_AUTH=", "ARTEX_ALLOWED_HOSTS=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off")
+			"ARTEX_WEB_PASSWORD_FILE="+password, "ARTEX_AUTH=", "ARTEX_ALLOWED_HOSTS=artex.example.com", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off",
+			// Nothing answers there: a provider that is down must not matter.
+			"ARTEX_OIDC_ISSUER=https://127.0.0.1:1", "ARTEX_OIDC_CLIENT_ID=artex-cc", "ARTEX_OIDC_CLIENT_SECRET_FILE="+clientSecret,
+			"ARTEX_OIDC_ALLOW=sub:x", "ARTEX_PUBLIC_URL=https://artex.example.com")
 		return cmd
 	}
 	if out, err := command("init --goal password-file").CombinedOutput(); err != nil {
@@ -199,7 +213,7 @@ done
 	t.Cleanup(func() {
 		_ = serve.Process.Kill()
 		_ = serve.Wait()
-		if out := stderr.String(); t.Failed() || strings.Contains(out, "correct horse") || strings.Contains(out, "etup token") {
+		if out := stderr.String(); t.Failed() || strings.Contains(out, "correct horse") || strings.Contains(out, "s3cret") || strings.Contains(out, "etup token") {
 			t.Errorf("serve: %s", out)
 		}
 	})
@@ -240,6 +254,10 @@ done
 		t.Errorf("after the login: %d %s", code, body)
 	}
 
+	if code, _ := call("GET", "/mcp", ""); code != http.StatusUnauthorized {
+		t.Errorf("/mcp with a web UI session: %d", code)
+	}
+
 	code, body := call("POST", "/api/conversations", `{}`)
 	var conv struct {
 		ID string `json:"id"`
@@ -251,8 +269,10 @@ done
 	for {
 		got, err := os.ReadFile(settings)
 		if err == nil {
-			if !strings.Contains(string(got), "Read(/"+password+")") {
-				t.Errorf("claude's file tools may read the password file: %s", got)
+			for _, file := range []string{password, clientSecret} {
+				if !strings.Contains(string(got), "Read(/"+file+")") {
+					t.Errorf("claude's file tools may read %s: %s", file, got)
+				}
 			}
 			break
 		}
@@ -260,5 +280,66 @@ done
 			t.Fatal("claude did not start")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestResetPasswordCommand(t *testing.T) {
+	dir := t.TempDir()
+	for _, c := range []struct {
+		container string
+		running   bool
+		want      string
+	}{
+		{"", false, "artex-cc web-password --data " + dir},
+		{"", true, "artex-cc web-password --data " + dir},
+		{"docker", true, "docker compose exec artex artex-cc web-password --data " + dir},
+		{"podman", false, "podman compose run --rm --no-deps --entrypoint artex-cc artex web-password --data " + dir},
+	} {
+		if got := resetPasswordCommand(dir, c.container, c.running); got != c.want {
+			t.Errorf("= %q, want %q", got, c.want)
+		}
+	}
+}
+
+func TestServeRefusesADamagedLoginFile(t *testing.T) {
+	if args := strings.Fields(os.Getenv("ARTEX_TEST_SERVE_ARGS")); len(args) > 0 {
+		switch args[0] {
+		case "init":
+			cmdInit(args[1:])
+		case "web-info":
+			cmdWebInfo(args[1:])
+		default:
+			cmdServe(args)
+		}
+		os.Exit(0)
+	}
+	dsn := os.Getenv("ARTEX_TEST_PG")
+	if dsn == "" {
+		t.Skip("ARTEX_TEST_PG not set")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	data := t.TempDir()
+	run := func(args string) (string, error) {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeRefusesADamagedLoginFile$")
+		cmd.Env = append(os.Environ(), "ARTEX_PG="+dsn, "ARTEX_TEST_SERVE_ARGS="+args+" --data "+data,
+			"ARTEX_AUTH=yes", "ARTEX_WEB_PASSWORD_FILE=", "ARTEX_CONTAINER=", "ARTEX_CHAT_SHELL=off", "ARTEX_EXEC_EGRESS=off")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("init --goal damaged-login"); err != nil {
+		t.Fatalf("init: %v: %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(data, "auth.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{"--web --no-plugins --listen 127.0.0.1:0", "web-info"} {
+		out, err := run(args)
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+			t.Errorf("%s: %v, want status 1", args, err)
+		}
+		if !strings.Contains(out, "auth.json") || !strings.Contains(out, "artex-cc web-password --data "+data) || strings.Contains(out, "etup token") {
+			t.Errorf("%s: %s", args, out)
+		}
 	}
 }

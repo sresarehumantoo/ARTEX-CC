@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -69,38 +70,47 @@ func ReadWebPassword(r io.Reader) (WebPassword, error) {
 	return WebPassword{plain: s}, nil
 }
 
-// ReadWebPasswordFile reads the web UI password from path, and refuses a file
-// that agents' commands, which ec describes, or other users could read, change
-// or replace.
+// ReadWebPasswordFile reads the web UI password from path; see readPrivateFile.
 func ReadWebPasswordFile(path string, ec tools.ExecConfig) (WebPassword, error) {
+	var p WebPassword
+	err := readPrivateFile(path, ec, func(r io.Reader) (err error) {
+		p, err = ReadWebPassword(r)
+		return err
+	})
+	return p, err
+}
+
+// readPrivateFile passes the file at path to read, and refuses a file that
+// agents' commands, which ec describes, or other users could read, change or
+// replace.
+func readPrivateFile(path string, ec tools.ExecConfig, read func(io.Reader) error) error {
 	real, err := privatePath(path, ec)
 	if err != nil {
-		return WebPassword{}, err
+		return err
 	}
 	info, err := os.Stat(real)
 	if err != nil {
-		return WebPassword{}, err
+		return err
 	}
 	// Opening a named pipe would wait for a writer.
 	if !info.Mode().IsRegular() {
-		return WebPassword{}, fmt.Errorf("%s is not a regular file", path)
+		return fmt.Errorf("%s is not a regular file", path)
 	}
-	f, err := os.Open(real) //nolint:gosec // path is the operator's ARTEX_WEB_PASSWORD_FILE
+	f, err := os.Open(real) //nolint:gosec // path is the operator's setting
 	if err != nil {
-		return WebPassword{}, err
+		return err
 	}
 	defer f.Close()
 	if info, err = f.Stat(); err != nil {
-		return WebPassword{}, err
+		return err
 	}
 	if err := checkPrivateFile(real, info, ec); err != nil {
-		return WebPassword{}, err
+		return err
 	}
-	p, err := ReadWebPassword(f)
-	if err != nil {
-		return WebPassword{}, fmt.Errorf("%s: %w", path, err)
+	if err := read(f); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	return p, nil
+	return nil
 }
 
 const maxPathLinks = 40 // as many as Linux follows
@@ -187,7 +197,7 @@ func privatePath(path string, ec tools.ExecConfig) (string, error) {
 
 func checkPrivateDir(dir string, info os.FileInfo, ec tools.ExecConfig) error {
 	if perm := info.Mode().Perm(); perm&0o022 != 0 && info.Mode()&os.ModeSticky == 0 {
-		return fmt.Errorf("the directory %s has mode %04o, so other users, such as those agents' commands run as, may replace the password file: run chmod go-w on it", dir, perm)
+		return fmt.Errorf("the directory %s has mode %04o, so other users, such as those agents' commands run as, may replace the file: run chmod go-w on it", dir, perm)
 	}
 	return checkOwner(dir, info, ec)
 }
@@ -226,7 +236,7 @@ func checkPrivateFile(path string, info os.FileInfo, ec tools.ExecConfig) error 
 var executorCanOpen = func(path string, ec tools.ExecConfig) bool {
 	readable := false
 	_ = asExecutor(ec.UID, ec.GID, func() error {
-		f, err := os.Open(path) //nolint:gosec // path is the operator's ARTEX_WEB_PASSWORD_FILE
+		f, err := os.Open(path) //nolint:gosec // path is the operator's setting
 		if err == nil {
 			readable = true
 			f.Close()
@@ -254,10 +264,14 @@ func (p WebPassword) matches(hash string) bool {
 
 // UsePasswordFile makes p, read from path, the web UI password in place of a
 // setup token, and refuses password changes in the web UI. It reports whether
-// p replaced another password, which ends every session.
+// p replaced another password, which ends every session. The file decides the
+// password whatever auth.json held, so it also replaces one that cannot be read.
 func (a *API) UsePasswordFile(p WebPassword, path string) (replaced bool, err error) {
 	defer a.lockAuth()()
 	a.passwordFile = true
+	if _, err := a.readAuth(); err != nil {
+		slog.Warn("replacing the web UI login file, which ends every session", "err", err)
+	}
 	cfg, ok := a.loadAuth()
 	if !ok || !p.matches(cfg.PasswordHash) {
 		hash, err := p.Hash()
@@ -284,6 +298,12 @@ func SetWebPassword(dataDir string, p WebPassword) (passwordFile string, err err
 	}
 	a := &API{files: NewFileStore(dataDir)}
 	unlock, err := a.files.Lock(authLockFile)
+	if errors.Is(err, os.ErrPermission) {
+		// A serve that once ran as another user left both files to that user.
+		if err = a.files.Delete(authLockFile); err == nil {
+			unlock, err = a.files.Lock(authLockFile)
+		}
+	}
 	if err != nil {
 		return "", err
 	}

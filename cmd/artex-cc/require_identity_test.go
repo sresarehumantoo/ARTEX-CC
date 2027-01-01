@@ -53,6 +53,35 @@ func TestRequireIdentitySetting(t *testing.T) {
 	}
 }
 
+func TestAuthEnv(t *testing.T) {
+	for env, want := range map[string]bool{
+		"": false, " ": false, "1": true, "true": true, "TRUE": true, "t": true, " 1 ": true, "yes": true, "Yes": true, "on": true, "ON": true,
+		"0": false, "false": false, "no": false, "off": false,
+	} {
+		if got, err := authEnv(env); err != nil || got != want {
+			t.Errorf("authEnv(%q) = %v, %v; want %v", env, got, err, want)
+		}
+	}
+	for _, env := range []string{"enabled", "y", "2", "treu", "-"} {
+		if _, err := authEnv(env); err == nil || !strings.Contains(err.Error(), "ARTEX_AUTH") {
+			t.Errorf("authEnv(%q): %v, want an error", env, err)
+		}
+	}
+}
+
+func TestServeRefusesAnUnknownAuthValue(t *testing.T) {
+	if args := os.Getenv("ARTEX_TEST_SERVE_ARGS"); args != "" {
+		cmdServe(strings.Fields(args))
+		os.Exit(0)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestServeRefusesAnUnknownAuthValue$")
+	cmd.Env = append(os.Environ(), "ARTEX_TEST_SERVE_ARGS=--web --pg postgres://127.0.0.1:1/none --data "+t.TempDir(), "ARTEX_AUTH=enabled")
+	out, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), `ARTEX_AUTH="enabled" is not a boolean (use 1/true/yes/on or 0/false/no/off)`) {
+		t.Errorf("serve: %v, %s", err, out)
+	}
+}
+
 func TestServeStdioRefusesRequireIdentity(t *testing.T) {
 	if args := os.Getenv("ARTEX_TEST_SERVE_ARGS"); args != "" {
 		cmdServe(strings.Fields(args))

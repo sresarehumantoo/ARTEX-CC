@@ -1,6 +1,19 @@
 export interface AuthStatus {
   initialized: boolean
   auth_required: boolean
+  oidc?: boolean
+}
+
+// returnPath is the page of this server that next names, else the start page:
+// anyone can make a link to /login?next=.
+export function returnPath(next: string | null): string {
+  if (!next?.startsWith('/')) return '/'
+  try {
+    const { origin, pathname, search, hash } = new URL(next, window.location.origin)
+    return origin === window.location.origin && !pathname.startsWith('//') ? pathname + search + hash : '/'
+  } catch {
+    return '/'
+  }
 }
 
 export const AUTH_REQUIRED_EVENT = 'auth-required'
