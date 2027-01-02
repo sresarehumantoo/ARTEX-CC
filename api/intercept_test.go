@@ -246,6 +246,47 @@ func TestShellRisk(t *testing.T) {
 	}
 }
 
+func TestShellRiskDestructiveDeletes(t *testing.T) {
+	for _, c := range []struct {
+		cmd  string
+		want bool
+	}{
+		{`find . -name '*.tmp' -delete`, true},
+		{`find /tmp/x -delete`, true},
+		{`find . -name '*.tmp' -exec rm {} \;`, true},
+		{`find . -name '*.tmp' -exec rm -f {} +`, true},
+		{`find . -name '*.tmp' -execdir rm {} \;`, true},
+		{`find . -name '*.tmp' -ok rm {} \;`, true},
+		{`find . -name '*.tmp' -exec /bin/rm {} +`, true},
+		{`find . -name '*.tmp' -exec sudo rm {} +`, true},
+		{`rsync -a --delete src/ dst/`, true},
+		{`rsync -av --delete-after src/ dst/`, true},
+		{`rsync -a --del src/ dst/`, true},
+		{`python3 -c "import shutil; shutil.rmtree('/tmp/x')"`, true},
+		{`perl -e 'use File::Path qw(rmtree); rmtree("/tmp/x")'`, true},
+		{`perl -MFile::Path=rmtree -e 'rmtree "/tmp/x"'`, true},
+
+		{`find . -name '*.tmp'`, false},
+		{`find . -name '*.tmp' -exec grep rm {} +`, false},
+		{`find . -name '*.tmp' -exec echo {} +`, false},
+		{`rsync -a src/ dst/`, false},
+		{`rsync -a --max-delete 5 src/ dst/`, false},
+		{`python3 -c "import shutil; print(shutil.which('python3'))"`, false},
+		{`perl -e 'print "hello"'`, false},
+		{`rm -f file.txt`, false},
+		{`grep -rn 'rmtree' .`, false},
+		{`grep -rn 'find . -delete' .`, false},
+	} {
+		r := ShellRisk(c.cmd)
+		if got := slices.Contains(r.Signals, "destructive"); got != c.want {
+			t.Errorf("%s: destructive = %v, want %v (%+v)", c.cmd, got, c.want, r)
+		}
+		if c.want && r.Level != riskHigh {
+			t.Errorf("%s: level = %s, want high (%+v)", c.cmd, r.Level, r)
+		}
+	}
+}
+
 func TestShellRiskPythonBytecodeShadowing(t *testing.T) {
 	for _, c := range []struct {
 		cmd    string
