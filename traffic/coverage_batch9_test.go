@@ -906,6 +906,17 @@ func TestPage(t *testing.T) {
 			t.Fatal("wrong sort order")
 		}
 	})
+	t.Run("sort_resp_len", func(t *testing.T) {
+		for _, order := range []string{"asc", "desc"} {
+			rows, _, err := tr.Page(t.Context(), pq(PageQuery{Sort: "resp_len", Order: order}), 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) < 2 || (rows[0].RespLen < rows[1].RespLen) != (order == "asc") {
+				t.Errorf("%s: wrong sort order of %d rows", order, len(rows))
+			}
+		}
+	})
 	t.Run("resp_size_min", func(t *testing.T) {
 		rows, _, err := tr.Page(t.Context(), PageQuery{RespMin: 50, RespMax: -1}, 0, 10)
 		if err != nil {
@@ -1021,15 +1032,15 @@ func TestStatusFilter(t *testing.T) {
 		s  string
 		ok bool
 	}{
-		{"", false},
+		{"", true},
 		{"404", true},
 		{"4xx", true},
 		{"2xx", true},
 		{"abc", false},
 	} {
-		_, _, ok := statusFilter(tc.s)
-		if ok != tc.ok {
-			t.Fatalf("statusFilter(%q) ok=%v", tc.s, ok)
+		cond, _, err := statusFilter(tc.s)
+		if (err == nil) != tc.ok || (cond != "") != (tc.ok && tc.s != "") {
+			t.Fatalf("statusFilter(%q) = %q, %v", tc.s, cond, err)
 		}
 	}
 }
@@ -1190,24 +1201,6 @@ func TestValidHeaderName(t *testing.T) {
 	} {
 		if got := validHeaderName(tc.s); got != tc.want {
 			t.Fatalf("validHeaderName(%q) = %v", tc.s, got)
-		}
-	}
-}
-
-func TestProxyCausedErr(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		msg  string
-		want bool
-	}{
-		{"HEAD request with body", true},
-		{"http2 frame error", true},
-		{"protocol_error on stream", true},
-		{"malformed response", true},
-		{"connection refused", false},
-	} {
-		if got := proxyCausedErr(fmt.Errorf("%s", tc.msg)); got != tc.want {
-			t.Fatalf("proxyCausedErr(%q) = %v", tc.msg, got)
 		}
 	}
 }

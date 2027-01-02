@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SREsAreHumanToo/ARTEX-CC/redact"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
 
@@ -68,12 +70,17 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 	insert("plain", plain.URL+"/a", plainHost, "Host")
 	insert("secure", secure.URL+"/a", secureHost, "Host")
 	insert("lower", plain.URL+"/a", plainHost, "host")
+	insert("vhost", plain.URL+"/a", "admin.test", "Host")
+	insert("vhost-odd", plain.URL+"/a", "admin.test/x", "Host")
+	insert("vhost-outside", plain.URL+"/a", hostOfURL(t, outside.URL), "Host")
+	insert("vhost-login", "http://user:p%40@"+plainHost+"/a", "admin.test", "Host")
+	insert("outside", outside.URL+"/a", plainHost, "Host")
 	insert("no-url", nil, plainHost, "Host")
 	insert("no-scheme", "/a", secureHost, "Host")
 	insertExchange(t, tr, "url-in-query", plain.URL+"/a?next="+outside.URL, "GET /a?next="+outside.URL+" HTTP/1.1\nHost: "+plainHost+"\n")
 
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{"admin.test": true, "127.0.0.1": true, "127.0.0.1:443": true, plainHost: true, secureHost: true, otherHost: true}}, 1, 1, nil)
 	tool, _ := reg.Lookup("traffic_replay")
 
 	type m = map[string]any
@@ -95,9 +102,21 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		{"another host, lower-case recorded header", m{"id": "lower", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
 		{"another host, its own Host", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"Host": otherHost}}, "other", true, otherHits, otherHost + "/b"},
 		{"another host out of scope", m{"id": "plain", "modify_url": outside.URL + "/b"}, "out of scope", false, nil, ""},
-		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
-		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "differs from the URL host", false, nil, ""},
-		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one", m{"id": "plain", "modify_headers": m{"Host": otherHost}}, "plain", true, plainHits, otherHost + "/a"},
+		{"Host set to another one over https", m{"id": "secure", "modify_headers": m{"Host": otherHost}}, "differs from the URL host", false, nil, ""},
+		{"Host set to another one with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"host": plainHost}}, "other", true, otherHits, plainHost + "/b"},
+		{"recorded with another Host", m{"id": "vhost"}, "plain", true, plainHits, "admin.test/a"},
+		{"recorded with an out-of-scope host as Host", m{"id": "vhost-outside"}, "is out of scope", false, nil, ""},
+		{"Host set out of scope", m{"id": "plain", "modify_headers": m{" host ": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"Host set out of scope with modify_url", m{"id": "plain", "modify_url": other.URL + "/b", "modify_headers": m{"HOST": hostOfURL(t, outside.URL)}}, "is out of scope", false, nil, ""},
+		{"Host set to one in scope with a path", m{"id": "plain", "modify_headers": m{"Host": "admin.test/x"}}, "not a valid Host", false, nil, ""},
+		{"Host set to one in scope with a login", m{"id": "plain", "modify_headers": m{"Host": "x@admin.test"}}, "not a valid Host", false, nil, ""},
+		{"recorded with an odd Host", m{"id": "vhost-odd"}, "not a valid Host", false, nil, ""},
+		{"recorded with another Host, login in the URL", m{"id": "vhost-login"}, "plain", true, plainHits, "admin.test/a"},
+		{"recorded with another Host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "plain", true, plainHits, plainHost + "/a"},
+		{"recorded with another Host, another path", m{"id": "vhost", "modify_url": plain.URL + "/b"}, "plain", true, plainHits, "admin.test/b"},
+		{"recorded with another Host, another server", m{"id": "vhost", "modify_url": other.URL + "/b"}, "other", true, otherHits, otherHost + "/b"},
+		{"recorded out of scope with an in-scope host as Host", m{"id": "outside"}, "out of scope", false, nil, ""},
 		{"unknown id", m{"id": "nope"}, "not found in captured traffic", false, nil, ""},
 	} {
 		all := []*[]string{plainHits, secureHits, otherHits, outsideHits}
@@ -122,10 +141,56 @@ func TestTrafficReplaySchemeAndHost(t *testing.T) {
 		}
 	}
 
+	// Map order picked the one that was sent, so once is not enough.
+	for _, headers := range []m{
+		{"Host": plainHost, "Host ": hostOfURL(t, outside.URL)},
+		{"Host": "", "\thost": hostOfURL(t, outside.URL)},
+		{"Cookie": "sid=A", "cookie": "sid=B"},
+	} {
+		in, _ := json.Marshal(m{"id": "plain", "modify_headers": headers})
+		for range 50 {
+			*plainHits = nil
+			if r, err := tool.Run(context.Background(), in); err != nil || !r.IsError || !strings.Contains(r.Content, "more than once") || len(*plainHits) > 0 {
+				t.Fatalf("%s: %q, %v, target got %q", in, r.Content, err, *plainHits)
+			}
+		}
+	}
+
+	// The default port written out names the same host, which https insists on.
+	insert("default-port", "https://127.0.0.1/a", "127.0.0.1", "Host")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"default-port","modify_url":"https://127.0.0.1:443/b"}`))
+	if err != nil || strings.Contains(r.Content, "blocked") || strings.Contains(r.Content, "differs") {
+		t.Errorf("default port written out: %q, %v; want the request tried", r.Content, err)
+	}
+
 	_ = tr.Close()
-	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"plain"}`))
 	if err != nil || !r.IsError || !strings.Contains(r.Content, "closed") || strings.Contains(r.Content, "not found") {
 		t.Errorf("closed index: %q, %v; want the database error", r.Content, err)
+	}
+}
+
+// The start of a body must not go to the target as if it were the recorded one.
+func TestTrafficReplayOfUnstoredBody(t *testing.T) {
+	target, hits := replayTarget(t, "target", false)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "cut", target.URL+"/a", "POST /a HTTP/1.1\nHost: "+hostOfURL(t, target.URL)+"\n")
+	if _, err := tr.DB().Exec(`UPDATE exchanges SET req_len=3000000 WHERE id='cut'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`UPDATE exchange_bodies SET req_body=? WHERE id='cut'`, []byte("abc\n…[truncated] rest not stored, sha256:00 (len=3000000)")); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, nil, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{"id":"cut"}`))
+	if err != nil || !r.IsError || !strings.Contains(r.Content, "modify_body") || len(*hits) != 0 {
+		t.Errorf("replay = %q, %v, target got %q", r.Content, err, *hits)
+	}
+	r, err = tool.Run(context.Background(), json.RawMessage(`{"id":"cut","modify_body":"whole"}`))
+	if err != nil || r.IsError || len(*hits) != 1 {
+		t.Errorf("replay with modify_body = %q, %v, target got %q", r.Content, err, *hits)
 	}
 }
 
@@ -144,10 +209,11 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "no-scheme", nil, "GET /a HTTP/1.1\nHost: "+targetHost+"\n"+creds)
 	insertExchange(t, tr, "plain-to-secure", "http://"+secureHost+"/a", "GET /a HTTP/1.1\nHost: "+secureHost+"\n"+creds)
+	insertExchange(t, tr, "vhost", target.URL+"/a", "GET /a HTTP/1.1\nHost: admin.test\n"+creds)
 	insertExchange(t, tr, "bare", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+targetHost+"\n")
 
 	reg := NewRegistry()
-	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{"admin.test": true, "ADMIN.test:80": true, targetHost: true, strings.Replace(targetHost, "127.0.0.1", "localhost", 1): true, otherHost: true, secureHost: true}}, 1, 1, nil)
 	tool, _ := reg.Lookup("traffic_replay")
 
 	type m = map[string]any
@@ -166,6 +232,12 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 		{"another port, cookie set on purpose", m{"id": "a", "modify_url": other.URL + "/b", "modify_headers": m{"cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
 		{"another port, nothing recorded", m{"id": "bare", "modify_url": other.URL + "/b"}, "", "", ""},
 		{"set in another case", m{"id": "a", "modify_headers": m{"cookie": "sid=B", "AUTHORIZATION": "Bearer B"}}, "sid=B", "Bearer B", ""},
+		{"virtual host as recorded", m{"id": "vhost"}, "sid=A", "Bearer A", ""},
+		{"virtual host, same origin", m{"id": "vhost", "modify_url": target.URL + "/b"}, "sid=A", "Bearer A", ""},
+		{"virtual host, its own Host again", m{"id": "vhost", "modify_headers": m{"host": "ADMIN.test:80"}}, "sid=A", "Bearer A", ""},
+		{"virtual host, Host removed", m{"id": "vhost", "modify_headers": m{"Host": ""}}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another virtual host", m{"id": "a", "modify_headers": m{"Host": "admin.test"}}, "", "", "Cookie Authorization Proxy-Authorization"},
+		{"another virtual host, cookie set on purpose", m{"id": "a", "modify_headers": m{"Host": "admin.test", "Cookie": "sid=B"}}, "sid=B", "", "Authorization Proxy-Authorization"},
 		{"removed in another case", m{"id": "a", "modify_headers": m{"cookie": "", "authorization": ""}}, "", "", ""},
 	} {
 		got = nil
@@ -191,6 +263,133 @@ func TestTrafficReplayCredentialsStayWithTheirOrigin(t *testing.T) {
 			t.Errorf("%s: dropped_headers = %q, want %q", c.name, dropped, c.dropped)
 		}
 	}
+}
+
+// The id a replay returns is one the other traffic tools take, and a replay
+// without a recording says so.
+func TestTrafficReplayReturnsItsExchange(t *testing.T) {
+	requests := 0
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 2 {
+			_, _ = w.Write(make([]byte, 5<<20))
+			return
+		}
+		_, _ = io.WriteString(w, "replayed answer")
+	}))
+	defer target.Close()
+	host := hostOfURL(t, target.URL)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+host+"\n")
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{host: true}}, 1, 1, nil)
+	call := func(tool, in string) string {
+		t.Helper()
+		tl, _ := reg.Lookup(tool)
+		r, err := tl.Run(context.Background(), json.RawMessage(in))
+		if err != nil || r.IsError {
+			t.Fatalf("%s: %q, %v", tool, r.Content, err)
+		}
+		return r.Content
+	}
+	replay := func() (out struct {
+		ExchangeID  *string `json:"exchange_id"`
+		NotRecorded *string `json:"not_recorded"`
+	}) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(call("traffic_replay", `{"id":"a"}`)), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	out := replay()
+	if out.ExchangeID == nil || *out.ExchangeID == "a" || out.NotRecorded != nil {
+		t.Fatalf("exchange_id %v, not_recorded %v; want the id of the new exchange", out.ExchangeID, out.NotRecorded)
+	}
+	if got := call("traffic_get", `{"id":"`+*out.ExchangeID+`"}`); !strings.Contains(got, "replayed answer") {
+		t.Errorf("traffic_get %s = %s, want the replayed exchange", *out.ExchangeID, got)
+	}
+	if out = replay(); out.ExchangeID != nil || out.NotRecorded == nil || *out.NotRecorded != replayNotRecorded {
+		t.Errorf("unrecorded replay: exchange_id %v, not_recorded %v", out.ExchangeID, out.NotRecorded)
+	}
+
+	// An answer that cannot be shown was recorded all the same.
+	tl, _ := reg.Lookup("traffic_replay")
+	ctx := WithPageMask(context.Background(), func(context.Context) (*redact.Engine, error) { return nil, errors.New("database down") })
+	r, err := tl.Run(ctx, json.RawMessage(`{"id":"a"}`))
+	if _, rest, ok := strings.Cut(r.Content, "recorded as exchange "); err != nil || !r.IsError || !ok {
+		t.Errorf("unmasked answer: %q, %v; want an error naming the exchange", r.Content, err)
+	} else if id, _, _ := strings.Cut(rest, ","); !strings.Contains(call("traffic_get", `{"id":"`+id+`"}`), "replayed answer") {
+		t.Errorf("unmasked answer: exchange %q is not the replay", id)
+	}
+}
+
+// What a busy store has not recorded yet, an event stream or the rest of its
+// events, is said to be late.
+func TestTrafficReplayRecordingIsLate(t *testing.T) {
+	more := make(chan struct{})
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: x\n\n")
+		w.(http.Flusher).Flush()
+		<-more
+		_, _ = io.WriteString(w, "data: y\n\n")
+	}))
+	defer target.Close()
+	host := hostOfURL(t, target.URL)
+	tr := startReplayProxy(t)
+	insertExchange(t, tr, "a", target.URL+"/a", "GET /a HTTP/1.1\nHost: "+host+"\n")
+	reg := NewRegistry()
+	RegisterTrafficTools(reg, tr, &replayScopeStore{inScope: map[string]bool{host: true}}, 1, 1, nil)
+	tool, _ := reg.Lookup("traffic_replay")
+	busy, err := tr.DB().Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	exec := func(q string) {
+		if _, err := busy.ExecContext(context.Background(), q); err != nil {
+			t.Error(err)
+		}
+	}
+	const limit = 2 * time.Second
+	replay := func() (content string, out struct {
+		ExchangeID    string `json:"exchange_id"`
+		EventsPending bool   `json:"events_pending"`
+		NotRecorded   string `json:"not_recorded"`
+		DurationMS    int64  `json:"duration_ms"`
+	}) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		r, err := tool.Run(ctx, json.RawMessage(`{"id":"a"}`))
+		if err != nil || r.IsError {
+			t.Errorf("replay: %q, %v", r.Content, err)
+		} else if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+			t.Error(err)
+		}
+		return r.Content, out
+	}
+
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		defer close(more)
+		for n := 0; n < 2 && !t.Failed(); time.Sleep(5 * time.Millisecond) {
+			if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges`).Scan(&n); err != nil {
+				t.Error(err)
+			}
+		}
+		exec(`BEGIN IMMEDIATE`)
+	}()
+	if content, out := replay(); out.ExchangeID == "" || !out.EventsPending || out.NotRecorded != "" {
+		t.Errorf("late events: %s; want exchange_id and events_pending", content)
+	}
+	<-recorded
+	if content, out := replay(); out.ExchangeID != "" || out.EventsPending || out.NotRecorded != replayRecordPending || out.DurationMS > limit.Milliseconds()*3/4 {
+		t.Errorf("late stream: %s; want it called late, and duration_ms without the wait", content)
+	}
+	exec(`ROLLBACK`)
 }
 
 func startReplayProxy(t *testing.T) *traffic.Traffic {
@@ -225,5 +424,15 @@ func waitForProxy(t *testing.T, addr string) {
 		} else if time.Now().After(deadline) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDeleteHeaderTrimsNames(t *testing.T) {
+	h := map[string]string{"Host ": "a", "\tHOST": "b", "Hosts": "c"}
+	if v := headerValue(map[string]string{"cookie ": "sid"}, "Cookie"); v != "sid" {
+		t.Errorf("headerValue = %q", v)
+	}
+	if !deleteHeader(h, " host") || len(h) != 1 || h["Hosts"] != "c" {
+		t.Errorf("left %q", h)
 	}
 }

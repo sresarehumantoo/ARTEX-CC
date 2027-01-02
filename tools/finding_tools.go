@@ -245,7 +245,7 @@ func makeBindFindingTraffic(store Store, taskID int64, cite citeFunc, stream fun
 			"Binding the same id again replaces its role and note. That is refused when it would take away the last proof or verification of a scanner lead that alone proves a met goal: bind other proof first, or dismiss_finding a false positive.",
 		Schema: obj(map[string]any{
 			"finding_id":  intp("finding id"),
-			"snapshot_id": str("exchange or TCP stream id from traffic_search/traffic_get"),
+			"snapshot_id": str("exchange or TCP stream id from traffic_search or traffic_get, or the exchange_id of a traffic_replay"),
 			"role":        enm([]string{"baseline", "proof", "verification", "supporting"}, "how this traffic supports the finding (default: supporting)"),
 			"note":        str("optional note about this traffic evidence"),
 		}, "finding_id", "snapshot_id"),
@@ -318,8 +318,8 @@ func makeMergeFindings(store Store, taskID int64) Tool {
 		Description: "Merge two or more findings into a single primary finding. " +
 			"Evidence, bound traffic, bound callbacks, bound captures and assets from secondary findings are folded into the primary: " +
 			"traffic and callback bindings are copied and capture bindings move, since one capture backs one finding. " +
-			"A merge into a scanner lead is refused if any secondary holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
-			"So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. " +
+			"A merge into a scanner lead is refused if any secondary not marked superseded_by_reopen holds a capture that started before the lead was imported; use that finding as primary_id instead. " +
+			"So is one that would leave a met goal resting on a scanner lead with nothing bound as proof or verification. A secondary marked superseded_by_reopen gives the primary none of its goal proofs, and a scanner lead none of its traffic and captures. " +
 			"Secondary findings are marked as duplicates with a pointer to the primary. " +
 			"If primary_id was already merged, the merge goes to the live finding it now points to: " +
 			"the result's id is that finding and requested_primary_id is the one you passed. " +

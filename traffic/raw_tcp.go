@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -54,7 +53,7 @@ type RawTCPFilter struct {
 }
 
 // where returns the SQL condition of f, empty when it filters nothing.
-func (f RawTCPFilter) where() (string, []any) {
+func (f RawTCPFilter) where() (string, []any, error) {
 	var conds []string
 	var args []any
 	add := func(cond string, vs ...any) {
@@ -69,16 +68,20 @@ func (f RawTCPFilter) where() (string, []any) {
 				add("port = ?", port)
 			}
 		} else {
-			add("host LIKE ?", "%"+h+"%")
+			add(`host LIKE ? ESCAPE '\'`, containsPattern(h))
 		}
 	}
 	if f.Port > 0 {
 		add("port = ?", f.Port)
 	}
 	if id := strings.TrimSpace(f.Identity); id != "" {
-		add("identity LIKE ?", "%"+id+"%")
+		add(`identity LIKE ? ESCAPE '\'`, containsPattern(id))
 	}
-	if cond, ok := tagFilterSQL(f.Tag); ok {
+	cond, err := tagFilterSQL(f.Tag)
+	if err != nil {
+		return "", nil, err
+	}
+	if cond != "" {
 		add(cond)
 	}
 	if !f.Since.IsZero() {
@@ -88,14 +91,14 @@ func (f RawTCPFilter) where() (string, []any) {
 		add("started_at < ?", f.Until.UnixMilli())
 	}
 	if len(conds) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	return " WHERE " + strings.Join(conds, " AND "), args
+	return " WHERE " + strings.Join(conds, " AND "), args, nil
 }
 
 func (t *Traffic) newRawTCPStreamID(started time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf(RawTCPIDPrefix+"%d-%04d", started.UnixMilli(), n%10000)
+	return fmt.Sprintf(RawTCPIDPrefix+"%d-%04d", started.UnixMilli(), n%rollingIDs)
 }
 
 // spillRawDir stores one direction's captured bytes: up to previewCap stays
@@ -116,17 +119,9 @@ func (t *Traffic) spillRawDir(data []byte, previewCap int) (preview []byte, blob
 	}
 	sum := sha256.Sum256(data)
 	h := hex.EncodeToString(sum[:])
-	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
-	if err := os.MkdirAll(blobDir, 0o700); err != nil {
-		slog.Error("failed to create blob directory", "err", err)
+	if err := t.storeBlob(h, data); err != nil {
+		slog.Error("failed to write blob", "hash", h, "err", err)
 		return append([]byte(nil), data[:previewCap]...), ""
-	}
-	blobPath := filepath.Join(blobDir, h+".bin")
-	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := writeBlobAtomic(blobDir, blobPath, h, data); err != nil {
-			slog.Error("failed to write blob", "hash", h, "err", err)
-			return append([]byte(nil), data[:previewCap]...), ""
-		}
 	}
 	return append([]byte(nil), data[:previewCap]...), h
 }
@@ -150,10 +145,6 @@ func writeBlobAtomic(blobDir, blobPath, hash string, data []byte) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -161,7 +152,7 @@ func writeBlobAtomic(blobDir, blobPath, hash string, data []byte) error {
 		// Another goroutine may have won the race writing the same
 		// content-addressed hash (notably on Windows where Rename can fail
 		// if the destination already exists).
-		if _, statErr := os.Stat(blobPath); statErr == nil {
+		if blobComplete(blobPath, data) {
 			return nil
 		}
 		return err
@@ -174,6 +165,12 @@ func writeBlobAtomic(blobDir, blobPath, hash string, data []byte) error {
 // registers any spilled directional blobs in blob_refs. It never writes to the
 // HTTP exchanges table.
 func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (string, error) {
+	return t.recordRawTCP(&rec, previewBytes)
+}
+
+// recordRawTCP is RecordRawTCPStream, and sets rec.Truncated when bytes of a
+// direction could not be stored.
+func (t *Traffic) recordRawTCP(rec *RawTCPCapture, previewBytes int) (string, error) {
 	if t == nil || t.db == nil {
 		return "", fmt.Errorf("traffic store unavailable")
 	}
@@ -198,9 +195,9 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 	c2sPrev, c2sBlob := t.spillRawDir(rec.C2SData, previewBytes)
 	s2cPrev, s2cBlob := t.spillRawDir(rec.S2CData, previewBytes)
 
-	id := t.newRawTCPStreamID(started)
 	trunc := 0
-	if rec.Truncated {
+	if rec.Truncated || (c2sBlob == "" && len(c2sPrev) < len(rec.C2SData)) || (s2cBlob == "" && len(s2cPrev) < len(rec.S2CData)) {
+		rec.Truncated = true
 		trunc = 1
 	}
 
@@ -211,18 +208,19 @@ func (t *Traffic) RecordRawTCPStream(rec RawTCPCapture, previewBytes int) (strin
 	defer tx.Rollback() //nolint:errcheck
 
 	identity, tagValid, client := attributionArgs(rec.Attribution)
-	if _, err := tx.Exec(`
+	id, _, err := insertNew(tx, t.newRawTCPStreamID, started, `
 INSERT INTO raw_tcp_streams(
   id, protocol, host, port, started_at, ended_at, duration_ms,
   c2s_bytes, s2c_bytes, truncated, c2s_preview, c2s_blob, s2c_preview, s2c_blob,
   identity, tag_valid, client_addr
 ) VALUES(?, 'tcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, strings.ToLower(strings.TrimSpace(rec.Host)), rec.Port,
+		strings.ToLower(strings.TrimSpace(rec.Host)), rec.Port,
 		started.UnixMilli(), ended.UnixMilli(), durMs,
 		rec.C2SBytes, rec.S2CBytes, trunc,
 		c2sPrev, nullIfEmpty(c2sBlob), s2cPrev, nullIfEmpty(s2cBlob),
 		identity, tagValid, client,
-	); err != nil {
+	)
+	if err != nil {
 		return "", fmt.Errorf("insert raw_tcp_streams: %w", err)
 	}
 
@@ -321,7 +319,10 @@ func (t *Traffic) ListRawTCPStreams(f RawTCPFilter) ([]RawTCPStream, int, error)
 		offset = 0
 	}
 
-	where, args := f.where()
+	where, args, err := f.where()
+	if err != nil {
+		return nil, 0, err
+	}
 	rows, err := t.db.Query(`
 SELECT id, protocol, host, port, started_at, ended_at, duration_ms,
        c2s_bytes, s2c_bytes, truncated, identity, tag_valid, client_addr
@@ -356,9 +357,12 @@ func (t *Traffic) CountRawTCPStreams(f RawTCPFilter) (int, error) {
 	if t == nil || t.db == nil {
 		return 0, fmt.Errorf("traffic store unavailable")
 	}
-	where, args := f.where()
+	where, args, err := f.where()
+	if err != nil {
+		return 0, err
+	}
 	var n int
-	err := t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`+where, args...).Scan(&n)
+	err = t.db.QueryRow(`SELECT COUNT(*) FROM raw_tcp_streams`+where, args...).Scan(&n)
 	return n, err
 }
 

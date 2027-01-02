@@ -20,6 +20,7 @@ import { freshRow, useFreshIds } from '../hooks/useFreshIds'
 import { useParamSync } from '../hooks/useParamSync'
 import { type TrafficFilters, useTraffic, useTrafficDetail } from '../hooks/useTraffic'
 import { toast } from 'sonner'
+import { copyText } from '../lib/clipboard'
 import { buildCurl } from '../lib/curl'
 import { exportTrafficCSV } from '../lib/export'
 import { indentedJson } from '../lib/json-text'
@@ -61,6 +62,8 @@ function Exchanges(detailHeight: DetailHeight) {
   const [bodySearch, setBodySearch] = useState(false)
   const [respMin, setRespMin] = useState('')
   const [respMax, setRespMax] = useState('')
+  const [since, setSince] = useState('')
+  const [until, setUntil] = useState('')
   const [identity, setIdentity] = useState(searchParams.get('identity') ?? '')
   const [tag, setTag] = useState(searchParams.get('tag') ?? '')
   const [showFilters, setShowFilters] = useState(false)
@@ -71,7 +74,11 @@ function Exchanges(detailHeight: DetailHeight) {
   const debouncedStatus = useDebounced(statusInput)
   const debouncedRespMin = useDebounced(respMin)
   const debouncedRespMax = useDebounced(respMax)
+  const debouncedSince = useDebounced(since)
+  const debouncedUntil = useDebounced(until)
   const debouncedIdentity = useDebounced(identity)
+  const statusUnfinished = /^[1-5][\dx]?$/i.test(debouncedStatus.trim())
+  const bodyTooShort = bodySearch && debouncedQuery !== '' && [...debouncedQuery.trim()].length < 3
   const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(
     searchParams.get('selected'),
@@ -82,17 +89,19 @@ function Exchanges(detailHeight: DetailHeight) {
 
   useEffect(() => {
     setPage(0)
-  }, [debouncedHost, method, debouncedStatus, debouncedQuery, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, bodySearch])
+  }, [debouncedHost, method, debouncedStatus, debouncedQuery, debouncedRespMin, debouncedRespMax, debouncedSince, debouncedUntil, debouncedIdentity, tag, bodySearch])
 
   const filters: TrafficFilters = useMemo(
     () => ({
       host: debouncedHost,
       method,
-      status: debouncedStatus,
+      status: statusUnfinished ? '' : debouncedStatus,
       query: bodySearch ? '' : debouncedQuery,
-      body: bodySearch ? debouncedQuery : '',
+      body: bodySearch && !bodyTooShort ? debouncedQuery : '',
       respMin: debouncedRespMin,
       respMax: debouncedRespMax,
+      since: debouncedSince,
+      until: debouncedUntil,
       identity: debouncedIdentity,
       tag,
       sort: sortCol,
@@ -100,7 +109,7 @@ function Exchanges(detailHeight: DetailHeight) {
       page,
       size: PAGE_SIZE,
     }),
-    [debouncedHost, method, debouncedStatus, debouncedQuery, bodySearch, debouncedRespMin, debouncedRespMax, debouncedIdentity, tag, sortCol, sortOrder, page],
+    [debouncedHost, method, debouncedStatus, statusUnfinished, debouncedQuery, bodySearch, bodyTooShort, debouncedRespMin, debouncedRespMax, debouncedSince, debouncedUntil, debouncedIdentity, tag, sortCol, sortOrder, page],
   )
 
   const { data, error, refetch } = useTraffic(filters)
@@ -140,11 +149,13 @@ function Exchanges(detailHeight: DetailHeight) {
     setBodySearch(false)
     setRespMin('')
     setRespMax('')
+    setSince('')
+    setUntil('')
     setIdentity('')
     setTag('')
   }, [])
 
-  const fieldFilters = [host, method, statusInput, respMin, respMax, identity, tag].filter(Boolean).length
+  const fieldFilters = [host, method, statusInput, respMin, respMax, since, until, identity, tag].filter(Boolean).length
   const hasFilters = fieldFilters > 0 || query !== ''
 
   return (
@@ -259,8 +270,29 @@ function Exchanges(detailHeight: DetailHeight) {
               />
               <span className="text-xs text-muted-foreground max-sm:hidden">bytes</span>
             </div>
+            <div className="flex gap-2 max-sm:col-span-2 max-sm:flex-col">
+              {([['Since', since, setSince, 'at or after'], ['Until', until, setUntil, 'before']] as const).map(([label, value, set, when]) => (
+                <label key={label} className="flex items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground max-sm:w-8">{label}</span>
+                  <Input
+                    title={`Recorded ${when} this time, in your time zone`}
+                    value={value}
+                    onChange={e => set(e.target.value)}
+                    className="invalid:border-destructive sm:w-52"
+                    type="datetime-local"
+                    max="9999-12-31T23:59"
+                  />
+                </label>
+              ))}
+            </div>
           </div>
         </div>
+        {statusUnfinished && (
+          <p role="status" className="text-xs text-muted-foreground">Type a whole status, such as 404 or 4xx.</p>
+        )}
+        {bodyTooShort && (
+          <p role="status" className="text-xs text-muted-foreground">Type at least 3 characters to search bodies.</p>
+        )}
       </div>
 
       {error && (
@@ -297,14 +329,14 @@ function Exchanges(detailHeight: DetailHeight) {
           <Table>
             <TableHeader>
               <TableRow>
-                <SortHead label="Time" dir={sortDir('time')} onToggle={() => toggleSort('time')} className="hidden w-20 md:table-cell md:pl-6" />
+                <SortHead label="Time" dir={sortDir('ts')} onToggle={() => toggleSort('ts')} className="hidden w-20 md:table-cell md:pl-6" />
                 <TableHead className="w-16 max-md:pl-3">Method</TableHead>
                 <SortHead label="Status" dir={sortDir('status')} onToggle={() => toggleSort('status')} className="w-18" />
                 <TableHead className="hidden md:table-cell">Host</TableHead>
                 <TableHead className="w-full">URL</TableHead>
                 <TableHead className="hidden lg:table-cell">Type</TableHead>
                 <TableHead className="hidden md:table-cell">Tag</TableHead>
-                <SortHead label="Size" dir={sortDir('size')} onToggle={() => toggleSort('size')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
+                <SortHead label="Size" dir={sortDir('resp_len')} onToggle={() => toggleSort('resp_len')} className="hidden w-18 pr-3 text-right sm:table-cell md:pr-6" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -429,25 +461,23 @@ function HttpPanel({ label, content, url, className }: { label: string; content:
   const [copiedCurl, setCopiedCurl] = useState(false)
   const { shown, note } = useMemo(() => formatHttp(content), [content])
 
-  const copy = useCallback(() => {
-    navigator.clipboard.writeText(content).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-      toast.success('Copied to clipboard')
-    })
+  const copy = useCallback(async () => {
+    if (!(await copyText(content))) return
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
+    toast.success('Copied to clipboard')
   }, [content])
 
-  const copyCurl = useCallback(() => {
+  const copyCurl = useCallback(async () => {
     const curl = buildCurl({ url: url ?? '', request: content })
     if ('error' in curl) {
       toast.error(`No curl command for this request: ${curl.error}`)
       return
     }
-    navigator.clipboard.writeText(curl.command).then(() => {
-      setCopiedCurl(true)
-      setTimeout(() => setCopiedCurl(false), 1500)
-      toast.success('Copied curl command for bash, zsh or sh')
-    })
+    if (!(await copyText(curl.command))) return
+    setCopiedCurl(true)
+    setTimeout(() => setCopiedCurl(false), 1500)
+    toast.success('Copied curl command for bash, zsh or sh')
   }, [content, url])
 
   return (

@@ -351,7 +351,7 @@ func TestPageHostPortAndDefaultPort(t *testing.T) {
 		{"https://MIXED.example.com/", []string{"caps"}},
 		{"shop.example.com", []string{"alt", "plain", "tls"}},
 	} {
-		rows, _, err := tr.Page(t.Context(), PageQuery{Host: tc.host, RespMin: -1, RespMax: -1, Sort: "id"}, 0, 50)
+		rows, _, err := tr.Page(t.Context(), PageQuery{Host: tc.host, RespMin: -1, RespMax: -1}, 0, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -529,6 +529,168 @@ func TestDeleteHostExceptKeepsListedExchanges(t *testing.T) {
 	for id, want := range map[string]bool{"keep-1": true, "drop-1": false, "drop-2": false, "other-1": true} {
 		if got, err := tr.Exists(id); err != nil || got != want {
 			t.Errorf("Exists(%s) = %v, %v; want %v", id, got, err, want)
+		}
+	}
+}
+
+func TestDeleteHostExceptTakesWildcardsLiterally(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		host string
+		want HostDeletion
+	}{
+		{"web_1", HostDeletion{Exchanges: 1, Kept: 1, TCPStreams: 1, KeptTCPStreams: 1}},
+		{"WEB_1", HostDeletion{Exchanges: 1, Kept: 1, TCPStreams: 1, KeptTCPStreams: 1}},
+		{"%", HostDeletion{}},
+		{"_", HostDeletion{Exchanges: 1, Kept: 1, TCPStreams: 1, KeptTCPStreams: 1}},
+		{`\`, HostDeletion{}},
+		{"\x00", HostDeletion{}},
+		{"test\x00web", HostDeletion{}},
+	} {
+		tr := openTestTraffic(t)
+		var keep []string
+		for _, host := range []string{"web_1.test", "web-1.test", "webx1.test"} {
+			for _, id := range []string{"cited-" + host, "drop-" + host} {
+				seedExchange(t, tr, id, host, "GET", "/", "http://"+host+"/", 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+				stream, err := tr.RecordRawTCPStream(RawTCPCapture{Host: host, Port: 22}, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.HasPrefix(id, "cited-") {
+					keep = append(keep, id, stream)
+				}
+			}
+		}
+		if d, err := tr.DeleteHostExcept(t.Context(), tt.host, cites(keep...)); err != nil || d != tt.want {
+			t.Errorf("DeleteHostExcept(%q) = %+v, %v; want %+v", tt.host, d, err, tt.want)
+		}
+	}
+}
+
+func TestFiltersTakeWildcardsLiterally(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	for _, host := range []string{"web_1.test", "web-1.test"} {
+		for i := range constantMinInputs {
+			seedExchange(t, tr, fmt.Sprint(host, i), host, "GET", "/"+host, fmt.Sprintf("http://%s/?q=%d", host, i), 200, "text/html", 0, 2, "GET /", nil, "HTTP 200", []byte("ok"))
+		}
+		execTest(t, tr, `UPDATE exchanges SET identity=host`)
+		if _, err := tr.RecordRawTCPStream(RawTCPCapture{Host: host, Port: 22, Attribution: Attribution{Identity: host}}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, f := range map[string]PageQuery{
+		"host":     {Host: "web_1"},
+		"path":     {Path: "web_1"},
+		"identity": {Identity: "web_1"},
+		"query":    {Query: "web_1"},
+	} {
+		f.RespMin, f.RespMax = -1, -1
+		if _, total, err := tr.Page(t.Context(), f, 0, 10); err != nil || total != constantMinInputs {
+			t.Errorf("%s: %d exchanges, %v; want %d", name, total, err, constantMinInputs)
+		}
+	}
+	for name, f := range map[string]RawTCPFilter{"host": {Host: "web_1"}, "identity": {Identity: "web_1"}} {
+		if n, err := tr.CountRawTCPStreams(f); err != nil || n != 1 {
+			t.Errorf("%s: %d streams, %v; want 1", name, n, err)
+		}
+	}
+	// SQLite reads a pattern only up to a NUL, so this one would match everything.
+	for _, nul := range []string{"\x00", "\x00" + strings.Repeat("a", 2*likeTerm)} {
+		for name, f := range map[string]PageQuery{"host": {Host: nul}, "path": {Path: nul}, "identity": {Identity: nul}, "query": {Query: nul}, "body": {Body: nul + "\x00\x00"}} {
+			f.RespMin, f.RespMax = -1, -1
+			if _, total, err := tr.Page(t.Context(), f, 0, 10); err != nil || total != 0 {
+				t.Errorf("%s of %d characters with a NUL: %d exchanges, %v; want none", name, len(nul), total, err)
+			}
+		}
+		for name, f := range map[string]RawTCPFilter{"host": {Host: nul}, "identity": {Identity: nul}} {
+			if n, err := tr.CountRawTCPStreams(f); err != nil || n != 0 {
+				t.Errorf("%s of %d characters with a NUL: %d streams, %v; want none", name, len(nul), n, err)
+			}
+		}
+		if p, err := tr.Patterns(nul); err != nil || len(p.TopPaths) != 0 || len(p.ConstantRoutes) != 0 {
+			t.Errorf("patterns of %d characters with a NUL: %+v, %v; want none", len(nul), p, err)
+		}
+	}
+	p, err := tr.Patterns("web_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.TopPaths) != 1 || len(p.ConstantRoutes) != 1 {
+		t.Errorf("patterns: top paths %+v, constant routes %+v; want one of each", p.TopPaths, p.ConstantRoutes)
+	}
+}
+
+func TestPageByTime(t *testing.T) {
+	t.Parallel()
+	tr := openTestTraffic(t)
+	noon := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 4 {
+		path, body := fmt.Sprintf("/%d", i), []byte([]string{"alpha", "beta"}[i%2])
+		// Two in each second, 300 ms and 800 ms into it.
+		if err := tr.insertExchange(noon.Add(time.Duration(i)*500*time.Millisecond+300*time.Millisecond), "app.test", "GET", path, "http://app.test"+path, 200, "text/html", 0, len(body),
+			"GET "+path, storedBody{}, "HTTP 200", storedBody{inline: body, index: string(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		since, until string
+		f            PageQuery
+		want         string
+	}{
+		{"", "", PageQuery{}, "/3 /2 /1 /0"},
+		{"2026-01-01T12:00:00Z", "", PageQuery{}, "/3 /2 /1 /0"},
+		{"2026-01-01T12:00:01Z", "", PageQuery{}, "/3 /2"},
+		{"2026-01-01T12:00:02Z", "", PageQuery{}, ""},
+		{"", "2026-01-01T12:00:00Z", PageQuery{}, ""},
+		{"", "2026-01-01T12:00:01Z", PageQuery{}, "/1 /0"},
+		{"2026-01-01T12:00:00Z", "2026-01-01T12:00:01Z", PageQuery{}, "/1 /0"},
+		{"2026-01-01T14:00:01+02:00", " 2026-01-01T07:00:02-05:00 ", PageQuery{}, "/3 /2"},
+		// What was recorded within a second cannot be told apart.
+		{"2026-01-01T12:00:00.999Z", "", PageQuery{}, "/3 /2 /1 /0"},
+		{"", "2026-01-01T12:00:00.001Z", PageQuery{}, "/1 /0"},
+		{"2026-01-01T12:00:01.2Z", "2026-01-01T12:00:01.3Z", PageQuery{}, "/3 /2"},
+		{"2026-01-01T12:00:01Z", "", PageQuery{Body: "alpha"}, "/2"},
+		{"", "2026-01-01T12:00:01Z", PageQuery{Query: "beta", Host: "app.test"}, "/1"},
+		{"2026-01-01T12:00:00Z", "", PageQuery{Order: "asc"}, "/1 /0 /3 /2"},
+	} {
+		f := tt.f
+		f.RespMin, f.RespMax = -1, -1
+		var err error
+		if f.Since, f.Until, err = ParseTimes(tt.since, tt.until); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		total := 1
+		for page := 0; page < total; page++ { // one to a page, so that ties must keep their order
+			var rows []ExchangeMeta
+			if rows, total, err = tr.Page(t.Context(), f, page, 1); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				got = append(got, r.URLTemplate)
+			}
+		}
+		if s := strings.Join(got, " "); s != tt.want || total != len(strings.Fields(tt.want)) {
+			t.Errorf("since %q until %q %+v = %q of %d, want %q", tt.since, tt.until, tt.f, s, total, tt.want)
+		}
+	}
+}
+
+func TestParseTimes(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ since, until, want string }{
+		{"", " ", ""},
+		{"2026-01-01T12:00:00Z", "2026-01-01T12:00:00.5Z", ""},
+		{"yesterday", "", `since must be an RFC 3339 time such as 2026-01-31T15:04:05Z, got "yesterday"`},
+		{"", "2026-01-01", `until must be an RFC 3339 time such as 2026-01-31T15:04:05Z, got "2026-01-01"`},
+		{"2026-01-01T12:00:00 02:00", "", "since must be an RFC 3339 time"}, // a plus sign that a URL query made a space
+		{"2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z", "since must be before until"},
+		{"2026-01-01T12:00:00Z", "2026-01-01T13:00:00+02:00", "since must be before until"},
+	} {
+		_, _, err := ParseTimes(tt.since, tt.until)
+		if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("ParseTimes(%q, %q) = %v, want %q", tt.since, tt.until, err, tt.want)
 		}
 	}
 }

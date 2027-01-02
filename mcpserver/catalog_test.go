@@ -9,7 +9,7 @@ import (
 )
 
 func TestCatalogCount(t *testing.T) {
-	const want = 77
+	const want = 80
 	if got := len(Catalog()); got != want {
 		t.Fatalf("catalog has %d tools, want %d; update this count and the docs when adding or removing tools", got, want)
 	}
@@ -27,6 +27,7 @@ func TestCatalogEntries(t *testing.T) {
 	seen := map[string]bool{}
 	proxy := 0
 	oob := 0
+	var cve []string
 	for _, e := range Catalog() {
 		if seen[e.Name] {
 			t.Errorf("duplicate tool %q", e.Name)
@@ -45,15 +46,21 @@ func TestCatalogEntries(t *testing.T) {
 		if e.RequiresOOB {
 			oob++
 		}
+		if e.RequiresCVE {
+			cve = append(cve, e.Name)
+		}
 		if e.RequiresProxy && e.RequiresOOB {
 			t.Errorf("tool %q requires both the proxy and the oob listener", e.Name)
 		}
 	}
-	if proxy != 13 {
-		t.Errorf("%d tools require the proxy, want 13", proxy)
+	if proxy != 15 {
+		t.Errorf("%d tools require the proxy, want 15", proxy)
 	}
 	if oob != 4 {
 		t.Errorf("%d tools require the oob listener, want 4", oob)
+	}
+	if !slices.Equal(cve, []string{"cve_lookup"}) {
+		t.Errorf("tools that require --cve-lookup = %v, want cve_lookup alone", cve)
 	}
 }
 
