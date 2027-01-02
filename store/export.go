@@ -799,10 +799,11 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 
 	assetIDMap := map[int64]int64{}
 	var assetURLs []string
+	lists := map[int64]*importedLists{}
 	for _, a := range data.Assets {
 		oldID := exportMapInt64(a, "id")
 		input := exportMapToAssetInput(a)
-		id, err := s.insertAssetReturningID(tx, taskID, input, true)
+		id, err := upsertImported(tx, taskID, oldID, input, lists)
 		if err != nil {
 			return 0, 0, fmt.Errorf("import asset (old id %d): %w", oldID, err)
 		}
@@ -819,6 +820,11 @@ func (s *Store) ImportEngagementData(ctx context.Context, data *tools.Engagement
 			}
 		}
 		assetURLs = append(assetURLs, input.URL)
+	}
+	for _, id := range slices.Sorted(maps.Keys(lists)) {
+		if err := s.writeImportedLists(tx, taskID, id, lists[id]); err != nil {
+			return 0, 0, fmt.Errorf("import asset (old id %d): %w", lists[id].oldID, err)
+		}
 	}
 
 	for _, n := range data.Nodes {

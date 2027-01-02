@@ -332,6 +332,14 @@ func (s *Store) insertAssetReturningID(tx *sql.Tx, taskID int64, item AssetInput
 	return id, s.addAssetAuth(tx, taskID, id, auth)
 }
 
+// distinctParams selects the params that %s gives with their places, each once
+// and at its first place.
+const distinctParams = `
+	SELECT item, min(n) AS n
+	FROM %s e(item, n)
+	WHERE item <> 'null'
+	GROUP BY item`
+
 func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (int64, error) {
 	extra := json.RawMessage("{}")
 	if len(item.Extra) > 0 {
@@ -344,11 +352,8 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 	}
 	update := func(cols ...string) string {
 		set := `extra = ` + other + `.extra || ` + winner + `.extra || COALESCE((
-			        SELECT jsonb_build_object('params', jsonb_agg(item ORDER BY n)) FROM (
-			            SELECT item, min(n) AS n
-			            FROM jsonb_array_elements('[]'::jsonb || (assets.extra->'params') || (EXCLUDED.extra->'params')) WITH ORDINALITY e(item, n)
-			            WHERE item <> 'null'
-			            GROUP BY item) entries
+			        SELECT jsonb_build_object('params', jsonb_agg(item ORDER BY n)) FROM (` +
+			fmt.Sprintf(distinctParams, `jsonb_array_elements('[]'::jsonb || (assets.extra->'params') || (EXCLUDED.extra->'params')) WITH ORDINALITY`) + `) entries
 			        HAVING count(*) > 0), '{}'),
 			    last_seen = now()`
 		for _, c := range cols {
