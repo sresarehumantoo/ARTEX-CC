@@ -189,7 +189,7 @@ npm packages
   remark-stringify                                   11.0.0   MIT
   rolldown                                           1.2.19   MIT
   scheduler                                          0.28.0   MIT
-  shadcn                                             4.23.0   MIT
+  shadcn                                             4.24.2   MIT
   sonner                                             2.0.8    MIT
   space-separated-tokens                             2.0.2    MIT
   style-to-object                                    2.0.2    MIT
@@ -402,7 +402,7 @@ remark-stringify 11.0.0
   Copyright (c) 2014 Titus Wormer <tituswormer@gmail.com>
 scheduler 0.28.0
   Copyright (c) Meta Platforms, Inc. and affiliates.
-shadcn 4.23.0
+shadcn 4.24.2
   Copyright (c) 2023 shadcn
 sonner 2.0.8
   Copyright (c) 2023 Emil Kowalski
