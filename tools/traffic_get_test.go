@@ -5,8 +5,12 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
 )
@@ -157,5 +161,99 @@ func TestExchangeTextReadsABodyInTheBlobStore(t *testing.T) {
 	r, err := tool.Run(context.Background(), in)
 	if err != nil || r.IsError || ms.updated[FactVerifiedTraffic] != id {
 		t.Fatalf("bind_fact_traffic = %q, %v; stored %v", r.Content, err, ms.updated)
+	}
+}
+
+// A page of hidden characters, each written out as \x{..}, stays within 32768
+// characters of output and moves on, to the end of the response.
+func TestTrafficGetPagesThroughHiddenCharacters(t *testing.T) {
+	const n = 70000
+	tr := openTraffic(t)
+	id := recordOne(t, tr, traffic.ExternalExchange{
+		Method: "GET", URL: "http://api.example.com/zw",
+		ResponseHeaders: map[string]string{"content-type": "text/plain"},
+		ResponseBody:    strings.Repeat("\u200b", n) + "end-of-body",
+	})
+	next := regexp.MustCompile(`\n\.\.\. \[truncated at character (\d+) of \d+; read on with offset (\d+)] \.\.\.$`)
+	in := map[string]any{"id": id}
+	hidden, pages := 0, 0
+	for {
+		pages++
+		if pages > 100 {
+			t.Fatal("traffic_get did not reach the end of the response")
+		}
+		r := runTrafficGet(t, tr, in)
+		if r.IsError {
+			t.Fatalf("traffic_get %v = %q", in, r.Content)
+		}
+		body := r.Content[strings.Index(r.Content, "--- RESPONSE"):]
+		body = body[strings.Index(body, "\n")+1 : strings.LastIndex(body, "\n[[END_TARGET_DATA")]
+		m := next.FindStringSubmatchIndex(body)
+		page := body
+		if m != nil {
+			page = body[:m[0]]
+		}
+		if c := utf8.RuneCountInString(page); c > 32768 {
+			t.Fatalf("page %d at %v is %d characters written out", pages, in["offset"], c)
+		}
+		hidden += strings.Count(page, "E2 80 8B")
+		if m == nil {
+			if !strings.HasSuffix(page, "}end-of-body") {
+				t.Fatalf("last page ends %q", page[max(0, len(page)-40):])
+			}
+			break
+		}
+		end, _ := strconv.Atoi(body[m[2]:m[3]])
+		if off, _ := in["offset"].(int); end <= off {
+			t.Fatalf("page %d ends at %d, not past its offset %d", pages, end, off)
+		}
+		in = map[string]any{"id": id, "offset": end}
+	}
+	if hidden != n || pages < 4 {
+		t.Fatalf("read %d hidden characters in %d pages, want %d in several", hidden, pages, n)
+	}
+
+	r := runTrafficGet(t, tr, map[string]any{"id": id, "offset": 100, "limit": 3})
+	if r.IsError || !strings.Contains(r.Content, "characters 100-103 of") || !strings.Contains(r.Content, "\n\\x{E2 80 8B E2 80 8B E2 80 8B}\n") {
+		t.Fatalf("traffic_get with limit 3 = %q", r.Content)
+	}
+}
+
+// Past the preview of an uncompressed body in the blob store, traffic_get
+// points to traffic_blob.
+func TestTrafficGetPointsToTrafficBlobPastThePreview(t *testing.T) {
+	tr := openTraffic(t)
+	id := recordOne(t, tr, traffic.ExternalExchange{
+		Method: "GET", URL: "http://api.example.com/big",
+		ResponseHeaders: map[string]string{"content-type": "text/plain"},
+		ResponseBody:    strings.Repeat("a", 300*1024),
+	})
+	r := runTrafficGet(t, tr, map[string]any{"id": id, "offset": 32768})
+	if !r.IsError || !regexp.MustCompile(`only the first 8 KiB of its body of 307200 bytes; read the body with traffic_blob and hash [0-9a-f]{64}$`).MatchString(r.Content) {
+		t.Fatalf("traffic_get past the preview = %q", r.Content)
+	}
+}
+
+// The last page of a decoded body cut at 4 MiB says so.
+func TestTrafficGetSaysADecodedBodyIsCut(t *testing.T) {
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	w.Write([]byte(strings.Repeat("x", traffic.MaxDecodedBody+100)))
+	w.Close()
+	tr := openTraffic(t)
+	id := recordOne(t, tr, traffic.ExternalExchange{
+		Method: "GET", URL: "http://api.example.com/huge",
+		ResponseHeaders: map[string]string{"content-type": "text/plain", "content-encoding": "gzip"},
+		ResponseBody:    gz.String(),
+	})
+	r := runTrafficGet(t, tr, map[string]any{"id": id})
+	m := regexp.MustCompile(`of (\d+); read on`).FindStringSubmatch(r.Content)
+	if m == nil || strings.Contains(r.Content, "decoded only up to") {
+		t.Fatalf("first page = %q", r.Content[max(0, len(r.Content)-300):])
+	}
+	total, _ := strconv.Atoi(m[1])
+	r = runTrafficGet(t, tr, map[string]any{"id": id, "offset": total - 5})
+	if r.IsError || !strings.Contains(r.Content, fmt.Sprintf("characters %d-%d of %d ---\nxxxxx\n... [the body is decoded only up to its first 4 MiB; the rest is not shown] ...", total-5, total, total)) {
+		t.Fatalf("last page = %q", r.Content)
 	}
 }

@@ -100,6 +100,10 @@ func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool)
 	return respHead, dec, true
 }
 
+// MaxDecodedBody is how much of a compressed body DecodedResponse decodes, as
+// much as body search reads.
+const MaxDecodedBody = maxIndexBody
+
 // decodableHead returns the headers to decode a body with when a stored
 // response head names a Content-Encoding and a Content-Type that may be text.
 func decodableHead(respHead string) (http.Header, bool) {

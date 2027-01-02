@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/audit"
 	"github.com/SREsAreHumanToo/ARTEX-CC/traffic"
@@ -232,11 +234,15 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 
 			respTitle := "--- RESPONSE ---"
+			decodedCut := false
+			blob := blobPointer.FindStringSubmatch(resp)
 			if head, dec, ok := t.DecodedResponse(a.ID); ok {
 				// Body search matches decoded text, so show that instead of the
 				// compressed bytes.
 				respTitle = "--- RESPONSE (body decoded from its Content-Encoding) ---"
 				resp = head + "\n" + string(dec)
+				decodedCut = len(dec) >= traffic.MaxDecodedBody
+				blob = nil
 			}
 
 			const maxGet = 32 * 1024
@@ -248,22 +254,50 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			if a.Limit == 0 || a.Limit > maxGet {
 				a.Limit = maxGet
 			}
+			if blob != nil && paged && a.Offset >= int64(utf8.RuneCountInString(resp)) {
+				return errResult(fmt.Sprintf("offset %d is past the end of the response as traffic_get shows it, which has only the first 8 KiB of its body of %s bytes; read the body with traffic_blob and hash %s", a.Offset, blob[2], blob[1])), nil
+			}
 			if a.Offset > int64(len(resp)) {
 				return errResult(fmt.Sprintf("offset %d is past the end of the response", a.Offset)), nil
 			}
-			seg, end, total := pageText(resp, int(a.Offset), int(a.Limit))
+			_, end, total := pageText(resp, int(a.Offset), int(a.Limit))
 			if paged && a.Offset >= int64(total) && total > 0 {
 				return errResult(fmt.Sprintf("offset %d is past the end of the response, which is %d characters", a.Offset, total)), nil
 			}
 			// Mask with the text beside the page, so a password crossing an
-			// edge of it is masked too, then write out hidden characters.
+			// edge of it is masked too, then write out hidden characters. The
+			// written-out page stays within maxGet characters, whatever the
+			// limit, so a page of hidden characters still moves on.
 			from := len(firstChars(resp, int(a.Offset)))
-			before, after := resp[:from], resp[from+len(seg):]
-			before = before[max(0, len(before)-int(mask.margin)):]
-			after = after[:min(len(after), int(mask.margin))]
-			seg = printableBytes(mask.apply([]byte(before), []byte(seg), []byte(after)))
+			margin := int(mask.margin)
+			render := func(n int) string {
+				page := firstChars(resp[from:], n)
+				before := resp[max(0, from-margin):from]
+				after := resp[from+len(page):]
+				after = after[:min(len(after), margin)]
+				return printableBytes(mask.apply([]byte(before), []byte(page), []byte(after)))
+			}
+			n := end - int(a.Offset)
+			seg := render(n)
+			if utf8.RuneCountInString(seg) > maxGet {
+				// The longest page that fits; one character always does.
+				lo, hi := 1, n-1
+				for lo < hi {
+					mid := (lo + hi + 1) / 2
+					if utf8.RuneCountInString(render(mid)) <= maxGet {
+						lo = mid
+					} else {
+						hi = mid - 1
+					}
+				}
+				n = lo
+				seg = render(n)
+				end = int(a.Offset) + n
+			}
 			if end < total {
 				seg += fmt.Sprintf("\n... [truncated at character %d of %d; read on with offset %d] ...", end, total, end)
+			} else if decodedCut {
+				seg += fmt.Sprintf("\n... [the body is decoded only up to its first %d MiB; the rest is not shown] ...", traffic.MaxDecodedBody>>20)
 			}
 
 			var sb strings.Builder
@@ -845,6 +879,10 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
 }
+
+// blobPointer matches the pointer Traffic.Get puts after the preview of a body
+// in the blob store: its hash and its length in bytes.
+var blobPointer = regexp.MustCompile(`@blob sha256:([0-9a-f]{64}) \(len=(\d+)\)$`)
 
 // pageText returns up to limit characters of s from the character offset, cut
 // between characters with the bytes kept as they are, the character offset it
