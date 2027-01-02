@@ -1199,3 +1199,73 @@ done
 		t.Fatalf("token minted after rotation: %v", err)
 	}
 }
+
+// checkChatHistory checks that the history holds texts, and that what a
+// client gets after an event is what follows it.
+func checkChatHistory(t *testing.T, s *ChatStore, id string, texts ...string) {
+	t.Helper()
+	events, err := s.Events(id, 0)
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	if len(events) != len(texts) {
+		t.Fatalf("%d events, want %d: %+v", len(events), len(texts), events)
+	}
+	for i, ev := range events {
+		if ev.Text != texts[i] {
+			t.Errorf("event %d = %q, want %q", i, ev.Text, texts[i])
+		}
+	}
+	for i, ev := range events {
+		if i > 0 && ev.Seq <= events[i-1].Seq {
+			t.Errorf("seq %d comes after %d: %+v", ev.Seq, events[i-1].Seq, events)
+		}
+		rest, err := s.Events(id, ev.Seq)
+		if err != nil || len(rest) != len(events)-i-1 || len(rest) > 0 && rest[0].Seq != events[i+1].Seq {
+			t.Errorf("after seq %d: %+v, %v; want the %d that follow", ev.Seq, rest, err, len(events)-i-1)
+		}
+	}
+}
+
+// One damaged line, from a crash or an older version on a full disk, does not
+// hide the rest of a conversation. A notice stands in its place.
+func TestChatHistoryWithDamagedLine(t *testing.T) {
+	kept := map[string][]string{"cut, restarted, then joined": {"a", "b"}}
+	for name, damage := range map[string]string{
+		"cut":              `{"seq":2,"type":"user","te`,
+		"cut, then joined": `{"seq":2,"te{"seq":2,"type":"user","text":"lost"}` + "\n",
+		"cut, restarted, then joined": `{"seq":2,"te{"seq":3,"kind":"text","text":"lost"}` + "\n" +
+			`{"seq":4,"kind":"text","text":"a"}` + "\n" + `{"seq":5,"kind":"text","text":"b"}` + "\n",
+		"zeros":         strings.Repeat("\x00", 40),
+		"another shape": "[1]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestChatStore(t)
+			conv, err := s.Create(CreateConversationRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			add := func(s *ChatStore, text string) {
+				t.Helper()
+				if _, err := s.AppendEvent(conv.ID, ChatEvent{Kind: ChatKindText, Text: text}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add(s, "one")
+			f, err := os.OpenFile(filepath.Join(s.files.root, "conversations", conv.ID, "events.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(damage); err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+			s = NewChatStore(s.files) // as after a restart
+			want := append([]string{"one", damagedNotice}, kept[name]...)
+			checkChatHistory(t, s, conv.ID, want...)
+			add(s, "two")
+			add(s, "three")
+			checkChatHistory(t, s, conv.ID, append(want, "two", "three")...)
+		})
+	}
+}

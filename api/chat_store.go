@@ -3,7 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
 	"os"
 	"sort"
 	"sync"
@@ -18,6 +18,8 @@ type ChatStore struct {
 	files *FileStore
 	mu    sync.Mutex
 	seqs  map[string]int64
+
+	damaged sync.Map // ids of conversations whose damaged history was logged
 }
 
 func NewChatStore(files *FileStore) *ChatStore {
@@ -105,6 +107,9 @@ func (s *ChatStore) Update(id string, fn func(*Conversation)) (*Conversation, er
 		return nil, err
 	}
 	fn(&c)
+	if c.Status != ChatStatusHeld {
+		c.Hold = nil
+	}
 	c.ID = id
 	c.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := s.files.WriteJSON(dir+"/meta.json", &c); err != nil {
@@ -151,12 +156,18 @@ func (s *ChatStore) AppendEvent(id string, ev ChatEvent) (ChatEvent, error) {
 		ev.Time = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	if err := s.files.AppendJSONL(dir+"/events.jsonl", ev); err != nil {
+		delete(s.seqs, id) // part of a line can be left, so count the lines again
 		return ev, err
 	}
 	s.seqs[id] = seq
 	return ev, nil
 }
 
+// damagedNotice stands in the transcript for a line that cannot be read.
+const damagedNotice = "Part of this conversation's history is damaged and cannot be shown. It may have been a tool call or an approval request."
+
+// Events returns the events after afterSeq, with a notice in place of each
+// damaged line.
 func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 	dir, err := convDir(id)
 	if err != nil {
@@ -167,11 +178,20 @@ func (s *ChatStore) Events(id string, afterSeq int64) ([]ChatEvent, error) {
 		return nil, err
 	}
 	out := make([]ChatEvent, 0, len(lines))
-	for _, l := range lines {
+	for i, l := range lines {
 		var ev ChatEvent
 		if err := json.Unmarshal(l, &ev); err != nil {
-			return nil, fmt.Errorf("decode event: %w", err)
+			// A full disk or a crash can cut a line. The other events are intact.
+			if _, logged := s.damaged.LoadOrStore(id, true); !logged {
+				slog.Warn("skipped a damaged line in a chat history", "conversation", id, "err", err)
+			}
+			ev = ChatEvent{Kind: ChatKindNotice, Text: damagedNotice}
+			if len(out) > 0 {
+				ev.Time = out[len(out)-1].Time
+			}
 		}
+		// An event joined to a cut one put the stored numbers after it one off.
+		ev.Seq = max(afterSeq, 0) + int64(i) + 1
 		out = append(out, ev)
 	}
 	return out, nil
