@@ -461,8 +461,8 @@ func webMCPHandler(srv *mcpserver.Server, token string, signer *identity.Signer)
 	return bearerAuth(token, srv.IdentityMiddleware(signer)(srv.ReleaseOnSessionEnd(srv.StreamableHTTP())))
 }
 
-// listenMiddleware is the ServeHTTP middleware for plain --listen. ServeHTTP
-// wraps in order, so bearer auth, appended last, runs first.
+// listenMiddleware builds the middleware for plain --listen. Serve wraps
+// handlers in order, so bearer auth runs before the identity check.
 func listenMiddleware(srv *mcpserver.Server, signer *identity.Signer, token string) []func(http.Handler) http.Handler {
 	middleware := []func(http.Handler) http.Handler{srv.IdentityMiddleware(signer)}
 	if token != "" {
