@@ -3,9 +3,12 @@ import { Button } from '../ui/button'
 import { Separator } from '../ui/separator'
 import { Kbd } from '../ui/kbd'
 import { ConnectionStatus } from '../ConnectionStatus'
-import { useNavBadges } from '../../hooks/useNavBadges'
+import { IconTooltip } from './IconTooltip'
+import { LogoutButton } from './LogoutButton'
+import { badgeArrival, useNavBadges } from '../../hooks/useNavBadges'
 import { useUnreadFindings } from '../../hooks/useUnreadFindings'
 import { usePreferences, type ThemeMode } from '../../stores/preferences'
+import { cn } from '../../lib/utils'
 
 const nextTheme: Record<ThemeMode, ThemeMode> = { light: 'dark', dark: 'system', system: 'light' }
 const themeIcon = { light: Sun, dark: Moon, system: Monitor }
@@ -17,7 +20,7 @@ interface HeaderProps {
 
 export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
   const { theme_mode, setThemeMode } = usePreferences()
-  const { scope } = useNavBadges()
+  const { scope, intercept } = useNavBadges()
   const unread = useUnreadFindings()
   const ThemeIcon = themeIcon[theme_mode]
   const themeLabel = `Theme: ${theme_mode}. Switch to ${nextTheme[theme_mode]}`
@@ -34,8 +37,10 @@ export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
           className="relative max-md:size-10"
         >
           <Menu className="size-4" />
-          {(scope || unread > 0) && (
-            <span className="absolute top-2 right-2 size-2 rounded-full bg-destructive md:hidden" />
+          {(scope || intercept || unread > 0) && (
+            <span
+              className={cn('absolute top-2 right-2 size-2 rounded-full bg-destructive md:hidden', intercept?.arriving && badgeArrival)}
+            />
           )}
         </Button>
         <Separator orientation="vertical" className="mx-2 data-vertical:h-4 data-vertical:self-center" />
@@ -53,16 +58,18 @@ export function Header({ onToggleSidebar, onOpenPalette }: HeaderProps) {
       </div>
       <div className="flex min-w-0 items-center gap-2">
         <ConnectionStatus />
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setThemeMode(nextTheme[theme_mode])}
-          aria-label={themeLabel}
-          title={themeLabel}
-          className="max-md:size-10"
-        >
-          <ThemeIcon className="size-4" />
-        </Button>
+        <IconTooltip label={themeLabel}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setThemeMode(nextTheme[theme_mode])}
+            aria-label={themeLabel}
+            className="max-md:size-10"
+          >
+            <ThemeIcon className="size-4" />
+          </Button>
+        </IconTooltip>
+        <LogoutButton />
       </div>
     </header>
   )

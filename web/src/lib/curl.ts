@@ -11,7 +11,7 @@ function printfFormat(s: string, special: RegExp) {
 // Inside "$(...)" everything but plain characters is escaped: bash 3.2, the
 // bash and sh of macOS, does not see the single quotes there when it expands
 // the history, so an exclamation mark or a quote would change the command.
-function quote(s: string) {
+export function quote(s: string) {
   if (CONTROL.test(s)) return `"$(printf ${printfFormat(s, /^-|[^\w :.,/=-]/gu)})"`
   return `'${s.replaceAll("'", "'\\''")}'`
 }
@@ -19,7 +19,7 @@ function quote(s: string) {
 // Longer arguments fail on Linux.
 const MAX_ARGUMENT = 100_000
 
-const TRUNCATED = /\n…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$/
+const TRUNCATED = /\n…\[truncated\] (?:@blob|rest not stored,) sha256:[0-9a-f]{64} \(len=\d+\)$/
 
 // Writes a recorded request as a curl command for POSIX shells, or says why
 // that is not possible.

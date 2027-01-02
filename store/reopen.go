@@ -19,7 +19,7 @@ const historyFieldLimit = 2000
 // liveProofSource holds for a proves edge source src that still supports a
 // goal: not dismissed, not yielded by an intent since reopened, for an intent
 // used as its own evidence, still done, and for a scanner lead, still backed.
-const liveProofSource = `src.state <> 'dismissed' AND NOT (src.payload ? 'superseded_by_reopen')
+const liveProofSource = `src.state <> 'dismissed' AND (src.payload->>'superseded_by_reopen') IS NULL
 	AND (src.kind <> 'intent' OR src.state = 'done')
 	AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.node_id = src.id AND ` + unbackedLead + `)`
 
@@ -252,7 +252,7 @@ func reopenNodeTx(ctx context.Context, tx *sql.Tx, id int64, allowed []string, b
 		`UPDATE exploration_nodes
 		 SET state = 'open', owner = NULL, claim_expires_at = NULL, blocked_reason = NULL, payload = $2
 		 WHERE id = $1`,
-		id, string(out)); err != nil {
+		id, string(jsonbVisibleNUL(out))); err != nil {
 		return fmt.Errorf("reopen node %d: %w", id, err)
 	}
 	return nil
