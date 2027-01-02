@@ -234,26 +234,56 @@ func TestTrafficGetPointsToTrafficBlobPastThePreview(t *testing.T) {
 	}
 }
 
-// The last page of a decoded body cut at 4 MiB says so.
-func TestTrafficGetSaysADecodedBodyIsCut(t *testing.T) {
-	var gz bytes.Buffer
-	w := gzip.NewWriter(&gz)
-	w.Write([]byte(strings.Repeat("x", traffic.MaxDecodedBody+100)))
-	w.Close()
+// For a binary body in the blob store, the error says only its description is
+// shown.
+func TestTrafficGetPointsToTrafficBlobForABinaryBody(t *testing.T) {
 	tr := openTraffic(t)
 	id := recordOne(t, tr, traffic.ExternalExchange{
-		Method: "GET", URL: "http://api.example.com/huge",
-		ResponseHeaders: map[string]string{"content-type": "text/plain", "content-encoding": "gzip"},
-		ResponseBody:    gz.String(),
+		Method: "GET", URL: "http://api.example.com/big.bin",
+		ResponseHeaders: map[string]string{"content-type": "application/octet-stream"},
+		ResponseBody:    "\x00\x01" + strings.Repeat("\xff", 300*1024),
 	})
-	r := runTrafficGet(t, tr, map[string]any{"id": id})
-	m := regexp.MustCompile(`of (\d+); read on`).FindStringSubmatch(r.Content)
-	if m == nil || strings.Contains(r.Content, "decoded only up to") {
-		t.Fatalf("first page = %q", r.Content[max(0, len(r.Content)-300):])
+	r := runTrafficGet(t, tr, map[string]any{"id": id, "offset": 2000})
+	if !r.IsError || !regexp.MustCompile(`which has only a short description of its binary body of 307202 bytes; read the body with traffic_blob and hash [0-9a-f]{64}$`).MatchString(r.Content) {
+		t.Fatalf("traffic_get past the description = %q", r.Content)
 	}
-	total, _ := strconv.Atoi(m[1])
-	r = runTrafficGet(t, tr, map[string]any{"id": id, "offset": total - 5})
-	if r.IsError || !strings.Contains(r.Content, fmt.Sprintf("characters %d-%d of %d ---\nxxxxx\n... [the body is decoded only up to its first 4 MiB; the rest is not shown] ...", total-5, total, total)) {
-		t.Fatalf("last page = %q", r.Content)
+}
+
+// The last page of a decoded body cut at 4 MiB says so, and one of exactly
+// 4 MiB does not.
+func TestTrafficGetSaysADecodedBodyIsCut(t *testing.T) {
+	const note = "\n…[truncated] the body is decoded only up to its first 4 MiB"
+	for _, c := range []struct {
+		size int
+		cut  bool
+	}{{traffic.MaxDecodedBody + 1, true}, {traffic.MaxDecodedBody, false}} {
+		var gz bytes.Buffer
+		w := gzip.NewWriter(&gz)
+		w.Write([]byte(strings.Repeat("x", c.size)))
+		w.Close()
+		tr := openTraffic(t)
+		id := recordOne(t, tr, traffic.ExternalExchange{
+			Method: "GET", URL: "http://api.example.com/huge",
+			ResponseHeaders: map[string]string{"content-type": "text/plain", "content-encoding": "gzip"},
+			ResponseBody:    gz.String(),
+		})
+		r := runTrafficGet(t, tr, map[string]any{"id": id})
+		m := regexp.MustCompile(`of (\d+); read on`).FindStringSubmatch(r.Content)
+		if m == nil || strings.Contains(r.Content, "decoded only up to") {
+			t.Fatalf("first page of %d bytes = %q", c.size, r.Content[max(0, len(r.Content)-300):])
+		}
+		total, _ := strconv.Atoi(m[1])
+		tail := 5
+		if c.cut {
+			tail += utf8.RuneCountInString(note)
+		}
+		r = runTrafficGet(t, tr, map[string]any{"id": id, "offset": total - tail})
+		want := fmt.Sprintf("characters %d-%d of %d ---\nxxxxx\n", total-tail, total, total)
+		if c.cut {
+			want = fmt.Sprintf("characters %d-%d of %d ---\nxxxxx%s\n", total-tail, total, total, note)
+		}
+		if r.IsError || !strings.Contains(r.Content, want) || (!c.cut && strings.Contains(r.Content, "decoded only up to")) {
+			t.Fatalf("last page of %d bytes = %q, want %q", c.size, r.Content, want)
+		}
 	}
 }

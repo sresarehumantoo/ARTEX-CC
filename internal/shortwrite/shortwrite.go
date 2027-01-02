@@ -5,9 +5,7 @@
 package shortwrite
 
 import (
-	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"testing"
 )
@@ -31,16 +29,6 @@ func Limit(t *testing.T, n int64) (restore func()) {
 		}
 	}
 	t.Cleanup(func() { set(old) })
-	drainTestLog()
 	set(syscall.Rlimit{Cur: uint64(n), Max: old.Max})
 	return func() { set(old) }
-}
-
-// drainTestLog empties the buffer go test logs the files and variables a test
-// reads in, so that it does not fill up and flush under the limit, which fails
-// the test binary at its end with "can't write testlog.txt: file too large".
-// The log buffers 4096 bytes and writes a name longer than that straight to the
-// file once the buffer is flushed, leaving only the newline after it buffered.
-func drainTestLog() {
-	os.Getenv("ARTEX_TEST_FILE_LIMIT_" + strings.Repeat("_", 8192))
 }

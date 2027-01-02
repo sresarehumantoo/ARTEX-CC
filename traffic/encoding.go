@@ -88,31 +88,38 @@ func indexBody(header http.Header, body []byte) (text string, ok bool) {
 // text response, with ok false for anything else. Where only the start of the
 // body could be stored, its text ends with unstoredMark as well.
 func (t *Traffic) DecodedResponse(id string) (head string, body []byte, ok bool) {
+	head, body, _, ok = t.DecodedResponseCut(id)
+	return head, body, ok
+}
+
+// DecodedResponseCut is DecodedResponse, also saying whether the decoded body
+// was cut at MaxDecodedBody. A body of exactly MaxDecodedBody is not cut.
+func (t *Traffic) DecodedResponseCut(id string) (head string, body []byte, cut, ok bool) {
 	// Check the head first so uncompressed exchanges never load their blobs.
 	var respHead string
 	if err := t.db.QueryRow(`SELECT resp_head FROM exchange_bodies WHERE id=?`, id).Scan(&respHead); err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	if _, ok := decodableHead(respHead); !ok {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	_, _, _, respBody, err := t.loadFullExchange(id, "")
 	if err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	_, cut, err := t.UnstoredBodies(id)
+	_, unstored, err := t.UnstoredBodies(id)
 	if err != nil {
-		return "", nil, false
+		return "", nil, false, false
 	}
 	var mark []byte
-	if i := bytes.LastIndex(respBody, []byte(unstoredMark)); cut && i >= 0 {
+	if i := bytes.LastIndex(respBody, []byte(unstoredMark)); unstored && i >= 0 {
 		respBody, mark = respBody[:i], respBody[i:]
 	}
-	dec, ok := decodeStoredBody(respHead, respBody)
+	dec, cut, ok := decodeStoredBody(respHead, respBody)
 	if !ok {
-		return "", nil, false
+		return "", nil, false, false
 	}
-	return respHead, append(dec, mark...), true
+	return respHead, append(dec, mark...), cut, true
 }
 
 // MaxDecodedBody is how much of a compressed body DecodedResponse decodes, as
@@ -132,18 +139,23 @@ func decodableHead(respHead string) (http.Header, bool) {
 	return h, true
 }
 
-// decodeStoredBody decodes a response body stored under respHead, with ok
-// false unless it is compressed text.
-func decodeStoredBody(respHead string, body []byte) ([]byte, bool) {
+// decodeStoredBody decodes up to MaxDecodedBody bytes of a response body
+// stored under respHead, with cut true when it decodes to more, and ok false
+// unless it is compressed text.
+func decodeStoredBody(respHead string, body []byte) (dec []byte, cut, ok bool) {
 	h, ok := decodableHead(respHead)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
-	dec, ok := decodeBody(h, body, maxIndexBody)
+	// One byte more tells a body of exactly MaxDecodedBody from a longer one.
+	dec, ok = decodeBody(h, body, MaxDecodedBody+1)
 	if !ok || isBinaryBody(h.Get("Content-Type"), dec) {
-		return nil, false
+		return nil, false, false
 	}
-	return dec, true
+	if len(dec) > MaxDecodedBody {
+		return dec[:MaxDecodedBody], true, true
+	}
+	return dec, false, true
 }
 
 // SearchText returns an exchange's request and response as body search sees
@@ -159,7 +171,7 @@ func (t *Traffic) SearchText(id string) (req, resp string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if dec, ok := decodeStoredBody(respHead, respBody); ok {
+	if dec, _, ok := decodeStoredBody(respHead, respBody); ok {
 		respBody = dec
 	}
 	return reqHead + "\n" + string(clipBytes(reqBody, maxIndexBody)),

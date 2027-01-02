@@ -235,14 +235,17 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 
 			respTitle := "--- RESPONSE ---"
-			decodedCut := false
 			blob := blobPointer.FindStringSubmatch(resp)
-			if head, dec, ok := t.DecodedResponse(a.ID); ok {
+			if head, dec, cut, ok := t.DecodedResponseCut(a.ID); ok {
 				// Body search matches decoded text, so show that instead of the
 				// compressed bytes.
 				respTitle = "--- RESPONSE (body decoded from its Content-Encoding) ---"
 				resp = head + "\n" + string(dec)
-				decodedCut = len(dec) >= traffic.MaxDecodedBody
+				if cut {
+					// Part of the text, so masking sees the cut: it starts with
+					// the mark credential masking recognizes.
+					resp += fmt.Sprintf("\n…[truncated] the body is decoded only up to its first %d MiB", traffic.MaxDecodedBody>>20)
+				}
 				blob = nil
 			}
 
@@ -256,7 +259,11 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 				a.Limit = maxGet
 			}
 			if blob != nil && paged && a.Offset >= int64(utf8.RuneCountInString(resp)) {
-				return errResult(fmt.Sprintf("offset %d is past the end of the response as traffic_get shows it, which has only the first 8 KiB of its body of %s bytes; read the body with traffic_blob and hash %s", a.Offset, blob[2], blob[1])), nil
+				shown := "only the first 8 KiB of its body"
+				if binaryPreview.MatchString(resp) {
+					shown = "only a short description of its binary body"
+				}
+				return errResult(fmt.Sprintf("offset %d is past the end of the response as traffic_get shows it, which has %s of %s bytes; read the body with traffic_blob and hash %s", a.Offset, shown, blob[2], blob[1])), nil
 			}
 			if a.Offset > int64(len(resp)) {
 				return errResult(fmt.Sprintf("offset %d is past the end of the response", a.Offset)), nil
@@ -297,8 +304,6 @@ func makeTrafficGet(t *traffic.Traffic) Tool {
 			}
 			if end < total {
 				seg += fmt.Sprintf("\n... [truncated at character %d of %d; read on with offset %d] ...", end, total, end)
-			} else if decodedCut {
-				seg += fmt.Sprintf("\n... [the body is decoded only up to its first %d MiB; the rest is not shown] ...", traffic.MaxDecodedBody>>20)
 			}
 
 			var sb strings.Builder
@@ -913,6 +918,10 @@ func auditTrafficClear(ctx context.Context, auditor AuditEmitter, host string, d
 		slog.Warn("could not record traffic_clear in the audit log", "host", host, "err", err)
 	}
 }
+
+// binaryPreview matches the description Traffic.Get shows in place of a binary
+// body in the blob store, before its pointer.
+var binaryPreview = regexp.MustCompile(`\n\[binary [^\n]*\]\n…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$`)
 
 // blobPointer matches the pointer Traffic.Get puts after the preview of a body
 // in the blob store: its hash and its length in bytes.
