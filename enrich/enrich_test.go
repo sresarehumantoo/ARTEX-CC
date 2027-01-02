@@ -85,6 +85,66 @@ func TestEnrichServiceHTTP(t *testing.T) {
 	}
 }
 
+// #884: enrich_service must decode titles using the page's declared charset
+// (e.g. GBK, Windows-1251) and resolve HTML entities like &amp;.
+func TestEnrichServiceHTTPDecodesCharsetAndEntities(t *testing.T) {
+	t.Parallel()
+
+	// "中文标题" in GBK: 0xd6 0xd0 0xce 0xc4 0xb1 0xea 0xcc 0xe2
+	gbkTitle := []byte{0xd6, 0xd0, 0xce, 0xc4, 0xb1, 0xea, 0xcc, 0xe2}
+	// "Привет" in Windows-1251: 0xcf 0xf0 0xe8 0xe2 0xe5 0xf2
+	win1251Title := []byte{0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2}
+
+	tests := []struct {
+		name        string
+		contentType string
+		body        []byte
+		wantTitle   string
+	}{
+		{
+			name:        "gbk header with entity",
+			contentType: "text/html; charset=gbk",
+			body:        append(append([]byte("<html><head><title>"), gbkTitle...), []byte(" &amp; Portal</title></head></html>")...),
+			wantTitle:   "title: 中文标题 & Portal",
+		},
+		{
+			name:        "windows-1251 meta charset",
+			contentType: "text/html",
+			body:        append(append([]byte(`<html><head><meta charset="windows-1251"><title>`), win1251Title...), []byte(` &quot;Test&quot;</title></head></html>`)...),
+			wantTitle:   `title: Привет "Test"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = w.Write(tc.body)
+			}))
+			defer srv.Close()
+
+			u, _ := url.Parse(srv.URL)
+			host := u.Hostname()
+			port, _ := strconv.Atoi(u.Port())
+
+			res, err := EnrichService(context.Background(), host, port, "http", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			for _, f := range res.Facts {
+				if strings.HasPrefix(f.Text, "title: ") {
+					got = f.Text
+				}
+			}
+			if got != tc.wantTitle {
+				t.Errorf("title fact = %q, want %q", got, tc.wantTitle)
+			}
+		})
+	}
+}
+
 func TestEnrichServiceHTTPS(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

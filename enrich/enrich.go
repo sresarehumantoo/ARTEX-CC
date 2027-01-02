@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -15,9 +16,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/SREsAreHumanToo/ARTEX-CC/egress"
 	"github.com/SREsAreHumanToo/ARTEX-CC/internal/hostname"
+	"golang.org/x/net/html/charset"
 )
 
 // Fact is one piece of reconnaissance intelligence tied to a parent asset.
@@ -360,14 +363,29 @@ func probeHTTP(ctx context.Context, host string, port int, scheme, parent string
 	fingerprint(resp.Header, parent, r)
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if m := titleRE.FindSubmatch(body); len(m) > 1 {
-		title := strings.TrimSpace(string(m[1]))
+	decodedBody := decodeHTMLBody(body, resp.Header.Get("Content-Type"))
+	if m := titleRE.FindStringSubmatch(decodedBody); len(m) > 1 {
+		title := strings.TrimSpace(html.UnescapeString(m[1]))
 		if title != "" {
 			r.Facts = append(r.Facts, Fact{Parent: parent, Text: "title: " + r.cut(title), Source: "http"})
 		}
 	}
 
-	extractTechFromHTML(string(body), parent, r)
+	extractTechFromHTML(decodedBody, parent, r)
+}
+
+// decodeHTMLBody converts raw HTML bytes into UTF-8 according to the declared
+// Content-Type charset or <meta> charset tag, preserving valid UTF-8 when no
+// explicit encoding is declared (#884).
+func decodeHTMLBody(body []byte, contentType string) string {
+	enc, _, certain := charset.DetermineEncoding(body, contentType)
+	if !certain && utf8.Valid(body) {
+		return string(body)
+	}
+	if decoded, err := enc.NewDecoder().Bytes(body); err == nil {
+		return string(decoded)
+	}
+	return string(body)
 }
 
 // probeError cuts the URL and the reason apart, so that a long URL does not
