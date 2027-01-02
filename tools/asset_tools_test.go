@@ -237,6 +237,61 @@ func TestInsertAssetsOutOfScope(t *testing.T) {
 	}
 }
 
+// #889: insert_assets must reject non-IP strings for ip assets, reject IP
+// literals for root_domain assets, and canonicalize IPv6 and IPv4-mapped IPv6
+// addresses to one spelling before storing.
+func TestInsertAssetsValidatesAndCanonicalizesIPs(t *testing.T) {
+	t.Parallel()
+	ms := &assetMockStore{inScope: true}
+	reg := NewRegistry()
+	RegisterAssetTools(reg, ms, 1)
+
+	tool, _ := reg.Lookup("insert_assets")
+	r, err := tool.Run(context.Background(), json.RawMessage(`{
+		"assets": [
+			{"type": "ip", "ip": "not-an-ip"},
+			{"type": "root_domain", "domain": "10.1.2.3"},
+			{"type": "ip", "ip": "2001:DB8:0::1"},
+			{"type": "ip", "ip": "::ffff:10.1.2.3"}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if r.IsError {
+		t.Fatalf("unexpected tool error: %s", r.Content)
+	}
+
+	var out struct {
+		Results []struct {
+			Index int    `json:"index"`
+			Type  string `json:"type"`
+		} `json:"results"`
+		Errors []struct {
+			Index int    `json:"index"`
+			Error string `json:"error"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(r.Content), &out); err != nil {
+		t.Fatalf("unmarshal result: %v (%s)", err, r.Content)
+	}
+	if len(out.Errors) != 2 {
+		t.Fatalf("errors = %+v, want 2 (index 0 invalid IP, index 1 IP as root_domain)", out.Errors)
+	}
+	if out.Errors[0].Index != 0 || out.Errors[1].Index != 1 {
+		t.Fatalf("error indices = %+v, want 0 and 1", out.Errors)
+	}
+	if len(ms.inserted) != 2 {
+		t.Fatalf("inserted = %+v, want 2 canonical IP assets", ms.inserted)
+	}
+	if ms.inserted[0].IP != "2001:db8::1" {
+		t.Errorf("inserted[0].IP = %q, want %q", ms.inserted[0].IP, "2001:db8::1")
+	}
+	if ms.inserted[1].IP != "10.1.2.3" {
+		t.Errorf("inserted[1].IP = %q, want %q", ms.inserted[1].IP, "10.1.2.3")
+	}
+}
+
 func TestListAssetsHappyPath(t *testing.T) {
 	t.Parallel()
 	ms := &assetMockStore{

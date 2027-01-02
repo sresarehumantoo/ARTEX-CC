@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -114,6 +115,10 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 					errs = append(errs, errEntry{Index: i, Error: "type is required"})
 					continue
 				}
+				if err := validateAndNormalizeAssetInput(&item); err != nil {
+					errs = append(errs, errEntry{Index: i, Error: err.Error()})
+					continue
+				}
 				refused, outside, err := checkAssetScope(ctx, store, taskID, item)
 				if err != nil {
 					errs = append(errs, errEntry{Index: i, Error: "scope check failed: " + err.Error()})
@@ -143,9 +148,57 @@ func makeInsertAssets(store Store, taskID int64) Tool {
 			if len(outsideHosts) > 0 {
 				out["note"] = "stored as part of in-scope assets, but not in scope themselves, so do not test them: " + strings.Join(outsideHosts, ", ")
 			}
-			return jsonResult(out)
+	return jsonResult(out)
 		},
 	}
+}
+
+// canonicalIP parses raw as a bare IPv4 or IPv6 address (rejecting zone IDs)
+// and returns its canonical spelling, unmapping IPv4-mapped IPv6 addresses
+// (e.g. ::ffff:10.1.2.3 -> 10.1.2.3, 2001:DB8:0::1 -> 2001:db8::1).
+func canonicalIP(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	addr, err := netip.ParseAddr(s)
+	if err != nil || addr.Zone() != "" {
+		return "", fmt.Errorf("invalid IP address %q: must be IPv4 or IPv6", s)
+	}
+	return addr.Unmap().String(), nil
+}
+
+// validateAndNormalizeAssetInput validates and canonicalizes IP/domain fields
+// for insert_assets (#889).
+func validateAndNormalizeAssetInput(item *AssetInput) error {
+	typ := strings.TrimSpace(item.Type)
+	switch typ {
+	case "ip":
+		if strings.TrimSpace(item.IP) == "" {
+			return fmt.Errorf("ip requires ip")
+		}
+		canon, err := canonicalIP(item.IP)
+		if err != nil {
+			return err
+		}
+		item.IP = canon
+	case "root_domain":
+		d := strings.TrimSpace(item.Domain)
+		if d != "" {
+			if addr, err := netip.ParseAddr(d); err == nil && addr.Zone() == "" {
+				return fmt.Errorf("root_domain requires a domain name, not an IP address (%q)", d)
+			}
+		}
+	default:
+		if strings.TrimSpace(item.IP) != "" {
+			if canon, err := canonicalIP(item.IP); err == nil {
+				item.IP = canon
+			}
+		}
+		if strings.TrimSpace(item.ServiceIP) != "" {
+			if canon, err := canonicalIP(item.ServiceIP); err == nil {
+				item.ServiceIP = canon
+			}
+		}
+	}
+	return nil
 }
 
 func makeListAssets(store Store, taskID int64) Tool {

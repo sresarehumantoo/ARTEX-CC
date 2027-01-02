@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -364,6 +365,9 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 		if d == "" {
 			return 0, fmt.Errorf("root_domain requires domain")
 		}
+		if addr, err := netip.ParseAddr(d); err == nil && addr.Zone() == "" {
+			return 0, fmt.Errorf("root_domain requires a domain name, not an IP address (%q)", d)
+		}
 		err := tx.QueryRow(`
 			INSERT INTO assets (type, domain, root_domain, task_id, extra)
 			VALUES ('root_domain', $2, $2, $1, $3)
@@ -378,8 +382,13 @@ func upsertAsset(tx *sql.Tx, taskID int64, item AssetInput, fillMissing bool) (i
 		if ip == "" {
 			return 0, fmt.Errorf("ip requires ip")
 		}
+		addr, err := netip.ParseAddr(ip)
+		if err != nil || addr.Zone() != "" {
+			return 0, fmt.Errorf("invalid IP address %q: must be IPv4 or IPv6", ip)
+		}
+		ip = addr.Unmap().String()
 		cseg := calcCSegment(ip)
-		err := tx.QueryRow(`
+		err = tx.QueryRow(`
 			INSERT INTO assets (type, ip, c_segment, task_id, extra)
 			VALUES ('ip', $2, $3::cidr, $1, $4)
 			ON CONFLICT (task_id, ip) WHERE type='ip' DO UPDATE
