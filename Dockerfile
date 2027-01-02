@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
       -o /out/artex-cc ./cmd/artex-cc
 
 # --------------------------------------------------------------- runtime ---
-FROM alpine:3.21
+FROM alpine:3.25
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/SREsAreHumanToo/ARTEX-CC"
 # Claude Code's Bash tool needs bash; chat agents run their commands with it.
@@ -38,7 +38,7 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
 # `npm view @anthropic-ai/claude-code version`.
 ARG CLAUDE_CODE_VERSION=2.1.354
 RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tables tini \
-    && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 # --------------------------------------------------------- pentest tools ---
 # nmap, ldapsearch, smbclient, rpcclient, curl, wget, john, netcat, socat,
@@ -48,6 +48,8 @@ RUN apk add --no-cache ca-certificates nodejs npm bash iproute2 iptables ip6tabl
 # change them, edit docker/requirements.in and run `make docker-requirements`.
 # To bump nuclei or ffuf, set the version and copy the linux_amd64 and
 # linux_arm64 SHA-256 from that release's *_checksums.txt.
+# nmap 7.992 needs the nse_main.lua line, or -sV and -A lose the scripts in the
+# version category (nmap/nmap#3557); drop it once Alpine ships 7.993 or later.
 ARG PENTEST_TOOLS=1
 ARG NUCLEI_VERSION=3.11.1
 ARG NUCLEI_SHA256_AMD64=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
@@ -97,6 +99,8 @@ RUN set -eux; \
     && tar -xzf /tmp/ffuf.tar.gz -C /usr/local/bin ffuf \
     && chmod +x /usr/local/bin/ffuf \
     && setcap cap_net_raw+eip /usr/bin/nmap \
+    && sed -i '/^local nmap = require "nmap";$/a _G.nmap = nmap;' /usr/share/nmap/nse_main.lua \
+    && grep -q '^_G.nmap = nmap;$' /usr/share/nmap/nse_main.lua \
     && apk del .pentest-build-deps \
     && rm -rf /root/.cache /root/.cargo /tmp/*
 # Executors run Python with PYTHONPYCACHEPREFIX here, so it never reads a

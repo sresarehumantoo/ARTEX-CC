@@ -5,7 +5,7 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /vulnapp .
 
-FROM alpine:3.21
+FROM alpine:3.25
 RUN mkdir -p /app/data && \
     echo "db_host=localhost" > /app/data/config.txt && \
     echo "db_password=s3cret_db_pass" >> /app/data/config.txt && \
